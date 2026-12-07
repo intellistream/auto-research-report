@@ -26,7 +26,9 @@ def _http_url(value):
         parsed.scheme not in {"http", "https"}
         or not parsed.hostname
         or "@" in parsed.netloc
-        or any(character.isspace() or unicodedata.category(character) == "Cc" for character in value)
+        or any(
+            character.isspace() or unicodedata.category(character) == "Cc" for character in value
+        )
     ):
         raise ValueError("reference.url: expected public HTTP(S) source")
 
@@ -68,10 +70,12 @@ def reader_quality_lines(report):
         "complete_sources": "完整来源覆盖",
         "research_budget": "研究预算与时间",
     }
-    outputs.update({
-        f"question:{row['id']}": "研究问题：" + row["text"]
-        for row in report.get("queryPlan", {}).get("questions", [])
-    })
+    outputs.update(
+        {
+            f"question:{row['id']}": "研究问题：" + row["text"]
+            for row in report.get("queryPlan", {}).get("questions", [])
+        }
+    )
     missing = quality.get("missingRequirements", [])
     if missing:
         yield "缺失项：" + "、".join(outputs.get(item, item) for item in missing)
@@ -94,7 +98,11 @@ def reader_research_sections(report):
     if report.get("taxonomy"):
         rows = []
         for item in report["taxonomy"]:
-            for key, label in (("problem", "问题"), ("approach", "方法"), ("tradeoff", "取舍与边界")):
+            for key, label in (
+                ("problem", "问题"),
+                ("approach", "方法"),
+                ("tradeoff", "取舍与边界"),
+            ):
                 if item.get(key):
                     ids = item.get("sourceIds", []) if key == "tradeoff" else []
                     rows.append((f"{label}：{item[key]}", ids))
@@ -394,7 +402,9 @@ def reader_sources(report):
     return {
         source["id"]: source
         for source in [
-            *report.get("references", []), *report.get("papers", []), *report.get("pullRequests", [])
+            *report.get("references", []),
+            *report.get("papers", []),
+            *report.get("pullRequests", []),
         ]
         if "id" in source
     }
@@ -471,7 +481,7 @@ dd{margin:.15rem 0 .8rem}
         f"<h1>{escape(report.get('title', '主题研究'))}</h1>",
         '<aside class="quality" aria-label="研究质量">',
         *(p(line) for line in reader_quality_lines(report)),
-        '</aside>',
+        "</aside>",
         p(reader_metadata(report), "meta"),
         p("原始问题：" + report.get("query", ""), "meta"),
         '<nav aria-label="调研报告目录"><a href="#pull-requests">PR 进展</a>',

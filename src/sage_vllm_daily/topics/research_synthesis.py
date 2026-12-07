@@ -100,7 +100,8 @@ def _read_sources(readings, papers, pull_requests):
         for excerpt in reading["excerpts"]:
             excerpt["sentences"] = excerpt_sentences(
                 originals[reading["sourceId"]][excerpt["field"]],
-                excerpt["start"], excerpt["end"],
+                excerpt["start"],
+                excerpt["end"],
             )
     return {row["sourceId"]: row for row in validated if row["readStatus"] == "read"}
 
@@ -122,16 +123,19 @@ _METRICS = {
     "accuracy": r"\baccuracy\b|精度|准确率",
 }
 _GAIN = re.compile(
-    r"提升|提高|改善|降低|减少|增加|加速|加快|更快|突破|improv|faster|speedup|reduc|decreas|increas|lower|dropp", re.I
+    r"提升|提高|改善|降低|减少|增加|加速|加快|更快|突破|improv|faster|speedup|reduc|decreas|increas|lower|dropp",
+    re.I,
 )
 _NEGATED = re.compile(
     r"\b(?:no|not|never|cannot|unmeasured|unverified|unsupported|false|disproven|refuted)\b|"
-    r"没有|无|未|不|无法|证伪|错误", re.I
+    r"没有|无|未|不|无法|证伪|错误",
+    re.I,
 )
 _MODAL = re.compile(r"\b(?:may|might|could)\b|可能|有望", re.I)
 _CONFIGURATION = re.compile(
     r"\b(?:batch\s+size|concurrency|(?:sequence|prompt|input)\s+length)\b|"
-    r"批(?:大小|量)|并发|(?:序列|提示词|输入)长度", re.I
+    r"批(?:大小|量)|并发|(?:序列|提示词|输入)长度",
+    re.I,
 )
 
 
@@ -163,7 +167,9 @@ def _conditions(text):
         r"\b(?:compared\s+to|relative\s+to|if|unless|assuming|"
         r"only(?:\s+(?:when|if|for|with|on|in))?|when|under|on|with|"
         r"without|for|at|in)\s+([^,，;；.。]+)|"
-        r"(?:假设|若|如果|仅当|仅在|只有|在)([^,，;；。]+)", text, re.I
+        r"(?:假设|若|如果|仅当|仅在|只有|在)([^,，;；。]+)",
+        text,
+        re.I,
     ):
         condition = " ".join(match[0].casefold().split())
         if not re.fullmatch(r"in\s+(?:the\s+)?(?:stated|given|specified)\s+workload", condition):
@@ -249,7 +255,8 @@ def validate_research_bindings(candidate, readings, papers, pull_requests=()):
         _binding(ids, sources.keys())
         excerpts = [
             sentence
-            for source_id in ids for excerpt in sources[source_id]["excerpts"]
+            for source_id in ids
+            for excerpt in sources[source_id]["excerpts"]
             for sentence in excerpt["sentences"]
         ]
         for key, value in statement.items():
@@ -257,14 +264,21 @@ def validate_research_bindings(candidate, readings, papers, pull_requests=()):
                 continue
             for text in [value] if isinstance(value, str) else value:
                 for claim, context in _claims(text):
-                    if (context.lstrip().startswith("待执行验证计划")
-                            and _CONFIGURATION.search(claim) and not _GAIN.search(claim)
-                            and not re.search(r"已|实测|\b(?:measured|observed|achieved)\b", claim, re.I)):
+                    if (
+                        context.lstrip().startswith("待执行验证计划")
+                        and _CONFIGURATION.search(claim)
+                        and not _GAIN.search(claim)
+                        and not re.search(
+                            r"已|实测|\b(?:measured|observed|achieved)\b", claim, re.I
+                        )
+                    ):
                         continue
                     if (extract_numbers(claim) or _GAIN.search(claim)) and not any(
                         _supported_claim(claim, context, excerpt) for excerpt in excerpts
                     ):
-                        raise CitationError("Research numeric/performance claim lacks same-metric read-excerpt evidence")
+                        raise CitationError(
+                            "Research numeric/performance claim lacks same-metric read-excerpt evidence"
+                        )
     return body
 
 

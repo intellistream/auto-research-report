@@ -168,8 +168,13 @@ def research_review(plan, *, approved=True):
 
 
 def model_responder(
-    calls, *, verdicts=(True,), related_only=False, corrupt=None,
-    title_output="Decode 复用 KV Cache", title_status=200,
+    calls,
+    *,
+    verdicts=(True,),
+    related_only=False,
+    corrupt=None,
+    title_output="Decode 复用 KV Cache",
+    title_status=200,
 ):
     reviews = 0
 
@@ -275,8 +280,12 @@ def replay(
         ModelConfig(base_url="https://model.example/v1", model="fixture-model"),
         transport=httpx.MockTransport(
             model_responder(
-                calls, verdicts=verdicts, related_only=related_only, corrupt=corrupt,
-                title_output=title_output, title_status=title_status,
+                calls,
+                verdicts=verdicts,
+                related_only=related_only,
+                corrupt=corrupt,
+                title_output=title_output,
+                title_status=title_status,
             )
         ),
         api_key="public-fixture-key",

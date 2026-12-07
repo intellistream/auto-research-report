@@ -113,7 +113,9 @@ class _DeadlineStream:
         # and TLS sockets both expose send(), so enforce the clock inside that
         # loop instead of delegating a static timeout to httpcore.
         try:
-            with map_exceptions({socket.timeout: httpcore.WriteTimeout, OSError: httpcore.WriteError}):
+            with map_exceptions(
+                {socket.timeout: httpcore.WriteTimeout, OSError: httpcore.WriteError}
+            ):
                 while buffer:
                     self.stream._sock.settimeout(_io_timeout(timeout))
                     sent = self.stream._sock.send(buffer)
@@ -126,9 +128,11 @@ class _DeadlineStream:
             raise
 
     def start_tls(self, ssl_context, server_hostname=None, timeout=None):
-        stream = _DeadlineStream(self.stream.start_tls(
-            ssl_context, server_hostname=server_hostname, timeout=_io_timeout(timeout)
-        ))
+        stream = _DeadlineStream(
+            self.stream.start_tls(
+                ssl_context, server_hostname=server_hostname, timeout=_io_timeout(timeout)
+            )
+        )
         try:
             _io_timeout(timeout)
         except BaseException:
@@ -149,14 +153,21 @@ class _DeadlineBackend:
 
     def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
         if not isinstance(self.backend, SyncBackend):
-            return _DeadlineStream(self.backend.connect_tcp(
-                host, port, timeout=_io_timeout(timeout),
-                local_address=local_address, socket_options=socket_options,
-            ))
+            return _DeadlineStream(
+                self.backend.connect_tcp(
+                    host,
+                    port,
+                    timeout=_io_timeout(timeout),
+                    local_address=local_address,
+                    socket_options=socket_options,
+                )
+            )
         # socket.create_connection retries all resolved addresses with the same
         # timeout. Resolve once, then clamp every individual attempt instead.
         _io_timeout(timeout)
-        with map_exceptions({socket.timeout: httpcore.ConnectTimeout, OSError: httpcore.ConnectError}):
+        with map_exceptions(
+            {socket.timeout: httpcore.ConnectTimeout, OSError: httpcore.ConnectError}
+        ):
             addresses = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
             last_error = OSError("No addresses for source host")
             for family, kind, protocol, _, address in addresses:
@@ -185,9 +196,9 @@ class _DeadlineBackend:
             raise last_error
 
     def connect_unix_socket(self, path, timeout=None, **kwargs):
-        return _DeadlineStream(self.backend.connect_unix_socket(
-            path, timeout=_io_timeout(timeout), **kwargs
-        ))
+        return _DeadlineStream(
+            self.backend.connect_unix_socket(path, timeout=_io_timeout(timeout), **kwargs)
+        )
 
     def sleep(self, seconds):
         return self.backend.sleep(_io_timeout(seconds))
@@ -374,8 +385,9 @@ def _request(
     bounded = _bound_request_transport(client, url)
     token = _request_clock.set(clock)
     try:
-        with client.stream("GET", url, params=params, headers=headers,
-                           timeout=clock.remaining()) as response:
+        with client.stream(
+            "GET", url, params=params, headers=headers, timeout=clock.remaining()
+        ) as response:
             clock.remaining()
             response.raise_for_status()
             # In-memory mock responses are safe. An injected blocking stream
@@ -1078,7 +1090,11 @@ class _ResearchWorkflow:
         self.last_reviewed = None
         self.evidence_readings = []
         self.research_review = None
-        self.research_synthesis = {"status": "insufficient_evidence", "revisionUsed": False, "checks": []}
+        self.research_synthesis = {
+            "status": "insufficient_evidence",
+            "revisionUsed": False,
+            "checks": [],
+        }
         self.latest_synthesis = None
         self.completed_stages = []
 
@@ -1091,9 +1107,16 @@ class _ResearchWorkflow:
         self.stop_reason = reason
         self.research_synthesis.update(status="budget_exhausted", unfinishedStage=self.stage)
         self.research_review = {
-            "status": "unavailable", "approved": False,
-            "issues": [{"kind": "missing_evidence", "claim": "未完成步骤：" + self.stage,
-                        "reason": "时间或模型预算已耗尽，保留此前有效阶段产物。", "sourceIds": []}],
+            "status": "unavailable",
+            "approved": False,
+            "issues": [
+                {
+                    "kind": "missing_evidence",
+                    "claim": "未完成步骤：" + self.stage,
+                    "reason": "时间或模型预算已耗尽，保留此前有效阶段产物。",
+                    "sourceIds": [],
+                }
+            ],
         }
         self.research_synthesis["review"] = deepcopy(self.research_review)
         return deepcopy(self.latest_synthesis)
@@ -1438,8 +1461,11 @@ class _ResearchWorkflow:
 
     def _run_pr(self):
         self._initial_search()
-        if any(receipt.get("status") == "budget_exhausted"
-               for source in self.coverage["sources"] for receipt in source.get("queries", [])):
+        if any(
+            receipt.get("status") == "budget_exhausted"
+            for source in self.coverage["sources"]
+            for receipt in source.get("queries", [])
+        ):
             self.stop_reason = "deadline" if not self.deadline.remaining else "budget_exhausted"
             return None
         if self.model is None:
@@ -1537,15 +1563,25 @@ class _ResearchWorkflow:
         self._save_stage("pr_analysis", published)
         if self.model is None or not (self.papers or self.pull_requests):
             return published
-        if self.model.blocked or not self.deadline.remaining or self.stop_reason == "budget_exhausted":
-            return self._interrupted(self.model.stop_reason or (
-                "deadline" if not self.deadline.remaining else "budget_exhausted"
-            ))
+        if (
+            self.model.blocked
+            or not self.deadline.remaining
+            or self.stop_reason == "budget_exhausted"
+        ):
+            return self._interrupted(
+                self.model.stop_reason
+                or ("deadline" if not self.deadline.remaining else "budget_exhausted")
+            )
         plan = self.plan.model_dump()
         self._notify("reading_evidence")
         self.evidence_readings = read_evidence(
-            self.papers, self.pull_requests, plan, self.model, self.deadline,
-            pr_decisions=self.pr_decisions, progress=self._checkpoint,
+            self.papers,
+            self.pull_requests,
+            plan,
+            self.model,
+            self.deadline,
+            pr_decisions=self.pr_decisions,
+            progress=self._checkpoint,
         )
         self._save_stage("evidence_reading", published)
         if self.model.blocked or not self.deadline.remaining:
@@ -1556,7 +1592,11 @@ class _ResearchWorkflow:
             self.stop_reason = "synthesis_unavailable"
             return published
         if not any(row["relevance"] == "direct" for row in read):
-            self.research_review = {"status": "insufficient_evidence", "approved": False, "issues": []}
+            self.research_review = {
+                "status": "insufficient_evidence",
+                "approved": False,
+                "issues": [],
+            }
             return published
         prior_body = None
         for attempt in range(2):
@@ -1571,10 +1611,19 @@ class _ResearchWorkflow:
             try:
                 self._notify("revising_research" if attempt else "synthesizing_research")
                 body = synthesize_research(
-                    plan, self.evidence_readings, self.papers, self.pull_requests,
-                    {"prProgress": (published or {}).get("prProgress", []), "prReview": self.pr_review},
-                    self.model, self.deadline, previous=prior_body,
-                    review=self.research_review, progress=self._checkpoint,
+                    plan,
+                    self.evidence_readings,
+                    self.papers,
+                    self.pull_requests,
+                    {
+                        "prProgress": (published or {}).get("prProgress", []),
+                        "prReview": self.pr_review,
+                    },
+                    self.model,
+                    self.deadline,
+                    previous=prior_body,
+                    review=self.research_review,
+                    progress=self._checkpoint,
                 )
                 prior_body = body
                 published = {**(published or {}), **deepcopy(body)}
@@ -1604,18 +1653,34 @@ class _ResearchWorkflow:
                 self._save_stage("research_revision" if attempt else "research_draft", published)
                 self._notify("reviewing_research")
                 self.research_review = review_research(
-                    plan, body, self.evidence_readings, self.papers, self.pull_requests,
-                    self.model, self.deadline, progress=self._checkpoint,
+                    plan,
+                    body,
+                    self.evidence_readings,
+                    self.papers,
+                    self.pull_requests,
+                    self.model,
+                    self.deadline,
+                    progress=self._checkpoint,
                 )
             except MODEL_ERRORS as error:
                 self.diagnostics.append(failure_diagnostic(error, self.stage))
                 self.research_synthesis["unfinishedStage"] = self.stage
-                self.stop_reason = "citation_error" if isinstance(error, CitationError) else "review_unavailable"
+                self.stop_reason = (
+                    "citation_error" if isinstance(error, CitationError) else "review_unavailable"
+                )
                 self.research_review = {
-                    "status": "unavailable", "approved": False,
-                    "issues": [{"kind": "citation_error" if isinstance(error, CitationError)
-                                else "missing_evidence", "claim": "研究综合或独立审阅",
-                                "reason": "本步骤未通过结构、来源或预算校验。", "sourceIds": []}],
+                    "status": "unavailable",
+                    "approved": False,
+                    "issues": [
+                        {
+                            "kind": "citation_error"
+                            if isinstance(error, CitationError)
+                            else "missing_evidence",
+                            "claim": "研究综合或独立审阅",
+                            "reason": "本步骤未通过结构、来源或预算校验。",
+                            "sourceIds": [],
+                        }
+                    ],
                 }
                 if self.model.blocked or not self.deadline.remaining:
                     self.research_synthesis["checks"].append(deepcopy(self.research_review))
@@ -1635,7 +1700,9 @@ class _ResearchWorkflow:
             if prior_body is None:
                 break
         self.research_synthesis["review"] = self.research_review or {
-            "status": "unavailable", "approved": False, "issues": [],
+            "status": "unavailable",
+            "approved": False,
+            "issues": [],
         }
         return published
 
@@ -1647,12 +1714,17 @@ class _ResearchWorkflow:
             "insufficient_evidence": "本次证据不足，尚不能形成可审查结论。",
         }
         return {
-            "status": self.review_status, "roundsUsed": len(self.rounds),
-            "revisionUsed": self.revision_used, "issues": self.issues, "checks": self.checks,
-            "gapAssessments": self.gap_assessments, "prAssessments": self.pr_assessments,
+            "status": self.review_status,
+            "roundsUsed": len(self.rounds),
+            "revisionUsed": self.revision_used,
+            "issues": self.issues,
+            "checks": self.checks,
+            "gapAssessments": self.gap_assessments,
+            "prAssessments": self.pr_assessments,
             "reviewedGapCount": len(self.gap_assessments),
             "evidenceIds": self.checks[-1]["evidenceIds"] if self.checks else [],
-            "notice": notices[self.review_status], "publicationCitationCheck": self.publication_check,
+            "notice": notices[self.review_status],
+            "publicationCitationCheck": self.publication_check,
             "diagnostics": self.diagnostics,
         }
 
@@ -1666,8 +1738,11 @@ class _ResearchWorkflow:
             self.stop_reason = self.model.stop_reason
         pr_review = getattr(self, "pr_review", self._pr_review_receipt())
         research_review = self.research_review or {
-            "status": "insufficient_evidence" if self.research_synthesis["status"] == "insufficient_evidence"
-            else "unavailable", "approved": False, "issues": [],
+            "status": "insufficient_evidence"
+            if self.research_synthesis["status"] == "insufficient_evidence"
+            else "unavailable",
+            "approved": False,
+            "issues": [],
         }
         self.research_synthesis["review"] = research_review
         return {
@@ -1675,14 +1750,23 @@ class _ResearchWorkflow:
             "evidenceReadings": self.evidence_readings,
             "prReview": pr_review,
             "paperReview": {
-                "status": "complete" if any(row["readStatus"] == "read" and row["readDepth"] == "abstract_only"
-                                            for row in self.evidence_readings) else "unavailable",
-                "readDepth": "abstract_only", "excerptBindingsValidated": bool(
-                    any(row["readStatus"] == "read" and row["readDepth"] == "abstract_only"
-                        for row in self.evidence_readings)
+                "status": "complete"
+                if any(
+                    row["readStatus"] == "read" and row["readDepth"] == "abstract_only"
+                    for row in self.evidence_readings
+                )
+                else "unavailable",
+                "readDepth": "abstract_only",
+                "excerptBindingsValidated": bool(
+                    any(
+                        row["readStatus"] == "read" and row["readDepth"] == "abstract_only"
+                        for row in self.evidence_readings
+                    )
                 ),
-                "papersRead": sum(row["readStatus"] == "read" and row["readDepth"] == "abstract_only"
-                                  for row in self.evidence_readings),
+                "papersRead": sum(
+                    row["readStatus"] == "read" and row["readDepth"] == "abstract_only"
+                    for row in self.evidence_readings
+                ),
                 "notice": "只核查摘要阅读与原文切片绑定，不代表全文或科学结论审稿通过。",
             },
             "researchSynthesis": self.research_synthesis,
@@ -1709,7 +1793,7 @@ class _ResearchWorkflow:
                         "usageEstimated": call.get("usage_estimated", False),
                     }
                     for call in getattr(getattr(self.model, "trace", None), "records", [])[
-                        self.model.trace_started if self.model is not None else 0:
+                        self.model.trace_started if self.model is not None else 0 :
                     ]
                     if call.get("kind") == "llm"
                 ],
@@ -1817,7 +1901,10 @@ def run_query(
         # exact workflow proxy and its remaining attempts/time. Refresh receipts
         # without rerunning the quality gate for a cosmetic title failure.
         report["title"], report["titleGeneration"] = generate_short_title(
-            report, workflow.model, deadline, progress=workflow._checkpoint,
+            report,
+            workflow.model,
+            deadline,
+            progress=workflow._checkpoint,
         )
         report["researchProcess"] = workflow.receipts()["researchProcess"]
         report["version"] = digest(

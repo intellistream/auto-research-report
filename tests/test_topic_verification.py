@@ -17,9 +17,14 @@ def isolate_legacy_pr_replay(monkeypatch):
     monkeypatch.setattr(query, "read_evidence", lambda *args, **kwargs: [])
     # These PR-only cases inject object() as their model; A4's new full replay
     # exercises the actual counted title call instead.
-    monkeypatch.setattr(query, "generate_short_title", lambda report, *args, **kwargs: (
-        fallback_short_title(report["query"]), {"status": "fallback", "reason": "legacy_fixture"},
-    ))
+    monkeypatch.setattr(
+        query,
+        "generate_short_title",
+        lambda report, *args, **kwargs: (
+            fallback_short_title(report["query"]),
+            {"status": "fallback", "reason": "legacy_fixture"},
+        ),
+    )
 
 
 def workflow_report():

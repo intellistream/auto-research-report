@@ -52,7 +52,7 @@ def excerpt_sentences(source_text, start, end):
     for boundary in re.finditer(r"[。！？!?\r\n]|\.(?!\d)|$", source_text):
         right = boundary.end()
         if left < end and start < right:
-            selected = source_text[max(start, left):min(end, right)]
+            selected = source_text[max(start, left) : min(end, right)]
             if selected.strip():
                 sentences.append({"text": selected, "context": source_text[left:right]})
         left = right

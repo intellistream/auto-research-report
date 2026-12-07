@@ -54,10 +54,20 @@ def _read_paper_ids(report):
     records = report.get("evidenceReadings")
     if records is None:
         records = [
-            {key: row[key] for key in (
-                "sourceId", "readDepth", "relevance", "readStatus", "excerpts", "limitations"
-            ) if key in row}
-            for row in papers if "sourceId" in row
+            {
+                key: row[key]
+                for key in (
+                    "sourceId",
+                    "readDepth",
+                    "relevance",
+                    "readStatus",
+                    "excerpts",
+                    "limitations",
+                )
+                if key in row
+            }
+            for row in papers
+            if "sourceId" in row
         ]
     try:
         readings = validate_excerpt_bindings(records, papers, report.get("pullRequests", []))
@@ -65,8 +75,10 @@ def _read_paper_ids(report):
         return set()
     paper_ids = {row.get("id") for row in papers}
     return {
-        row["sourceId"] for row in readings
-        if row["sourceId"] in paper_ids and row["readStatus"] == "read"
+        row["sourceId"]
+        for row in readings
+        if row["sourceId"] in paper_ids
+        and row["readStatus"] == "read"
         and row["readDepth"] == "abstract_only"
     }
 
@@ -152,8 +164,11 @@ def evaluate_research_quality(report: dict, *, requires_papers: bool = True) -> 
         if kind is None and row in papers and source_id in cited:
             kind = "direct"
         if (
-            kind is None and source_id in pr_ids and prs
-            and pr_coverage.get("direct") == 0 and pr_coverage.get("related") == len(prs)
+            kind is None
+            and source_id in pr_ids
+            and prs
+            and pr_coverage.get("direct") == 0
+            and pr_coverage.get("related") == len(prs)
         ):
             kind = "related"
         if source_id in sources:
@@ -187,17 +202,25 @@ def evaluate_research_quality(report: dict, *, requires_papers: bool = True) -> 
     ]
     core_citations = set(report.get("abstractSourceIds", [])) if abstract_bound else set()
     core_citations.update(
-        source_id for section in sections if _prose(section) and _bound(section, allowed)
+        source_id
+        for section in sections
+        if _prose(section) and _bound(section, allowed)
         for source_id in _ids(section)
     )
     supported_papers = set()
     for assessment in [*assessments, *review.get("requirementAssessments", [])]:
         indexes = assessment.get("sectionIndexes", [])
         if (
-            assessment.get("verdict") == "supported" and _bound(assessment, allowed)
-            and indexes and all(type(index) is int and 0 <= index < len(sections)
-                                and _prose(sections[index]) and _bound(sections[index], allowed)
-                                for index in indexes)
+            assessment.get("verdict") == "supported"
+            and _bound(assessment, allowed)
+            and indexes
+            and all(
+                type(index) is int
+                and 0 <= index < len(sections)
+                and _prose(sections[index])
+                and _bound(sections[index], allowed)
+                for index in indexes
+            )
             and all(set(_ids(sections[index])) <= set(_ids(assessment)) for index in indexes)
         ):
             supported_papers.update(set(_ids(assessment)) & read_papers & core_citations)
@@ -249,9 +272,11 @@ def evaluate_research_quality(report: dict, *, requires_papers: bool = True) -> 
     ]
     reviewed_answer = any(item["status"] == "answered" for item in question_coverage)
     if (
-        review_status != "approved" or outer_status not in {None, "approved"}
+        review_status != "approved"
+        or outer_status not in {None, "approved"}
         or any(receipt.get("approved") is False for receipt in (review, outer_review))
-        or reviewer_issues or not reviewed_answer
+        or reviewer_issues
+        or not reviewed_answer
     ):
         fail("independent_review", "review_not_approved")
 
@@ -269,7 +294,10 @@ def evaluate_research_quality(report: dict, *, requires_papers: bool = True) -> 
     model_failed = any(
         state in {"unavailable", "failed", "error"} for state in (review_status, outer_status)
     ) or stop in {
-        "model_unavailable", "review_unavailable", "synthesis_unavailable", "citation_error"
+        "model_unavailable",
+        "review_unavailable",
+        "synthesis_unavailable",
+        "citation_error",
     }
     model_failed |= synthesis_state in {"unavailable", "failed", "error"}
     if source_limited:
@@ -282,7 +310,9 @@ def evaluate_research_quality(report: dict, *, requires_papers: bool = True) -> 
         fail("research_synthesis", "model_unavailable")
 
     hard_failure = not body or not direct or (requires_papers and not papers)
-    if (hard_failure or not reviewed_answer) and (source_failed or model_failed or budget_exhausted):
+    if (hard_failure or not reviewed_answer) and (
+        source_failed or model_failed or budget_exhausted
+    ):
         status = "unavailable"
     elif hard_failure:
         status = "insufficient"
@@ -295,10 +325,12 @@ def evaluate_research_quality(report: dict, *, requires_papers: bool = True) -> 
         if source_failed or model_failed or budget_exhausted:
             actions.append({"action": "retry_later", "label": "稍后可手动重新发起研究"})
         if "no_papers" in reasons or not direct:
-            actions.extend([
-                {"action": "adjust_terms", "label": "调整检索词草稿"},
-                {"action": "expand_days", "label": "扩大检索时间范围草稿"},
-            ])
+            actions.extend(
+                [
+                    {"action": "adjust_terms", "label": "调整检索词草稿"},
+                    {"action": "expand_days", "label": "扩大检索时间范围草稿"},
+                ]
+            )
         elif missing:
             actions.append({"action": "adjust_terms", "label": "围绕缺项调整检索词草稿"})
     return {
