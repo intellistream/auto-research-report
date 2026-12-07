@@ -20,6 +20,12 @@ from sage_vllm_daily.daily_report.diagram import (
     static_tree,
 )
 from sage_vllm_daily.daily_report.generation import ModelGenerator, ReportModelUnavailable
+from sage_vllm_daily.daily_report.publication import (
+    ReaderReceipt,
+    map_diagnostic,
+    project_candidate_outcomes,
+    receipt_from_native,
+)
 from sage_vllm_daily.daily_report.render import markdown, verify_exports, word
 
 
@@ -96,6 +102,7 @@ def run_daily_report(
     paper_selection_sha256=None,
     verify_reader=False,
     compact_report=False,
+    isolate_reader_failures=False,
 ):
     """No overwrite, no heuristic fallback, no publishing; failures end explicitly."""
     output = Path(output)
@@ -188,6 +195,8 @@ def run_daily_report(
         from sage_vllm_daily.contracts.stages import AnalysisFailure
 
         input_path = Path(input_path)
+        if isolate_reader_failures and not direct_reader_writing:
+            raise ValueError("Reader isolation requires direct source-bound reader writing")
         raw_input = input_path.read_bytes()
         if paper_selection_sha256 is not None and paper_selection_checkpoint is None:
             raise ValueError("A paper selection checksum requires a checkpoint")
@@ -559,6 +568,7 @@ def run_daily_report(
             )
 
         reader_audit_sources = {}
+        publication_receipts = {}
         unresolved_locations = set()
         if reader_writer is not None and Path(input_path).suffix == ".jsonl":
             from sage_vllm_daily.daily_report.benchmarks import protected_benchmark
@@ -569,6 +579,8 @@ def run_daily_report(
                 paragraph,
                 reader_field,
                 reader_placement_chapter,
+                reader_publication_decisions,
+                reader_publication_sources,
                 reader_source_hash,
                 repeated_method,
             )
@@ -851,6 +863,14 @@ def run_daily_report(
                     "final": final,
                     "receipt": receipt,
                 }
+                try:
+                    publication_receipts[card_id] = receipt_from_native(
+                        receipt, final, sources, upstream_card=original_cards.get(card_id)
+                    )
+                except (KeyError, TypeError, ValueError):
+                    publication_receipts[card_id] = ReaderReceipt(
+                        status="unverified", diagnostics=(map_diagnostic("format"),)
+                    )
                 previous = cached_reviews.get(card_id)
                 placement = previous.get("placement") if isinstance(previous, dict) else None
                 if isinstance(placement, dict) and placement.get("status") != "unconfirmed":
@@ -885,8 +905,18 @@ def run_daily_report(
                     for card_id, entry in replayed.get("reader_entries", {}).items()
                     if isinstance(entry, dict) and "error_code" in entry
                 },
+                isolate_entry_failures=isolate_reader_failures,
             )
             diagnostics["reader_blockers"] = blockers
+            if isolate_reader_failures:
+                manifest["reader_failure_policy"] = "isolate"
+                for card_id, blocker in blockers.items():
+                    entry = responses["reader_entries"].get(card_id, {})
+                    responses["reader_entries"][card_id] = {
+                        **entry,
+                        "source_sha256": blocker.get("source_sha256", entry.get("source_sha256")),
+                        "error_code": blocker.get("error_code", "format"),
+                    }
             if blockers:
                 diagnostics["reader_writer_findings"] = [
                     row
@@ -936,19 +966,46 @@ def run_daily_report(
             write_json(output / "reader-entries.json", responses["reader_entries"])
             if audit_reader is not None:
                 write_json(output / "reader-delivery.json", responses["reader_delivery"])
+            if audit_reader is not None:
+                # Filter only the display projection. Archived Cards, pending rows
+                # and native receipts retain their original statuses and history.
+                current_sources = reader_publication_sources(batch, original_cards, archived)
+                initial_publication = reader_publication_decisions(
+                    batch,
+                    original_cards,
+                    current_sources,
+                    publication_receipts,
+                    failures={
+                        key: row.get("error_code", "format") for key, row in blockers.items()
+                    },
+                )
+                manifest["publication_decision"] = initial_publication.model_dump(mode="json")
+                write_json(output / "publication-decisions.json", manifest["publication_decision"])
+                write_json(
+                    output / "reader-receipts.json",
+                    {
+                        key: receipt.model_dump(mode="json")
+                        for key, receipt in publication_receipts.items()
+                    },
+                )
+                if isolate_reader_failures:
+                    batch.reader_ready_ids = [
+                        row.item_id for row in initial_publication.ready_items
+                    ]
+                    diagnostics["isolated_reader_failures"] = manifest["publication_decision"]
             if blockers or unverified:
                 if batch.pr_outcomes is not None:
                     write_json(
                         output / "candidate-outcomes.json",
                         [r.model_dump(mode="json") for r in batch.pr_outcomes],
                     )
-            if blockers:
+            if blockers and not isolate_reader_failures:
                 manifest["next_action"] = "review_reader_entry"
                 raise ReportCheckFailed(
                     "reader_fields_incomplete",
                     {"entries": {card_id: row["fields"] for card_id, row in blockers.items()}},
                 )
-            if unverified:
+            if unverified and not isolate_reader_failures:
                 manifest["semantic_quality"] = "reader_entries_need_review"
                 if any(
                     responses["reader_delivery"][card_id]["receipt"]
@@ -971,7 +1028,14 @@ def run_daily_report(
                 placements = {}
                 for item in batch.pending_cards if batch.pending_in_body else ():
                     card_id = item.card_id
-                    if item.source_type == "paper" or card_id not in reader_audit_sources:
+                    if (
+                        item.source_type == "paper"
+                        or card_id not in reader_audit_sources
+                        or (
+                            batch.reader_ready_ids is not None
+                            and card_id not in batch.reader_ready_ids
+                        )
+                    ):
                         continue
                     card = original_cards.get(card_id)
                     assignment = (
@@ -1103,6 +1167,50 @@ def run_daily_report(
             )
         if Path(input_path).suffix == ".jsonl":
             diagnostics["selection"] = selection.model_dump(mode="json")
+        publication = None
+        if "reader_delivery" in responses:
+            # Final release check runs AFTER title normalization and layout and
+            # BEFORE candidate-outcomes. Never remint a receipt for changed prose.
+            current_sources = reader_publication_sources(batch, original_cards, archived)
+            for card_id, brief in responses.get("brief_delivery", {}).items():
+                if brief.get("final") is not None:
+                    publication_receipts[card_id] = receipt_from_native(
+                        brief["receipt"],
+                        brief["final"],
+                        current_sources.get(card_id, {}),
+                        upstream_card=original_cards.get(card_id),
+                    )
+            for card_id, receipt in replayed.get("reader_receipts", {}).items():
+                if card_id in current_sources:
+                    publication_receipts[card_id] = ReaderReceipt.model_validate(receipt)
+            publication = reader_publication_decisions(
+                batch,
+                original_cards,
+                current_sources,
+                publication_receipts,
+                failures={
+                    key: row.get("error_code", "format")
+                    for key, row in diagnostics.get("reader_blockers", {}).items()
+                },
+            )
+            responses["reader_receipts"] = {
+                key: receipt.model_dump(mode="json")
+                for key, receipt in publication_receipts.items()
+            }
+            manifest["publication_decision"] = publication.model_dump(mode="json")
+            write_json(output / "reader-receipts.json", responses["reader_receipts"])
+            write_json(output / "publication-decisions.json", manifest["publication_decision"])
+            if isolate_reader_failures:
+                batch.reader_ready_ids = [row.item_id for row in publication.ready_items]
+                manifest["selected_cards"] = len(adapt_cards(batch))
+                if publication.missing_items:
+                    missing = "；".join(
+                        f"{row.item_id}（{row.status.value}：{','.join(category.value for category in row.categories)}）"
+                        for row in publication.missing_items
+                    )
+                    batch.coverage_notice = "\n\n".join(
+                        filter(None, [batch.coverage_notice, "读者稿缺项：" + missing + "。"])
+                    )
         save_diagnostics()
         if batch.pr_outcomes is not None:
             outcomes = batch.pr_outcomes
@@ -1112,27 +1220,14 @@ def run_daily_report(
                 manifest["upstream_pending_cards"] = sum(
                     row.status == "pending" for row in outcomes
                 )
-                verified = {
-                    card_id
-                    for card_id, record in responses["reader_delivery"].items()
-                    if record["receipt"]["status"] == "verified"
-                }
-                outcomes = [
-                    row.model_copy(
-                        update={
-                            "status": "included",
-                            "reason": "已按归档原文完成读者稿核对并入稿",
-                        }
-                    )
-                    if row.status == "pending"
-                    and (
-                        row.candidate.event_id
-                        or f"github:{row.candidate.repository}#{row.candidate.pr_number}"
-                    )
-                    in verified
-                    else row
-                    for row in outcomes
-                ]
+                outcomes = project_candidate_outcomes(
+                    outcomes,
+                    publication,
+                    item_ids_by_work={
+                        item.work_id: item.card_id
+                        for item in adapt_cards(batch.model_copy(update={"reader_ready_ids": None}))
+                    },
+                )
             write_json(
                 output / "candidate-outcomes.json",
                 [row.model_dump(mode="json") for row in outcomes],
@@ -1172,7 +1267,12 @@ def run_daily_report(
             manifest["reader_delivery"] = counts
             manifest["semantic_quality"] = (
                 "reader_entries_verified"
-                if cards and counts["verified"] == len(cards)
+                if cards
+                and counts["verified"] == len(cards)
+                and not any(
+                    row.item_id in {card.card_id for card in cards}
+                    for row in publication.missing_items
+                )
                 else "reader_entries_need_review"
             )
         write_json(output / "normalized-cards.json", [c.model_dump(mode="json") for c in cards])
@@ -1327,10 +1427,15 @@ def run_daily_report(
             manifest["status"] = (
                 "complete_with_pending" if manifest["pending_cards"] else "completed_program_checks"
             )
-        if manifest["title_failures"] or manifest["semantic_quality"] in {
-            "reader_overview_needs_review",
-            "reader_locations_need_review",
-        }:
+        if (
+            manifest["title_failures"]
+            or manifest["semantic_quality"]
+            in {
+                "reader_overview_needs_review",
+                "reader_locations_need_review",
+            }
+            or (cards and manifest["semantic_quality"] == "reader_entries_need_review")
+        ):
             manifest["status"] = "partial_draft"
     except Exception as error:
         manifest["status"] = "failed"

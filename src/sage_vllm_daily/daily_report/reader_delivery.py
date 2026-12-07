@@ -2004,8 +2004,11 @@ def bind_reader_review(
         and all(fact["present"] for fact in key_facts)
         else "needs_revision"
     )
+    from sage_vllm_daily.daily_report.publication import READER_VALIDATOR_VERSION
+
     return {
         "status": status,
+        "validator_version": READER_VALIDATOR_VERSION,
         "source_sha256": reader_source_hash(sources),
         "fields_sha256": reader_source_hash(fields),
         "fields": checks,
@@ -2028,6 +2031,10 @@ def bind_reader_review(
 def replay_reader_review(
     receipt, fields, sources, *, current_provenance_check=False, headline_actions=False
 ):
+    from sage_vllm_daily.daily_report.publication import READER_VALIDATOR_VERSION
+
+    if "validator_version" in receipt and receipt["validator_version"] != READER_VALIDATOR_VERSION:
+        raise ValueError("Reader review uses a different validator version")
     if "paper_relations" in receipt:
         from sage_vllm_daily.daily_report.relation_audit import validate_relation_audit
 
