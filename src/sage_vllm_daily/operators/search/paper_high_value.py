@@ -107,6 +107,26 @@ def _usage(records):
     }
 
 
+def _literal_citation_feedback(index, selected_ref, quote, candidate):
+    """Point to exact source aliases only; never rewrite a citation or expose prose."""
+    refs = {f"s{i}": sid for i, sid in enumerate(candidate["source_order"], 1)}
+    if type(index) is not int or not 0 <= index < 3 or selected_ref not in refs:
+        return []
+    matches = [ref for ref, sid in refs.items() if quote in candidate["sources"][sid]]
+    return [
+        {
+            "loc": ["citations", index, "quote"],
+            "type": "citation_literal_source_mismatch",
+            "msg": "逐字引用须来自所选source_ref；候选编号仅表示原文命中，不代表判断通过。",
+            "selected_source_ref": selected_ref,
+            "quote_sha256": sha(quote.encode()),
+            "matched_source_refs": matches[:8],
+            "matched_source_count": len(matches),
+            "matches_truncated": len(matches) > 8,
+        }
+    ]
+
+
 def _pending(cid, reason):
     return {
         "card_id": cid,
@@ -142,6 +162,7 @@ def _judge(cid, candidate, config, history, directory):
             config, roles={"research": RoleConfig(temperature=0, json_object=True)}
         ) as client:
             raw = None
+            literal_feedback = []
             try:
                 response = client.complete(
                     "research",
@@ -177,12 +198,15 @@ def _judge(cid, candidate, config, history, directory):
                 raw = response.message["content"]
                 answer = Judgment.model_validate_json(raw)
                 row = answer.model_dump(exclude={"citations"}) | {"card_id": cid, "citations": []}
-                for citation in answer.citations:
+                for index, citation in enumerate(answer.citations):
                     if citation.source_ref not in refs:
                         raise ValueError("paper_selection_citation_source")
                     sid = refs[citation.source_ref]
                     start = candidate["sources"][sid].find(citation.quote)
                     if start < 0:
+                        literal_feedback = _literal_citation_feedback(
+                            index, citation.source_ref, citation.quote, candidate
+                        )
                         raise ValueError("paper_selection_citation_literal")
                     row["citations"].append(
                         {
@@ -205,7 +229,7 @@ def _judge(cid, candidate, config, history, directory):
                     if str(error).startswith("paper_selection_")
                     else type(error).__name__
                 )
-                feedback = []
+                feedback = literal_feedback
             record = {
                 "attempt": attempt,
                 "trace": client.trace.records,
