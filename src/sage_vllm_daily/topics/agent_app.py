@@ -212,13 +212,19 @@ def create_agent_app(
 
     @asynccontextmanager
     async def lifespan(app):
-        await run_in_threadpool(store.recover_orphaned_running)
+        acquire = getattr(worker, "acquire_instance_lock", None)
+        cleanup_worker = False
         try:
+            if acquire is not None:
+                cleanup_worker = True
+                await _worker_hook(acquire)
+            await run_in_threadpool(store.recover_orphaned_running)
+            cleanup_worker = True
             if worker is not None:
                 await _worker_hook(worker.start)
             yield
         finally:
-            if worker is not None:
+            if worker is not None and cleanup_worker:
                 await _worker_hook(worker.stop)
 
     app = FastAPI(
@@ -392,12 +398,13 @@ def create_app_from_env(*, worker: AgentWorker | None = None) -> FastAPI:
     limits are disabled when unset/empty; configured values must be positive.
     Authentication comes only from AGENT_RESEARCH_API_KEYS.
     """
-    return create_agent_app(
+    from .agent_jobs import DEFAULT_SOURCE_COMMIT, MAX_SECONDS, AgentResearchWorker
+
+    max_seconds = _env_int("AGENT_RESEARCH_MAX_SECONDS", 600)
+    if max_seconds > MAX_SECONDS:
+        raise ValueError("Invalid Agent service configuration")
+    store = AgentResearchStore(
         os.environ.get("AGENT_RESEARCH_DATA_DIR", "data/agent-research"),
-        worker=worker,
-        model_signature=os.environ.get("AGENT_RESEARCH_MODEL_SIGNATURE", DEFAULT_MODEL_SIGNATURE),
-        cache_version=os.environ.get("AGENT_RESEARCH_CACHE_VERSION", "1"),
-        max_seconds=_env_int("AGENT_RESEARCH_MAX_SECONDS", 600),
         model_attempts_per_job=_env_int("AGENT_RESEARCH_MODEL_ATTEMPTS_PER_JOB", 10),
         **{
             name: _env_int(f"AGENT_RESEARCH_{name.upper()}", None)
@@ -409,4 +416,20 @@ def create_app_from_env(*, worker: AgentWorker | None = None) -> FastAPI:
                 "max_global_per_day",
             )
         },
+    )
+    if worker is None and os.environ.get("AGENT_RESEARCH_START_WORKER", "1").lower() not in {
+        "0",
+        "false",
+    }:
+        worker = AgentResearchWorker(
+            store,
+            max_seconds=max_seconds,
+            source_commit=os.environ.get("AGENT_RESEARCH_SOURCE_COMMIT", DEFAULT_SOURCE_COMMIT),
+        )
+    return create_agent_app(
+        store=store,
+        worker=worker,
+        model_signature=os.environ.get("AGENT_RESEARCH_MODEL_SIGNATURE", DEFAULT_MODEL_SIGNATURE),
+        cache_version=os.environ.get("AGENT_RESEARCH_CACHE_VERSION", "1"),
+        max_seconds=max_seconds,
     )

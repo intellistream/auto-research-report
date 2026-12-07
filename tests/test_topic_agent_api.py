@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from sage_vllm_daily.topics import agent_app, agent_auth
 from sage_vllm_daily.topics.agent_app import JOBS_URL, create_agent_app, create_app_from_env
 from sage_vllm_daily.topics.agent_auth import AgentKeyRegistry
+from sage_vllm_daily.topics.agent_jobs import AgentResearchWorker
 from sage_vllm_daily.topics.agent_storage import AgentResearchStore
 
 TOKEN_A = "bTXRhv6DPt-qc8BxzR2uS_9ElNwV5GfJ3mK0aC7Y"
@@ -118,8 +119,10 @@ class NoHumanAPI(importlib.abc.MetaPathFinder):
             raise AssertionError('human API imported')
 sys.meta_path.insert(0, NoHumanAPI())
 from sage_vllm_daily.topics.agent_app import create_agent_app, create_app_from_env
+from sage_vllm_daily.topics import agent_jobs
 from fastapi.testclient import TestClient
 assert 'sage_vllm_daily.topics.api' not in sys.modules
+assert 'sage_vllm_daily.topics.query' not in sys.modules
 app = create_agent_app(sys.argv[1])
 with TestClient(app) as client:
     assert client.get('/readyz').status_code == 200
@@ -867,6 +870,11 @@ def test_environment_factory_defaults_and_explicit_configuration(tmp_path, monke
     monkeypatch.setenv("AGENT_RESEARCH_DATA_DIR", str(tmp_path))
     app = create_app_from_env()
     assert app.state.store.data_dir == tmp_path
+    assert isinstance(app.state.worker, AgentResearchWorker)
+    assert app.state.worker.store is app.state.store
+    assert app.state.worker.max_seconds == app.state.max_seconds == 600
+    assert app.state.worker.source_commit
+    assert app.state.worker.thread is None
     for name in (
         "max_queued",
         "max_active_per_key",
@@ -880,7 +888,9 @@ def test_environment_factory_defaults_and_explicit_configuration(tmp_path, monke
     monkeypatch.setenv("AGENT_RESEARCH_MODEL_ATTEMPTS_PER_JOB", "3")
     monkeypatch.setenv("AGENT_RESEARCH_MODEL_SIGNATURE", "offline-env-model")
     monkeypatch.setenv("AGENT_RESEARCH_CACHE_VERSION", "env-v2")
+    monkeypatch.setenv("AGENT_RESEARCH_START_WORKER", "0")
     configured = create_app_from_env()
+    assert configured.state.worker is None
     with TestClient(configured) as client:
         data = submit(client).json()
         assert data["limits"] == {"maxSeconds": 45, "maxModelAttempts": 3}
@@ -888,6 +898,99 @@ def test_environment_factory_defaults_and_explicit_configuration(tmp_path, monke
     assert saved["modelSignature"] == "offline-env-model"
     assert saved["cacheVersion"] == "env-v2"
     assert configured.state.store.max_queued == 2
+
+
+@pytest.mark.parametrize("value", ["0", "false", "FALSE"])
+def test_environment_factory_can_disable_default_worker(tmp_path, monkeypatch, value):
+    monkeypatch.setenv("AGENT_RESEARCH_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("AGENT_RESEARCH_START_WORKER", value)
+    assert create_app_from_env().state.worker is None
+
+
+def test_environment_worker_uses_same_store_deadline_and_source_commit(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_RESEARCH_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("AGENT_RESEARCH_MAX_SECONDS", "720")
+    monkeypatch.setenv("AGENT_RESEARCH_MODEL_ATTEMPTS_PER_JOB", "4")
+    monkeypatch.setenv("AGENT_RESEARCH_SOURCE_COMMIT", "offline-source-sha")
+    app = create_app_from_env()
+    assert app.state.worker.store is app.state.store
+    assert app.state.worker.store.model_attempts_per_job == 4
+    assert app.state.worker.max_seconds == app.state.max_seconds == 720
+    assert app.state.worker.source_commit == "offline-source-sha"
+    assert app.state.worker.thread is None
+    # An explicitly supplied worker always takes precedence over env defaults.
+    supplied = object()
+    assert create_app_from_env(worker=supplied).state.worker is supplied
+
+
+def test_environment_deadline_cannot_exceed_absolute_hard_limit(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_RESEARCH_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("AGENT_RESEARCH_MAX_SECONDS", "721")
+    with pytest.raises(ValueError, match="Invalid Agent service configuration"):
+        create_app_from_env()
+
+
+@pytest.mark.parametrize("failure_point", ["recovery", "start"])
+def test_acquired_instance_lock_is_released_when_lifespan_startup_fails(
+    store, auth, monkeypatch, failure_point
+):
+    from sage_vllm_daily.topics.agent_jobs import AgentInstanceLock
+
+    executor = AgentResearchWorker(store)
+
+    def fail():
+        assert executor.instance_lock.stream is not None
+        raise RuntimeError("offline startup failure")
+
+    if failure_point == "recovery":
+        monkeypatch.setattr(store, "recover_orphaned_running", fail)
+    else:
+        monkeypatch.setattr(executor, "start", fail)
+    with pytest.raises(RuntimeError, match="offline startup failure"):
+        with TestClient(create_agent_app(store=store, auth=auth, worker=executor)):
+            pytest.fail("startup must fail")
+    assert executor.instance_lock.stream is None
+    with AgentInstanceLock(store.data_dir):
+        pass
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_optional_instance_lock_hook_precedes_recovery_and_releases_on_exit(
+    store, auth, monkeypatch, asynchronous
+):
+    events = []
+    recover = store.recover_orphaned_running
+
+    def recovery():
+        assert events == ["acquire"]
+        events.append("recover")
+        return recover()
+
+    class SyncWorker:
+        def acquire_instance_lock(self):
+            events.append("acquire")
+
+        def start(self):
+            events.append("start")
+
+        def stop(self):
+            events.append("stop")
+
+    class AsyncWorker:
+        async def acquire_instance_lock(self):
+            events.append("acquire")
+
+        async def start(self):
+            events.append("start")
+
+        async def stop(self):
+            events.append("stop")
+
+    monkeypatch.setattr(store, "recover_orphaned_running", recovery)
+    executor = AsyncWorker() if asynchronous else SyncWorker()
+    with TestClient(create_agent_app(store=store, auth=auth, worker=executor)):
+        assert events == ["acquire", "recover", "start"]
+    assert events == ["acquire", "recover", "start", "stop"]
 
 
 @pytest.mark.parametrize("raw", ["0", "-1", "true", "1.5", "invalid", "9" * 5000])
