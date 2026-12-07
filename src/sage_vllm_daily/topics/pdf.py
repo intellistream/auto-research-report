@@ -8,6 +8,7 @@ from sage_vllm_daily.topics.reports import (
     _beijing_day,
     _http_url,
     query_gap_notice,
+    reader_analysis,
     reader_excerpt,
     reader_gaps,
     reader_inventory_reason,
@@ -129,8 +130,35 @@ def render_pdf(report, path, font_path=None):
         p(report["title"], "title"),
         p(reader_metadata(report), "meta"),
         HRFlowable(width="100%", thickness=1, color=colors.HexColor("#c5d8cb")),
-        p("PR 进展", "heading"),
     ]
+    analysis = reader_analysis(report)
+    if analysis:
+        story.append(p("研究综合", "heading"))
+        if analysis["notice"]:
+            story.append(p(analysis["notice"], "meta"))
+        if analysis["abstract"]:
+            story.append(p(analysis["abstract"]))
+        if analysis["questions"]:
+            story.append(p("本次关注的问题", "entry"))
+            story.extend(
+                p(f"{index}. {question}") for index, question in enumerate(analysis["questions"], 1)
+            )
+        for section in analysis["sections"]:
+            story.append(p(section["title"], "entry"))
+            story.extend(p(paragraph) for paragraph in section["paragraphs"] if paragraph.strip())
+            links = evidence_links(section["sourceIds"])
+            if links is not None:
+                story.append(links)
+        if analysis["taxonomy"]:
+            story.append(p("机制比较", "heading"))
+            for comparison in analysis["taxonomy"]:
+                story.append(p(comparison["problem"], "entry"))
+                story.append(p(f"方法与借鉴　{comparison['approach']}"))
+                story.append(p(f"代价与适用条件　{comparison['tradeoff']}"))
+                links = evidence_links(comparison["sourceIds"])
+                if links is not None:
+                    story.append(links)
+    story.append(p("PR 进展", "heading"))
     entries = reader_pr_entries(report)
     groups = reader_pr_groups(report)
     if groups is None:

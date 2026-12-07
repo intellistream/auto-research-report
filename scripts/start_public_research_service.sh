@@ -109,6 +109,8 @@ done
 
 runuser -u researchquerypublic -- test -x "$service_python"
 runuser -u researchquerypublic -- test -r "$service_root/current/scripts/run_research_server.py"
+runuser -u researchquerypublic -- "$service_python" -I -B -c \
+    'from sage.foundation import BatchFunction, MapFunction, SinkFunction; from sage.runtime import LocalEnvironment, StopSignal'
 runuser -u researchquerytunnel -- test -x "$tunnel_binary"
 runuser -u researchquerypublisher -- test -x "$service_python"
 runuser -u researchquerypublisher -- test -r "$service_root/current/scripts/publish_research_endpoint.py"

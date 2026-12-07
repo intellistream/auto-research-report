@@ -393,9 +393,11 @@ class ResearchStore:
         sources = report.get("coverage", {}).get("sources", [])
         review = report.get("review")
         pr_coverage = report.get("prCoverage")
+        research_synthesis = report.get("researchSynthesis")
         cacheable = (
             report.get("synthesisStatus") == "generated"
             and (review is None or review.get("status") == "approved")
+            and (research_synthesis is None or research_synthesis.get("status") == "approved")
             and (
                 pr_coverage is None
                 or (

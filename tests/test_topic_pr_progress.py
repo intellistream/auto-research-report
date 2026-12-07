@@ -10,6 +10,8 @@ from sage_vllm_daily.agents.harness import LLMClient
 from sage_vllm_daily.config import ModelConfig
 from sage_vllm_daily.topics import query, verification
 
+pytestmark = pytest.mark.usefixtures("legacy_topic_pipeline")
+
 
 def progress_fields(
     source_id="pr-vllm-701", effect="作者报告单负载时延为10 ms，其他负载仍待核查。"

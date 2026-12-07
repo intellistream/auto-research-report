@@ -1,5 +1,7 @@
 """Security policy checks; live Linux namespace checks use the wrapper's --check."""
 
+import ast
+import configparser
 import importlib.util
 import ipaddress
 import json
@@ -19,6 +21,40 @@ spec.loader.exec_module(network)
 
 
 class PublicResearchNetworkTests(unittest.TestCase):
+    def test_nested_shutdown_grace_covers_the_query_and_api_deadlines(self):
+        root = SCRIPT.parents[1]
+        source = ast.parse((root / "scripts/run_research_server.py").read_text())
+        graceful = None
+        for node in ast.walk(source):
+            if not isinstance(node, ast.List):
+                continue
+            values = [item.value if isinstance(item, ast.Constant) else None for item in node.elts]
+            if "--timeout-graceful-shutdown" in values:
+                graceful = int(values[values.index("--timeout-graceful-shutdown") + 1])
+        self.assertEqual(graceful, 420)
+        self.assertGreaterEqual(network.API_STOP_SECONDS, graceful + 30)
+        for filename, section, expected in (
+            ("supervisord.conf", "program:research-api", network.API_STOP_SECONDS),
+            (
+                "public-inner-supervisord.conf",
+                "program:research-public-api",
+                network.API_STOP_SECONDS,
+            ),
+            (
+                "public-supervisord.conf",
+                "program:research-public-isolated",
+                network.OUTER_STOP_SECONDS,
+            ),
+        ):
+            config = configparser.ConfigParser()
+            config.read(root / "deploy/research" / filename)
+            self.assertEqual(config.getint(section, "stopwaitsecs"), expected)
+        self.assertGreaterEqual(network.NAMESPACE_STOP_SECONDS, network.API_STOP_SECONDS + 30)
+        self.assertGreaterEqual(
+            network.PREVIOUS_NAMESPACE_WAIT_SECONDS, network.NAMESPACE_STOP_SECONDS + 10
+        )
+        self.assertGreaterEqual(network.OUTER_STOP_SECONDS, network.NAMESPACE_STOP_SECONDS + 30)
+
     def test_namespace_root_is_a_dedicated_host_account(self):
         accounts = {
             "researchquerysandbox": types.SimpleNamespace(pw_uid=994, pw_gid=990),

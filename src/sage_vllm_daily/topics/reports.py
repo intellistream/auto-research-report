@@ -232,7 +232,11 @@ def reader_metadata(report):
     if any(source["status"] == "unavailable" for source in coverage.get("sources", [])):
         parts.append("部分来源暂不可用")
     if report.get("review", {}).get("status") in ("needs_review", "unavailable"):
-        parts.append("综合结论待核查")
+        parts.append(
+            "部分材料待核查"
+            if report.get("researchSynthesis", {}).get("status") == "approved"
+            else "综合结论待核查"
+        )
     return " · ".join(parts)
 
 
@@ -305,6 +309,49 @@ def reader_gaps(report):
     return [gap for gap in report["gaps"] if assessments.get(gap.get("id")) == "supported"]
 
 
+def reader_analysis(report):
+    """Keep substantive research prose and bind every detailed item to real evidence."""
+    sources = reader_sources(report)
+
+    def bound(row):
+        ids = row.get("sourceIds", [])
+        return bool(ids) and len(set(ids)) == len(ids) and set(ids) <= sources.keys()
+
+    sections = [
+        row
+        for row in report.get("sections", [])
+        if bound(row)
+        and row.get("title", "").strip()
+        and any(paragraph.strip() for paragraph in row.get("paragraphs", []))
+    ]
+    taxonomy = [
+        row
+        for row in report.get("taxonomy", [])
+        if bound(row)
+        and all(row.get(key, "").strip() for key in ("problem", "approach", "tradeoff"))
+    ]
+    status = report.get("researchSynthesis", {}).get(
+        "status", report.get("review", {}).get("status")
+    )
+    abstract = (
+        report.get("abstract", "").strip()
+        if sources and (report.get("synthesisStatus") == "generated" or status == "approved")
+        else ""
+    )
+    questions = [question for question in report.get("researchQuestions", []) if question.strip()]
+    if not abstract and not sections and not taxonomy:
+        return None
+    return {
+        "abstract": abstract,
+        "questions": questions,
+        "sections": sections,
+        "taxonomy": taxonomy,
+        "notice": (
+            "研究综合尚待核查，以下内容仅供阅读与验证时参考。" if status != "approved" else ""
+        ),
+    }
+
+
 def reader_excerpt(text, limit=320):
     text = " ".join(text.split())
     return text if len(text) <= limit else text[:limit].rstrip() + " […]"
@@ -361,16 +408,49 @@ dd{margin:.15rem 0 .8rem}
 @page{size:A4;margin:20mm}
 @media print{body{max-width:none;margin:0;padding:0;font-size:10pt}nav{display:none}h2,h3,dt{break-after:avoid}a{color:inherit}.pr-entry{border-left:0;padding-left:0}}
 """
+    analysis = reader_analysis(report)
     chunks = [
         '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">',
         '<meta name="viewport" content="width=device-width,initial-scale=1">',
         f"<title>{escape(report['title'])}</title><style>{css}</style></head><body><article>",
         f"<h1>{escape(report['title'])}</h1>",
         p(reader_metadata(report), "meta"),
-        '<nav aria-label="调研报告目录"><a href="#pull-requests">PR 进展</a>',
-        '<a href="#papers">相关论文</a><a href="#gaps">Research Gap</a></nav>',
-        '<section id="pull-requests"><h2>PR 进展</h2>',
+        '<nav aria-label="调研报告目录">',
     ]
+    if analysis:
+        chunks.append('<a href="#research-analysis">研究综合</a>')
+        if analysis["taxonomy"]:
+            chunks.append('<a href="#mechanism-comparison">机制比较</a>')
+    chunks.append(
+        '<a href="#pull-requests">PR 进展</a><a href="#papers">相关论文</a>'
+        '<a href="#gaps">Research Gap</a></nav>'
+    )
+    if analysis:
+        chunks.append('<section id="research-analysis"><h2>研究综合</h2>')
+        if analysis["notice"]:
+            chunks.append(p(analysis["notice"], "meta"))
+        if analysis["abstract"]:
+            chunks.append(p(analysis["abstract"]))
+        if analysis["questions"]:
+            chunks.append("<h3>本次关注的问题</h3><ul>")
+            chunks.extend(f"<li>{escape(question)}</li>" for question in analysis["questions"])
+            chunks.append("</ul>")
+        for section in analysis["sections"]:
+            chunks.append(f"<h3>{escape(section['title'])}</h3>")
+            chunks.extend(p(paragraph) for paragraph in section["paragraphs"] if paragraph.strip())
+            chunks.append(evidence_links(section["sourceIds"]))
+        chunks.append("</section>")
+        if analysis["taxonomy"]:
+            chunks.append('<section id="mechanism-comparison"><h2>机制比较</h2>')
+            for comparison in analysis["taxonomy"]:
+                chunks.append(f"<h3>{escape(comparison['problem'])}</h3><dl>")
+                chunks.append(f"<dt>方法与借鉴</dt><dd>{escape(comparison['approach'])}</dd>")
+                chunks.append(
+                    f"<dt>代价与适用条件</dt><dd>{escape(comparison['tradeoff'])}</dd></dl>"
+                )
+                chunks.append(evidence_links(comparison["sourceIds"]))
+            chunks.append("</section>")
+    chunks.append('<section id="pull-requests"><h2>PR 进展</h2>')
     entries = reader_pr_entries(report)
     groups = reader_pr_groups(report)
     if groups is None:

@@ -11,6 +11,8 @@ from sage_vllm_daily.topics import query
 from sage_vllm_daily.topics.reports import html_report
 from sage_vllm_daily.topics.verification import REVIEW_PROMPT
 
+pytestmark = pytest.mark.usefixtures("legacy_topic_pipeline")
+
 NOW = datetime(2026, 11, 17, 1, tzinfo=timezone.utc)
 PAPER_ID = "arxiv-2611.12345"
 PR_ID = "pr-vllm-701"

@@ -17,16 +17,23 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from sage_vllm_daily.config import ModelConfig
+from sage_vllm_daily.config import ModelConfig, research_review_model
 from sage_vllm_daily.topics.jobs import InstanceLock, ResearchWorker
 from sage_vllm_daily.topics.pdf import render_pdf
 from sage_vllm_daily.topics.query import (
     PLAN_PROMPT,
+    PR_FIELD_REPAIR_PROMPT,
     SYNTHESIS_PROMPT,
     normalize_query,
     run_query,
 )
 from sage_vllm_daily.topics.reports import digest
+from sage_vllm_daily.topics.research_agent import (
+    AGENT_VERSION,
+    READER_PROMPT,
+    READER_REVIEW_PROMPT,
+    READER_REVISION_PROMPT,
+)
 from sage_vllm_daily.topics.storage import (
     IdempotencyConflict,
     JobCapacity,
@@ -45,9 +52,13 @@ MAX_REQUEST_BYTES = 2048
 MAX_REQUEST_BODY_SECONDS = 10
 CACHE_VERSION = digest(
     {
-        "version": "research-query-pr-coverage-4",
+        "version": AGENT_VERSION,
+        "reader": READER_PROMPT,
+        "readerReview": READER_REVIEW_PROMPT,
+        "readerRevision": READER_REVISION_PROMPT,
         "planning": PLAN_PROMPT,
         "synthesis": SYNTHESIS_PROMPT,
+        "fieldRepair": PR_FIELD_REPAIR_PROMPT,
         "supplement": SUPPLEMENT_PROMPT,
         "review": REVIEW_PROMPT,
         "revision": REVISION_PROMPT,
@@ -169,12 +180,13 @@ def _idempotency_key(request):
 
 
 def _model_identity():
-    backend = os.getenv("RESEARCH_MODEL_BACKEND") or os.getenv("SAGE_DAILY_BACKEND", "longcat")
+    backend = os.getenv("RESEARCH_MODEL_BACKEND", "opencode-go")
     try:
-        config = ModelConfig.for_report(backend)
+        config = ModelConfig.for_research(backend)
         return {
             "backend": backend,
             "model": config.model,
+            "reviewModel": research_review_model(config),
             "baseUrl": config.base_url,
             "thinking": config.thinking,
         }
