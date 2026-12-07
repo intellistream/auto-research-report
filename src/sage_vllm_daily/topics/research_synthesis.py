@@ -101,6 +101,101 @@ def _binding(ids, allowed):
         raise CitationError("Research prose requires distinct, actually read source IDs")
 
 
+_METRICS = {
+    "ttft": r"\bTTFT\b|首(?:个)?(?:token|令牌|字)时延",
+    "tpot": r"\bTPOT\b|每(?:个)?(?:token|令牌)时延",
+    "itl": r"\bITL\b|(?:token|令牌)间时延",
+    "latency": r"\blatency\b|时延|延迟",
+    "throughput": r"\b(?:throughput|TPS|tokens?\s*(?:/|per)\s*s(?:ec(?:ond)?)?)\b|吞吐",
+    "cache_hit_rate": r"\bcache\s+hit\s+rate\b|(?:缓存)?命中率",
+    "memory": r"\b(?:memory|VRAM)\b|显存|内存",
+    "speedup": r"\bspeedup\b|加速(?:比)?",
+    "accuracy": r"\baccuracy\b|精度|准确率",
+}
+_GAIN = re.compile(
+    r"提升|提高|改善|降低|减少|增加|加速|加快|更快|突破|improv|faster|speedup|reduc|decreas|increas|lower|dropp", re.I
+)
+_NEGATED = re.compile(
+    r"\b(?:no|not|never|without|cannot|unmeasured|unverified)\b|"
+    r"没有|无|未|不|无法", re.I
+)
+
+
+def _metrics(text):
+    found = {key for key, pattern in _METRICS.items() if re.search(pattern, text, re.I)}
+    # A named latency metric is more specific than the generic latency word.
+    if found & {"ttft", "tpot", "itl"}:
+        found.discard("latency")
+    return found
+
+
+def _claims(text):
+    for sentence in re.split(r"[。！？!?;；\n]|\.(?!\d)", text):
+        for clause in re.split(r"[,，]|\b(?:and|but|while|whereas)\b|但是|而且", sentence, flags=re.I):
+            if clause.strip():
+                yield clause.strip(), sentence
+
+
+def _conditions(text):
+    conditions = set()
+    if re.search(r"workload|负载", text, re.I):
+        conditions.add("workload")
+    # Unknown conditions are kept literally; uncertain translations must be
+    # reviewed/rephrased rather than silently promoted to unconditional results.
+    for match in re.finditer(
+        r"\b(?:if|unless|assuming|only(?:\s+(?:when|if|for|with|on))?|when|under|on|with|"
+        r"without|for|at|in)\s+([^,，;；.。]+)|"
+        r"(?:假设|若|如果|仅当|仅在|只有|在)([^,，;；。]+)", text, re.I
+    ):
+        condition = " ".join((match[1] or match[2]).casefold().split())
+        if not re.fullmatch(r"(?:the\s+)?(?:stated|given|specified)\s+workload", condition):
+            conditions.add(condition)
+    for name, pattern in (
+        ("maximum", r"\b(?:up to|at most)\b|最多|至多|不超过|[<≤]"),
+        ("minimum", r"\b(?:at least|more than|over)\b|至少|超过|[>≥]"),
+        ("approximate", r"\b(?:approximately|about|around)\b|约|[~≈]"),
+    ):
+        if re.search(pattern, text, re.I):
+            conditions.add(name)
+    return conditions
+
+
+def _direction(text, metrics):
+    if re.search(r"降低|减少|reduc|decreas|lower|dropp", text, re.I):
+        return "down"
+    if re.search(r"增加|提高|提升|increas", text, re.I):
+        return "up"
+    if _GAIN.search(text):
+        return "down" if metrics <= {"latency", "ttft", "tpot", "itl", "memory"} else "up"
+    return None
+
+
+def _supported_claim(claim, context, excerpt):
+    numbers = [(number.value, number.unit) for number in extract_numbers(claim)]
+    metrics = _metrics(claim)
+    negated = bool(_NEGATED.search(claim))
+    direction = _direction(claim, metrics)
+    # Never combine sentences/excerpts to manufacture a number/metric binding.
+    if len(metrics) != 1:
+        return False
+    if not negated and any(
+        _metrics(source) & metrics and _NEGATED.search(source)
+        for source, _ in _claims(excerpt)
+    ):
+        return False
+    for source, source_context in _claims(excerpt):
+        if _metrics(source) != metrics or bool(_NEGATED.search(source)) != negated:
+            continue
+        if numbers != [(number.value, number.unit) for number in extract_numbers(source)]:
+            continue
+        if direction is not None and _direction(source, metrics) != direction:
+            continue
+        if not _conditions(source_context) <= _conditions(context):
+            continue
+        return True
+    return False
+
+
 def validate_research_bindings(candidate, readings, papers, pull_requests=()):
     """Hard citation and numeric check against verified excerpts, never metadata."""
     body = ResearchBody.model_validate(candidate).model_dump()
@@ -114,26 +209,18 @@ def validate_research_bindings(candidate, readings, papers, pull_requests=()):
     for statement in statements:
         ids = statement["sourceIds"]
         _binding(ids, sources.keys())
-        original = "\n".join(
+        excerpts = [
             excerpt["text"] for source_id in ids for excerpt in sources[source_id]["excerpts"]
-        )
-        numbers = {(number.value, number.unit) for number in extract_numbers(original)}
-        text = "\n".join(
-            value if isinstance(value, str) else "\n".join(value)
-            for key, value in statement.items()
-            if key != "sourceIds"
-        )
-        if any((number.value, number.unit) not in numbers for number in extract_numbers(text)):
-            raise CitationError("Research numeric claim lacks cited read-excerpt evidence")
-        # Qualitative performance gains also require an explicit source assertion.
-        if (
-            re.search(r"(?:性能|吞吐|时延|延迟|throughput|latency|performance)", text, re.I)
-            and re.search(r"提升|提高|降低|减少|加速|improv|faster|speedup", text, re.I)
-            and not re.search(
-                r"提升|提高|降低|减少|加速|improv|faster|speedup|reduc", original, re.I
-            )
-        ):
-            raise CitationError("Performance gain is absent from cited read excerpts")
+        ]
+        for key, value in statement.items():
+            if key == "sourceIds":
+                continue
+            for text in [value] if isinstance(value, str) else value:
+                for claim, context in _claims(text):
+                    if (extract_numbers(claim) or _GAIN.search(claim)) and not any(
+                        _supported_claim(claim, context, excerpt) for excerpt in excerpts
+                    ):
+                        raise CitationError("Research numeric/performance claim lacks same-metric read-excerpt evidence")
     return body
 
 

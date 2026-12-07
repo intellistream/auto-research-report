@@ -5,6 +5,7 @@ import os
 import re
 import time
 import unicodedata
+from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
@@ -67,6 +68,85 @@ REQUEST_SECONDS = 15
 RESPONSE_BYTES = 3_000_000
 ARXIV_LOCK = Lock()
 _last_arxiv_request = 0.0
+_request_clock = ContextVar("topic_request_clock", default=None)
+
+
+class _RequestClock:
+    def __init__(self, deadline):
+        self.deadline = deadline
+        self.expires = time.monotonic() + min(
+            REQUEST_SECONDS, deadline.remaining if deadline else REQUEST_SECONDS
+        )
+
+    def remaining(self, timeout=None):
+        remaining = self.expires - time.monotonic()
+        if self.deadline:
+            self.deadline.check()
+            remaining = min(remaining, self.deadline.remaining)
+        if remaining <= 0:
+            raise ValueError("Source response exceeded request budget")
+        return min(remaining, timeout) if timeout is not None else remaining
+
+
+def _io_timeout(timeout):
+    clock = _request_clock.get()
+    return clock.remaining(timeout) if clock else timeout
+
+
+class _DeadlineStream:
+    """Clamp each actual network read, including repeated HTTP header reads."""
+
+    def __init__(self, stream):
+        self.stream = stream
+
+    def read(self, max_bytes, timeout=None):
+        return self.stream.read(max_bytes, timeout=_io_timeout(timeout))
+
+    def write(self, buffer, timeout=None):
+        return self.stream.write(buffer, timeout=_io_timeout(timeout))
+
+    def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+        return _DeadlineStream(self.stream.start_tls(
+            ssl_context, server_hostname=server_hostname, timeout=_io_timeout(timeout)
+        ))
+
+    def close(self):
+        return self.stream.close()
+
+    def get_extra_info(self, info):
+        return self.stream.get_extra_info(info)
+
+
+class _DeadlineBackend:
+    def __init__(self, backend):
+        self.backend = backend
+
+    def connect_tcp(self, host, port, timeout=None, **kwargs):
+        return _DeadlineStream(self.backend.connect_tcp(
+            host, port, timeout=_io_timeout(timeout), **kwargs
+        ))
+
+    def connect_unix_socket(self, path, timeout=None, **kwargs):
+        return _DeadlineStream(self.backend.connect_unix_socket(
+            path, timeout=_io_timeout(timeout), **kwargs
+        ))
+
+    def sleep(self, seconds):
+        return self.backend.sleep(_io_timeout(seconds))
+
+
+def _bound_request_transport(client, url):
+    # HTTPX has no public sync network-backend hook. Keep this adapter in one
+    # place and test it through the real HTTPX/httpcore stream, not a mock read.
+    transport = client._transport_for_url(httpx.URL(url))
+    if isinstance(transport, httpx.HTTPTransport):
+        backend = transport._pool._network_backend
+        if not isinstance(backend, _DeadlineBackend):
+            if transport._pool.connections:
+                raise ValueError("Source request budget requires a bounded connection")
+            transport._pool._network_backend = _DeadlineBackend(backend)
+        return True
+    return False
 
 
 class RetrievalLimit(RuntimeError):
@@ -232,21 +312,38 @@ def _request(
         deadline.check()
     if budget:
         budget.request()
-    seconds = min(REQUEST_SECONDS, deadline.remaining) if deadline else REQUEST_SECONDS
-    expires = time.monotonic() + seconds
-    with client.stream("GET", url, params=params, headers=headers, timeout=seconds) as response:
-        response.raise_for_status()
-        body = bytearray()
-        for chunk in response.iter_bytes():
+    clock = _RequestClock(deadline)
+    bounded = _bound_request_transport(client, url)
+    token = _request_clock.set(clock)
+    try:
+        with client.stream("GET", url, params=params, headers=headers,
+                           timeout=clock.remaining()) as response:
+            clock.remaining()
+            response.raise_for_status()
+            # In-memory mock responses are safe. An injected blocking stream
+            # without a cancellable/timed network backend cannot enforce this
+            # contract, so reject it before calling its potentially blocking iterator.
+            if not bounded and not response.is_stream_consumed:
+                raise ValueError("Source stream cannot enforce request budget")
+            body = bytearray()
+            chunks = response.iter_bytes()
+            while True:
+                clock.remaining()
+                try:
+                    chunk = next(chunks)
+                except StopIteration:
+                    break
+                if progress:
+                    progress()
+                clock.remaining()
+                if len(body) + len(chunk) > RESPONSE_BYTES:
+                    raise ValueError("Source response exceeded request budget")
+                body.extend(chunk)
             if progress:
                 progress()
-            if len(body) + len(chunk) > RESPONSE_BYTES or time.monotonic() > expires:
-                raise ValueError("Source response exceeded request budget")
-            body.extend(chunk)
-        if progress:
-            progress()
-        if time.monotonic() > expires:
-            raise ValueError("Source response exceeded request budget")
+            clock.remaining()
+    finally:
+        _request_clock.reset(token)
     return bytes(body)
 
 
@@ -924,6 +1021,24 @@ class _ResearchWorkflow:
         self.evidence_readings = []
         self.research_review = None
         self.research_synthesis = {"status": "insufficient_evidence", "revisionUsed": False, "checks": []}
+        self.latest_synthesis = None
+        self.completed_stages = []
+
+    def _save_stage(self, stage, published):
+        """Keep the last valid material before any later checkpoint can fail."""
+        self.latest_synthesis = deepcopy(published)
+        self.completed_stages.append(stage)
+
+    def _interrupted(self, reason):
+        self.stop_reason = reason
+        self.research_synthesis.update(status="budget_exhausted", unfinishedStage=self.stage)
+        self.research_review = {
+            "status": "unavailable", "approved": False,
+            "issues": [{"kind": "missing_evidence", "claim": "未完成步骤：" + self.stage,
+                        "reason": "时间或模型预算已耗尽，保留此前有效阶段产物。", "sourceIds": []}],
+        }
+        self.research_synthesis["review"] = deepcopy(self.research_review)
+        return deepcopy(self.latest_synthesis)
 
     def _notify(self, stage):
         self.stage = stage
@@ -1358,23 +1473,25 @@ class _ResearchWorkflow:
 
     def run(self):
         published = self._run_pr()
+        pr_gaps = deepcopy((published or {}).get("gaps", []))
         # PR receipts remain independent of research prose and its review.
-        self.pr_review = self._pr_review_receipt()
+        self.pr_review = deepcopy(self._pr_review_receipt())
+        self._save_stage("pr_analysis", published)
         if self.model is None or not (self.papers or self.pull_requests):
             return published
         if self.model.blocked or not self.deadline.remaining or self.stop_reason == "budget_exhausted":
-            self.research_synthesis["status"] = "budget_exhausted"
-            return published
+            return self._interrupted(self.model.stop_reason or (
+                "deadline" if not self.deadline.remaining else "budget_exhausted"
+            ))
         plan = self.plan.model_dump()
         self._notify("reading_evidence")
         self.evidence_readings = read_evidence(
             self.papers, self.pull_requests, plan, self.model, self.deadline,
             pr_decisions=self.pr_decisions, progress=self._checkpoint,
         )
+        self._save_stage("evidence_reading", published)
         if self.model.blocked or not self.deadline.remaining:
-            self.stop_reason = self.model.stop_reason or "deadline"
-            self.research_synthesis["status"] = "budget_exhausted"
-            return published
+            return self._interrupted(self.model.stop_reason or "deadline")
         read = [row for row in self.evidence_readings if row["readStatus"] == "read"]
         if not read:
             self.research_synthesis["status"] = "unavailable"
@@ -1387,10 +1504,10 @@ class _ResearchWorkflow:
         for attempt in range(2):
             if attempt:
                 if self.model.blocked or self.deadline.remaining < 5:
+                    self._interrupted(self.model.stop_reason or "deadline")
                     break
                 if len(self.model.attempts) + 2 > self.model.max_attempts:
-                    self.stop_reason = "model_call_limit"
-                    self.research_synthesis["status"] = "budget_exhausted"
+                    self._interrupted("model_call_limit")
                     break
                 self.research_synthesis["revisionUsed"] = True
             try:
@@ -1403,10 +1520,14 @@ class _ResearchWorkflow:
                 )
                 prior_body = body
                 published = {**(published or {}), **deepcopy(body)}
+                # PR gaps have their own independent receipt and remain useful
+                # even when a later body/revision has no additional gaps.
+                published["gaps"] = [*deepcopy(pr_gaps), *published["gaps"]]
                 for index, section in enumerate(published["sections"], 1):
                     section["id"] = f"finding-{index}"
                 for index, gap in enumerate(published["gaps"], 1):
-                    gap.update(id=f"gap-{index}", status="待验证假设")
+                    gap.setdefault("id", f"research-gap-{index}")
+                    gap["status"] = "待验证假设"
                 used = set(body["abstractSourceIds"])
                 for key in ("sections", "taxonomy", "gaps"):
                     used.update(source_id for row in body[key] for source_id in row["sourceIds"])
@@ -1420,6 +1541,9 @@ class _ResearchWorkflow:
                             **({"workId": source["workId"]} if "workId" in source else {}),
                         }
                 published["references"] = list(references.values())
+                self.research_review = {"status": "unavailable", "approved": False, "issues": []}
+                self.research_synthesis["status"] = "needs_revision"
+                self._save_stage("research_revision" if attempt else "research_draft", published)
                 self._notify("reviewing_research")
                 self.research_review = review_research(
                     plan, body, self.evidence_readings, self.papers, self.pull_requests,
@@ -1427,6 +1551,8 @@ class _ResearchWorkflow:
                 )
             except MODEL_ERRORS as error:
                 self.diagnostics.append(failure_diagnostic(error, self.stage))
+                self.research_synthesis["unfinishedStage"] = self.stage
+                self.stop_reason = "citation_error" if isinstance(error, CitationError) else "review_unavailable"
                 self.research_review = {
                     "status": "unavailable", "approved": False,
                     "issues": [{"kind": "citation_error" if isinstance(error, CitationError)
@@ -1434,14 +1560,18 @@ class _ResearchWorkflow:
                                 "reason": "本步骤未通过结构、来源或预算校验。", "sourceIds": []}],
                 }
                 if self.model.blocked or not self.deadline.remaining:
-                    self.stop_reason = self.model.stop_reason or "deadline"
-                    self.research_synthesis["status"] = "budget_exhausted"
+                    self.research_synthesis["checks"].append(deepcopy(self.research_review))
+                    self._interrupted(self.model.stop_reason or "deadline")
                     break
             self.research_synthesis["checks"].append(deepcopy(self.research_review))
             self.research_synthesis["status"] = (
                 "generated" if self.research_review["status"] == "approved" else "needs_revision"
             )
+            self._save_stage("research_review", published)
             if self.research_review["status"] == "approved":
+                self.research_synthesis.pop("unfinishedStage", None)
+                if self.stop_reason in {"citation_error", "review_unavailable"}:
+                    self.stop_reason = "completed"
                 break
             # Revision requires a valid first draft; no unbound draft is retained.
             if prior_body is None:
@@ -1526,6 +1656,8 @@ class _ResearchWorkflow:
                     if call.get("kind") == "llm"
                 ],
                 "prBatches": self.pr_batches,
+                "completedStages": list(self.completed_stages),
+                "unfinishedStage": self.research_synthesis.get("unfinishedStage"),
                 "searchReceipts": searches,
                 "retrievalBudget": {
                     "expressions": self.retrieval_budget.expressions,
@@ -1600,12 +1732,9 @@ def run_query(
             try:
                 synthesis = workflow.run()
             except ResearchDeadline:
-                workflow.stop_reason = "deadline"
-                synthesis = None
+                synthesis = workflow._interrupted("deadline")
             except ModelAttemptLimit:
-                workflow.stop_reason = workflow.model.stop_reason or "model_call_limit"
-                workflow.research_synthesis["status"] = "budget_exhausted"
-                synthesis = None
+                synthesis = workflow._interrupted(workflow.model.stop_reason or "model_call_limit")
         report = _assemble_report(
             original_query,
             days,

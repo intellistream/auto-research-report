@@ -2,6 +2,7 @@
 
 import json
 import re
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from html import escape
@@ -24,8 +25,8 @@ def _http_url(value):
     if (
         parsed.scheme not in {"http", "https"}
         or not parsed.hostname
-        or parsed.username
-        or parsed.password
+        or "@" in parsed.netloc
+        or any(character.isspace() or unicodedata.category(character) == "Cc" for character in value)
     ):
         raise ValueError("reference.url: expected public HTTP(S) source")
 
@@ -34,8 +35,6 @@ def reader_safe_url(value):
     """Invalid source URLs remain readable as plain titles, never active links."""
     try:
         _http_url(value)
-        if any(character.isspace() or ord(character) < 32 for character in value):
-            return None
     except ValueError:
         return None
     return value
@@ -57,6 +56,9 @@ def reader_quality_lines(report):
         "evidence_limits": "证据与适用边界",
         "minimal_validation": "最小验证方案",
         "papers": "论文证据",
+        "papers_read": "论文摘要原文阅读",
+        "papers_cited_in_body": "已读论文的正文引用与独立审阅",
+        "paper_reading_review": "论文阅读核查",
         "substantive_body": "实质研究正文",
         "direct_evidence": "直接证据",
         "valid_citations": "有效来源引用",

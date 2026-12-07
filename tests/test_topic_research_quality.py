@@ -15,13 +15,17 @@ def research_report():
     """Construct an illustrative #181 Prefill/Decode comparison, not a live finding."""
     paper = {
         "id": "paper-prefill-decode",
+        "sourceId": "paper-prefill-decode",
         "url": "https://arxiv.org/abs/2401.00001",
         "title": "Synthetic Prefill and Decode comparison",
         "summary": "Prefill processes prompt tokens; decode reuses the KV cache for generation.",
         "relevance": "direct",
         "readStatus": "read",
         "readDepth": "abstract_only",
+        "limitations": ["Only a synthetic abstract was read."],
     }
+    paper["excerpts"] = [{"field": "summary", "start": 0, "end": len(paper["summary"]),
+                          "text": paper["summary"]}]
     return {
         "query": "Prefill and Decode KV cache comparison",
         "abstract": "Prefill 处理提示词，Decode 复用 KV Cache；跨硬件差异仍需验证。",
@@ -216,6 +220,10 @@ def test_public_moe_acl_graph_example_can_pass_with_direct_reviewed_material():
     report["papers"][0]["summary"] = (
         "Synthetic excerpt: stable buffer addresses constrain graph replay during expert offload."
     )
+    report["papers"][0]["excerpts"] = [{
+        "field": "summary", "start": 0, "end": len(report["papers"][0]["summary"]),
+        "text": report["papers"][0]["summary"],
+    }]
     report["abstract"] = "固定缓冲区地址约束回放；专家搬运的同步开销需要另行测量。"
     report["sections"][0]["title"] = "地址稳定性与回放边界"
     report["sections"][0]["paragraphs"] = [

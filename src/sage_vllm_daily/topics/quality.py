@@ -4,6 +4,8 @@ This module does no retrieval or model calls. A reviewer status alone is not a
 receipt: answers need cited sections and source-bound independent assessments.
 """
 
+from .evidence_reading import validate_excerpt_bindings
+
 _STATUS = {
     "sufficient": ("generated", "approved"),
     "limited": ("generated", "needs_revision"),
@@ -12,6 +14,9 @@ _STATUS = {
 }
 _REASONS = {
     "no_papers": "本次通用研究需要论文，但未检索到论文材料。",
+    "no_papers_read": "尚无通过原文切片校验的论文阅读证据。",
+    "papers_not_cited_in_body": "已读论文尚未被核心研究正文有效引用并获得独立审阅支持。",
+    "paper_reading_unavailable": "论文阅读核查未完成，不能视为论文证据充分。",
     "empty_synthesis": "摘要和正文未形成带有效来源的实质研究内容。",
     "invalid_citations": "研究内容包含缺失、未知或无原始摘录的来源引用。",
     "no_direct_evidence": "现有材料没有直接支持研究问题的来源。",
@@ -41,6 +46,29 @@ def _bound(row, allowed):
 
 def _prose(row):
     return any(_text(paragraph) for paragraph in row.get("paragraphs", []))
+
+
+def _read_paper_ids(report):
+    """Recheck exact slices; metadata flags and receipt counts are not evidence."""
+    papers = report.get("papers", [])
+    records = report.get("evidenceReadings")
+    if records is None:
+        records = [
+            {key: row[key] for key in (
+                "sourceId", "readDepth", "relevance", "readStatus", "excerpts", "limitations"
+            ) if key in row}
+            for row in papers if "sourceId" in row
+        ]
+    try:
+        readings = validate_excerpt_bindings(records, papers, report.get("pullRequests", []))
+    except ValueError:
+        return set()
+    paper_ids = {row.get("id") for row in papers}
+    return {
+        row["sourceId"] for row in readings
+        if row["sourceId"] in paper_ids and row["readStatus"] == "read"
+        and row["readDepth"] == "abstract_only"
+    }
 
 
 def _review(report):
@@ -98,6 +126,8 @@ def evaluate_research_quality(report: dict, *, requires_papers: bool = True) -> 
     """
     papers = report.get("papers", [])
     prs = report.get("pullRequests", [])
+    read_papers = _read_paper_ids(report)
+    paper_ids = {row.get("id") for row in papers}
     sources = {
         row["id"]: row
         for row in [*papers, *prs]
@@ -127,7 +157,9 @@ def evaluate_research_quality(report: dict, *, requires_papers: bool = True) -> 
         ):
             kind = "related"
         if source_id in sources:
-            if kind == "direct":
+            if kind == "direct" and not (
+                requires_papers and source_id in paper_ids and source_id not in read_papers
+            ):
                 direct.add(source_id)
             elif kind == "related":
                 related.add(source_id)
@@ -153,6 +185,22 @@ def evaluate_research_quality(report: dict, *, requires_papers: bool = True) -> 
         )
         for question in questions
     ]
+    core_citations = set(report.get("abstractSourceIds", [])) if abstract_bound else set()
+    core_citations.update(
+        source_id for section in sections if _prose(section) and _bound(section, allowed)
+        for source_id in _ids(section)
+    )
+    supported_papers = set()
+    for assessment in [*assessments, *review.get("requirementAssessments", [])]:
+        indexes = assessment.get("sectionIndexes", [])
+        if (
+            assessment.get("verdict") == "supported" and _bound(assessment, allowed)
+            and indexes and all(type(index) is int and 0 <= index < len(sections)
+                                and _prose(sections[index]) and _bound(sections[index], allowed)
+                                for index in indexes)
+            and all(set(_ids(sections[index])) <= set(_ids(assessment)) for index in indexes)
+        ):
+            supported_papers.update(set(_ids(assessment)) & read_papers & core_citations)
     missing, reasons = [], []
 
     def fail(requirement, code):
@@ -163,6 +211,13 @@ def evaluate_research_quality(report: dict, *, requires_papers: bool = True) -> 
 
     if requires_papers and not papers:
         fail("papers", "no_papers")
+    if requires_papers:
+        if not read_papers:
+            fail("papers_read", "no_papers_read")
+        elif not supported_papers:
+            fail("papers_cited_in_body", "papers_not_cited_in_body")
+        if report.get("paperReview", {}).get("status") == "unavailable":
+            fail("paper_reading_review", "paper_reading_unavailable")
     if not body:
         fail("substantive_body", "empty_synthesis")
     if not direct:
@@ -253,10 +308,7 @@ def evaluate_research_quality(report: dict, *, requires_papers: bool = True) -> 
         "questionCoverage": question_coverage,
         "evidence": {
             "papersRetrieved": len(papers),
-            "papersRead": sum(
-                row.get("id") in sources and row.get("readStatus") in {"read", "complete"}
-                for row in papers
-            ),
+            "papersRead": len(read_papers),
             "directSources": len(direct),
             "relatedSources": len(related),
         },

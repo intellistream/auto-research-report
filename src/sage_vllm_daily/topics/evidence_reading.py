@@ -59,7 +59,13 @@ def validate_excerpt_bindings(readings, papers, pull_requests=()):
             raise CitationError("Read status requires an exact source excerpt")
         if reading["readStatus"] != "read" and reading["excerpts"]:
             raise CitationError("Unread sources cannot supply read excerpts")
+        # Distinct slices may overlap; only an identical binding is redundant.
+        seen_excerpts = set()
         for excerpt in reading["excerpts"]:
+            identity = (excerpt["field"], excerpt["start"], excerpt["end"], excerpt["text"])
+            if identity in seen_excerpts:
+                raise CitationError("Reading contains a duplicate source excerpt")
+            seen_excerpts.add(identity)
             original = source.get(excerpt["field"])
             start, end = excerpt["start"], excerpt["end"]
             if (

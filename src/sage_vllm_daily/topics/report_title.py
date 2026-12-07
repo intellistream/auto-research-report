@@ -23,6 +23,36 @@ _URL = re.compile(
 _PREFIX = re.compile(
     r"【[^】]*】|我(?:之前|最近|正在|想|在)|全流程测试|请(?:帮|问)|能否|研究调研报告"
 )
+_QUALIFIER = re.compile(
+    r"没有证据|无证据|未证实|无法保证|尚未|并未|不能|不得|不|无|未|假设|若|如果|可能|仅在|只有|"
+    r"\b(?:no(?:\s+evidence)?|not(?:\s+measured)?|cannot(?:\s+guarantee)?|unverified|"
+    r"if|unless|assuming|when|under|provided|may|might|could|only(?:\s+if)?)\b|在[^，。；]+(?:时|下)",
+    re.I,
+)
+
+
+def _faithful_excerpt(candidate, body):
+    # A substring is only safe when it keeps every qualifier in that sentence.
+    # Inspect all occurrences: a neutral occurrence elsewhere must not conceal
+    # the same title's use in a negated or hypothetical conclusion.
+    found = False
+    assertive = bool(extract_numbers(candidate) or re.search(
+        r"提升|提高|降低|减少|改善|加速|突破|improv|faster|speedup|reduc", candidate, re.I
+    ))
+    separator = r"(?<=[。！？!?])|(?<=\.)\s+|[\r\n]+"
+    if not assertive:
+        separator += r"|[;；]"
+    for text in body:
+        for sentence in re.split(separator, text):
+            start = sentence.find(candidate)
+            while start >= 0:
+                found = True
+                end = start + len(candidate)
+                if any(match.start() < start or match.end() > end
+                       for match in _QUALIFIER.finditer(sentence)):
+                    return False
+                start = sentence.find(candidate, start + 1)
+    return found
 
 
 class ShortTitle(StrictResult):
@@ -110,7 +140,7 @@ def generate_short_title(report, model, deadline, *, progress=None):
                 (number.value, number.unit) not in body_numbers
                 for number in extract_numbers(candidate)
             )
-            or not any(candidate in text for text in body if text)
+            or not _faithful_excerpt(candidate, body)
         ):
             return failed("invalid_or_unbound_title")
         return candidate, {"status": "generated", "reason": "body_excerpt"}

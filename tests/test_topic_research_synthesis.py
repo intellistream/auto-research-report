@@ -421,7 +421,7 @@ def test_numeric_support_comes_from_read_text_and_unicode_slices_are_exact():
     pr = {"id": PR_ID, "summary": "Buffer handoff.", "repository": "vllm-project/vllm"}
     item = reading(paper)
     excerpt = item["excerpts"][0]
-    excerpt.update(start=5, text=paper["summary"][5:])
+    excerpt.update(start=4, text=paper["summary"][4:])
     assert validate_excerpt_bindings([item], [paper])
     candidate = body(query_plan.build_query_plan(PUBLIC_QUERY).model_dump())
     candidate["sections"][0]["paragraphs"] = ["作者报告特定负载时延为 10 ms，其他条件未知。"]
