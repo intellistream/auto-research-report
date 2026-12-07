@@ -127,6 +127,8 @@ INITIAL 恢复仍使用原 SAGE 图、缺失项分析和有效终态/reader 检�
 
 论文选证或关系引用绑定失败时，可查看 `reader-binding-failures.json` 的有界候选字段、原回复 SHA256 与长度、截断标记及所引来源定位摘要。该文件用于定位真实绑定失败，不是审核回执；原稿、失败状态及重试上限保持。
 
+若正文审稿仍报 `reader_review_disjoint_display_spans`，查看 `reader-delivery.json` 中相应初审及协议重试回执的 `display_span_diagnostics`，以及 Trace 中同阶段的 `reader_display_span_binding`。诊断仅记录可信目录的片段编号、字段、偏移和跨栏、逆序、重叠或跳过正文等失配类型；不记录正文或模型解释，不改变原审核和调用上限。尚未通过的回执仍须沿原 reader 检查点真实复审，不为增加诊断而改写正确稿件或补造错误标记。
+
 正文已正确、但同来源的缓存位置需要重新核实时，可单独提交 `{"retry_placement_sha256": "<当前 placement 的 canonical JSON SHA256>"}`。摘要使用 UTF-8、`ensure_ascii=False`、排序键及紧凑分隔符计算；旧 placement 必须通过同来源摘要与位置字段完整性检查，引用仍由原 runtime 重放核验。该请求不能与 `fields`（含空值或无变化正文）或 `retry_error_code` 混用，只从新检查点移除匹配的位置缓存，保留原正文、正文审核和 draft SHA；纯位置批次还保留 `reader-entries.json` 原字节。未知卡片、错误摘要、无效或跨来源位置在写输出前拒绝。它不写入目标栏目或位置批准；后续仍由原 guidance 和 Flash 独立确认。已经 unconfirmed 的位置沿原恢复自然重试，不需要此请求。
 
 ## CPU 校验
