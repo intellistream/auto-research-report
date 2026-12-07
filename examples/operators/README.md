@@ -18,6 +18,8 @@ python examples/operators/run_examples.py --case PaperHighValueScreen
 
 来源编号重试案例另外把逐字正确的原句挂到错误的已知编号，首回由原绑定器拒绝；第二回收到仅含来源编号等安全元数据的诊断后，模型替身重新提交正确编号。原错误回复仍保留，只有新回复经过原绑定才被接收；不自动改号、不改原文，亦不表示真实论文价值通过。
 
+策略v2另演示 `support=insufficient` 的高价值排除，与来源缺失的 `partial/pending` 分开。保留三维标准不变；固定v1合法keep按原指纹、来源、日志与费用复用的边界另由专门回归测试验证。引用重试案例还核对第二次 `retry_citations` 用户材料保留同一原句，系统提示无原句，未知/无命中/敏感引用不得借该上下文返回。
+
 脚本为 21 个公共算子类各提供一个命名案例，另登记联合恢复案例 `InitialTerminalReuse`，合计 22 个 CASES，输出 JSON 摘要。完整输入来自现有 events.json、annotations.json、review/correct.json、workflow/CollectionBundle.example.json。各案例、导入和公用构造函数均位于 run_examples.py。日报节点使用 `operators/` 的规范导入，运行消息使用 `runtime/`，采集节点继续使用 `retrieval/`。每份[算子文档](../../docs/operators/README.md)展示对应函数及其输入输出断言。CI 运行全部案例。
 
 例子调用真实算子方法，但模型/搜索使用固定代理和合成材料，不发HTTP请求、不读密钥。`SearchEvents` 案例构造同一PR的两条事件、明确base/head及带hunk的真实patch片段，并加入一篇带 `v1` 和归档摘要的 arXiv 论文，验证分别生成一个 PR subject 与一个 PaperSubject；`AnalyzeEvents` 既验证旧事件附件原样保留，也验证 PR 只生成一张卡、论文问题为陈述句且机制采用 `Key idea + Design` 结构。`ExplodeCards` 案例对比 `body_semantics` 的正文回退限制，并展示同地址下的版本补齐/冲突；`ReviewAgentNode` 案例展示缺口阻止放行、截断只记录、同PR补查后解除。文件示例使用TemporaryDirectory，退出后清理；输出不记录真实临时路径。除下述联合恢复案例外，这些案例说明单节点接口；更广整图验证仍使用已有demo和测试。
