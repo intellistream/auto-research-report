@@ -24,9 +24,15 @@ _PREFIX = re.compile(
     r"【[^】]*】|我(?:之前|最近|正在|想|在)|全流程测试|请(?:帮|问)|能否|研究调研报告"
 )
 _QUALIFIER = re.compile(
+    r"\b(?:on|with|without|if|unless|assuming|when|under|provided(?:\s+that)?|"
+    r"only(?:\s+(?:if|when|on|with|for))?|compared\s+to|relative\s+to)\s+[^,，;；.。!?！？\r\n]+|"
+    r"(?:启用|开启|关闭|禁用)[^，。；!?！？\r\n]+(?:时|后)|"
+    r"(?:与|相较于)[^，。；!?！？\r\n]+相比|"
     r"没有证据|无证据|未证实|无法保证|尚未|并未|不能|不得|不|无|未|假设|若|如果|可能|仅在|只有|"
     r"\b(?:no(?:\s+evidence)?|not(?:\s+measured)?|cannot(?:\s+guarantee)?|unverified|"
-    r"if|unless|assuming|when|under|provided|may|might|could|only(?:\s+if)?)\b|在[^，。；]+(?:时|下)",
+    r"if|unless|assuming|when|under|provided|may|might|could|only(?:\s+if)?|"
+    r"false|disproven|refuted|unsupported)\b|"
+    r"在[^，。；!?！？\r\n]+(?:时|下|上)",
     re.I,
 )
 
@@ -37,7 +43,8 @@ def _faithful_excerpt(candidate, body):
     # the same title's use in a negated or hypothetical conclusion.
     found = False
     assertive = bool(extract_numbers(candidate) or re.search(
-        r"提升|提高|降低|减少|改善|加速|突破|improv|faster|speedup|reduc", candidate, re.I
+        r"提升|提高|降低|减少|增加|改善|加速|加快|更快|突破|"
+        r"improv|faster|speedup|reduc|decreas|increas|lower|dropp", candidate, re.I
     ))
     separator = r"(?<=[。！？!?])|(?<=\.)\s+|[\r\n]+"
     if not assertive:
@@ -48,8 +55,10 @@ def _faithful_excerpt(candidate, body):
             while start >= 0:
                 found = True
                 end = start + len(candidate)
-                if any(match.start() < start or match.end() > end
-                       for match in _QUALIFIER.finditer(sentence)):
+                if assertive and any(
+                    match.start() < start or match.end() > end
+                    for match in _QUALIFIER.finditer(sentence)
+                ):
                     return False
                 start = sentence.find(candidate, start + 1)
     return found

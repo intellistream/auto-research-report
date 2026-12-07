@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import socket
 import time
 import unicodedata
 from contextvars import ContextVar
@@ -13,7 +14,10 @@ from datetime import time as clock_time
 from threading import Lock
 from typing import Annotated, Callable, Literal
 
+import httpcore
 import httpx
+from httpcore._backends.sync import SyncBackend, SyncStream
+from httpcore._exceptions import map_exceptions
 from pydantic import Field, StringConstraints
 
 from sage_vllm_daily.agents.harness import HarnessError, LLMClient, run_structured
@@ -94,7 +98,7 @@ def _io_timeout(timeout):
 
 
 class _DeadlineStream:
-    """Clamp each actual network read, including repeated HTTP header reads."""
+    """Clamp network operations, including each partial socket send."""
 
     def __init__(self, stream):
         self.stream = stream
@@ -103,12 +107,34 @@ class _DeadlineStream:
         return self.stream.read(max_bytes, timeout=_io_timeout(timeout))
 
     def write(self, buffer, timeout=None):
-        return self.stream.write(buffer, timeout=_io_timeout(timeout))
+        if not isinstance(self.stream, SyncStream):
+            return self.stream.write(buffer, timeout=_io_timeout(timeout))
+        # SyncStream.write reuses one timeout for every partial send. Ordinary
+        # and TLS sockets both expose send(), so enforce the clock inside that
+        # loop instead of delegating a static timeout to httpcore.
+        try:
+            with map_exceptions({socket.timeout: httpcore.WriteTimeout, OSError: httpcore.WriteError}):
+                while buffer:
+                    self.stream._sock.settimeout(_io_timeout(timeout))
+                    sent = self.stream._sock.send(buffer)
+                    _io_timeout(timeout)
+                    if sent <= 0:
+                        raise httpcore.WriteError("Socket closed during source request")
+                    buffer = buffer[sent:]
+        except BaseException:
+            self.close()
+            raise
 
     def start_tls(self, ssl_context, server_hostname=None, timeout=None):
-        return _DeadlineStream(self.stream.start_tls(
+        stream = _DeadlineStream(self.stream.start_tls(
             ssl_context, server_hostname=server_hostname, timeout=_io_timeout(timeout)
         ))
+        try:
+            _io_timeout(timeout)
+        except BaseException:
+            stream.close()
+            raise
+        return stream
 
     def close(self):
         return self.stream.close()
@@ -121,10 +147,42 @@ class _DeadlineBackend:
     def __init__(self, backend):
         self.backend = backend
 
-    def connect_tcp(self, host, port, timeout=None, **kwargs):
-        return _DeadlineStream(self.backend.connect_tcp(
-            host, port, timeout=_io_timeout(timeout), **kwargs
-        ))
+    def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        if not isinstance(self.backend, SyncBackend):
+            return _DeadlineStream(self.backend.connect_tcp(
+                host, port, timeout=_io_timeout(timeout),
+                local_address=local_address, socket_options=socket_options,
+            ))
+        # socket.create_connection retries all resolved addresses with the same
+        # timeout. Resolve once, then clamp every individual attempt instead.
+        _io_timeout(timeout)
+        with map_exceptions({socket.timeout: httpcore.ConnectTimeout, OSError: httpcore.ConnectError}):
+            addresses = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+            last_error = OSError("No addresses for source host")
+            for family, kind, protocol, _, address in addresses:
+                _io_timeout(timeout)
+                sock = None
+                try:
+                    sock = socket.socket(family, kind, protocol)
+                    if local_address is not None:
+                        sock.bind((local_address, 0))
+                    sock.settimeout(_io_timeout(timeout))
+                    sock.connect(address)
+                    _io_timeout(timeout)
+                    for option in socket_options or ():
+                        sock.setsockopt(*option)
+                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    return _DeadlineStream(SyncStream(sock))
+                except OSError as error:
+                    last_error = error
+                    if sock is not None:
+                        sock.close()
+                    _io_timeout(timeout)
+                except BaseException:
+                    if sock is not None:
+                        sock.close()
+                    raise
+            raise last_error
 
     def connect_unix_socket(self, path, timeout=None, **kwargs):
         return _DeadlineStream(self.backend.connect_unix_socket(

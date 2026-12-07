@@ -41,6 +41,26 @@ class ReadingBatch(StrictResult):
     readings: list[EvidenceReading] = Field(min_length=1, max_length=6)
 
 
+def excerpt_sentences(source_text, start, end):
+    """Keep each selected slice paired with its complete original sentence.
+
+    Context constrains an excerpt; it must not supply extra measurements that
+    were never selected. Offsets are Unicode indices, just like the bindings.
+    """
+    sentences = []
+    left = 0
+    for boundary in re.finditer(r"[。！？!?\r\n]|\.(?!\d)|$", source_text):
+        right = boundary.end()
+        if left < end and start < right:
+            selected = source_text[max(start, left):min(end, right)]
+            if selected.strip():
+                sentences.append({"text": selected, "context": source_text[left:right]})
+        left = right
+        if left >= end:
+            break
+    return sentences
+
+
 def validate_excerpt_bindings(readings, papers, pull_requests=()):
     """Reject the whole batch before any source mutation on a forged binding."""
     sources = {row["id"]: row for row in [*papers, *pull_requests]}

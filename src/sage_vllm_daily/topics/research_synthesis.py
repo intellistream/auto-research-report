@@ -10,7 +10,7 @@ from sage_vllm_daily.agents.harness import run_structured
 from sage_vllm_daily.agents.tools import untrusted_source
 from sage_vllm_daily.review.rules import extract_numbers
 
-from .evidence_reading import validate_excerpt_bindings
+from .evidence_reading import excerpt_sentences, validate_excerpt_bindings
 from .verification import CitationError, ReviewIssue, StrictResult
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2400)]
@@ -23,6 +23,7 @@ abstract 写实质结论，abstractSourceIds 绑定真实已读来源。research
 sections 使用 title/paragraphs/sourceIds；分别解释机制比较、适用条件、证据边界和所要求的验证方案。
 最小验证方案必须明确写「待执行验证计划」，包括固定条件、对照、指标、反证条件，不能写成已实测结果。
 性能或数值只可复述同一引用摘录中作者明示的结果及条件，不得创造收益、跨平台外推或把方案参数写成结果。
+摘录的 sentences.context 是原始完整句，必须保留其中的否定、模态、条件和比较基线；上下文不能充当额外摘录。
 只有摘要与 PR 作者描述，没有论文全文、图表、diff 核验或复现。说明这一边界及未知项。
 taxonomy 形状为 problem/approach/tradeoff/sourceIds；gaps 为 title/observation/question/validation/sourceIds。
 无直接证据的领域创新和无人研究断言禁止出现；没有可证据支持的 taxonomy/gaps 时留空。
@@ -34,6 +35,7 @@ REVIEW_PROMPT = """独立研究审阅。你未参与写作，不能因为 PR 已
 逐项核对 questions 和 requestedOutputs，每项恰好返回 assessment，使用 questionId 或 requirementId。
 verdict=supported 必须有实质回答的 sectionIndexes（从零开始）和覆盖这些段落来源的 sourceIds。
 检查摘要、机制、数值、性能和因果关系是否忠于已读摘录，是否偷换条件、外推全文/图表或宣称复现。
+摘录的 sentences.context 保留原始完整句，检查是否裁掉了否定、模态、条件或比较基线。
 验证方案只能标为待执行；检索缺失不能支持无人研究/首创断言。指出缺失和无证据支持的推断。
 issues 使用 kind/claim/reason/sourceIds；有任何问题或任何未覆盖项目时 approved=false。
 只有每项均有直接证据支持、引用合法、没有越界声明时才能 approved=true。"""
@@ -93,6 +95,13 @@ class ResearchReview(StrictResult):
 
 def _read_sources(readings, papers, pull_requests):
     validated = validate_excerpt_bindings(readings, papers, pull_requests)
+    originals = {row["id"]: row for row in [*papers, *pull_requests]}
+    for reading in validated:
+        for excerpt in reading["excerpts"]:
+            excerpt["sentences"] = excerpt_sentences(
+                originals[reading["sourceId"]][excerpt["field"]],
+                excerpt["start"], excerpt["end"],
+            )
     return {row["sourceId"]: row for row in validated if row["readStatus"] == "read"}
 
 
@@ -116,12 +125,20 @@ _GAIN = re.compile(
     r"提升|提高|改善|降低|减少|增加|加速|加快|更快|突破|improv|faster|speedup|reduc|decreas|increas|lower|dropp", re.I
 )
 _NEGATED = re.compile(
-    r"\b(?:no|not|never|without|cannot|unmeasured|unverified)\b|"
-    r"没有|无|未|不|无法", re.I
+    r"\b(?:no|not|never|cannot|unmeasured|unverified|unsupported|false|disproven|refuted)\b|"
+    r"没有|无|未|不|无法|证伪|错误", re.I
+)
+_MODAL = re.compile(r"\b(?:may|might|could)\b|可能|有望", re.I)
+_CONFIGURATION = re.compile(
+    r"\b(?:batch\s+size|concurrency|(?:sequence|prompt|input)\s+length)\b|"
+    r"批(?:大小|量)|并发|(?:序列|提示词|输入)长度", re.I
 )
 
 
 def _metrics(text):
+    # A side-effect constraint is not another measured benefit. It is still
+    # checked below as a required condition of the primary result.
+    text = re.split(r"\bwithout\b|不影响", text, maxsplit=1, flags=re.I)[0]
     found = {key for key, pattern in _METRICS.items() if re.search(pattern, text, re.I)}
     # A named latency metric is more specific than the generic latency word.
     if found & {"ttft", "tpot", "itl"}:
@@ -131,7 +148,7 @@ def _metrics(text):
 
 def _claims(text):
     for sentence in re.split(r"[。！？!?;；\n]|\.(?!\d)", text):
-        for clause in re.split(r"[,，]|\b(?:and|but|while|whereas)\b|但是|而且", sentence, flags=re.I):
+        for clause in re.split(r"[,，]|\b(?:but|while|whereas)\b|但是|而且", sentence, flags=re.I):
             if clause.strip():
                 yield clause.strip(), sentence
 
@@ -143,12 +160,13 @@ def _conditions(text):
     # Unknown conditions are kept literally; uncertain translations must be
     # reviewed/rephrased rather than silently promoted to unconditional results.
     for match in re.finditer(
-        r"\b(?:if|unless|assuming|only(?:\s+(?:when|if|for|with|on))?|when|under|on|with|"
+        r"\b(?:compared\s+to|relative\s+to|if|unless|assuming|"
+        r"only(?:\s+(?:when|if|for|with|on|in))?|when|under|on|with|"
         r"without|for|at|in)\s+([^,，;；.。]+)|"
         r"(?:假设|若|如果|仅当|仅在|只有|在)([^,，;；。]+)", text, re.I
     ):
-        condition = " ".join((match[1] or match[2]).casefold().split())
-        if not re.fullmatch(r"(?:the\s+)?(?:stated|given|specified)\s+workload", condition):
+        condition = " ".join(match[0].casefold().split())
+        if not re.fullmatch(r"in\s+(?:the\s+)?(?:stated|given|specified)\s+workload", condition):
             conditions.add(condition)
     for name, pattern in (
         ("maximum", r"\b(?:up to|at most)\b|最多|至多|不超过|[<≤]"),
@@ -170,27 +188,47 @@ def _direction(text, metrics):
     return None
 
 
-def _supported_claim(claim, context, excerpt):
+def _negated(text, metrics):
+    # Negation of an unrelated clause ("other conditions are unknown") does
+    # not deny the measurement. Sentence-level refutations still govern it.
+    if re.search(r"\bfalse\b|证伪|没有证据|无证据|\bno\s+evidence\b", text, re.I):
+        return True
+    return any(
+        _NEGATED.search(re.split(r"\bwithout\b|不影响", clause, maxsplit=1, flags=re.I)[0])
+        for clause, _ in _claims(text)
+        if not metrics or _metrics(clause) & metrics
+    )
+
+
+def _supported_claim(claim, context, sentence):
     numbers = [(number.value, number.unit) for number in extract_numbers(claim)]
     metrics = _metrics(claim)
-    negated = bool(_NEGATED.search(claim))
+    source_context = sentence["context"]
+    if _negated(source_context, metrics) != _negated(context, metrics):
+        return False
+    if bool(_MODAL.search(source_context)) != bool(_MODAL.search(context)):
+        return False
+    if not _conditions(source_context) <= _conditions(context):
+        return False
     direction = _direction(claim, metrics)
     # Never combine sentences/excerpts to manufacture a number/metric binding.
-    if len(metrics) != 1:
-        return False
-    if not negated and any(
-        _metrics(source) & metrics and _NEGATED.search(source)
-        for source, _ in _claims(excerpt)
-    ):
-        return False
-    for source, source_context in _claims(excerpt):
-        if _metrics(source) != metrics or bool(_NEGATED.search(source)) != negated:
+    for source, _ in _claims(sentence["text"]):
+        exact = " ".join(claim.casefold().split()) == " ".join(source.casefold().split())
+        if not metrics:
+            # Settings are allowed verbatim, but unknown performance metrics
+            # cannot bypass the same-metric check via an exact quotation.
+            if _CONFIGURATION.search(claim) and not _GAIN.search(claim) and exact:
+                return True
+            continue
+        if _metrics(source) != metrics:
+            continue
+        if len(metrics) > 1 and not exact:
+            # Joint results can be quoted verbatim, but unordered metric sets
+            # must not allow numbers to be reassigned between those metrics.
             continue
         if numbers != [(number.value, number.unit) for number in extract_numbers(source)]:
             continue
         if direction is not None and _direction(source, metrics) != direction:
-            continue
-        if not _conditions(source_context) <= _conditions(context):
             continue
         return True
     return False
@@ -210,13 +248,19 @@ def validate_research_bindings(candidate, readings, papers, pull_requests=()):
         ids = statement["sourceIds"]
         _binding(ids, sources.keys())
         excerpts = [
-            excerpt["text"] for source_id in ids for excerpt in sources[source_id]["excerpts"]
+            sentence
+            for source_id in ids for excerpt in sources[source_id]["excerpts"]
+            for sentence in excerpt["sentences"]
         ]
         for key, value in statement.items():
             if key == "sourceIds":
                 continue
             for text in [value] if isinstance(value, str) else value:
                 for claim, context in _claims(text):
+                    if (context.lstrip().startswith("待执行验证计划")
+                            and _CONFIGURATION.search(claim) and not _GAIN.search(claim)
+                            and not re.search(r"已|实测|\b(?:measured|observed|achieved)\b", claim, re.I)):
+                        continue
                     if (extract_numbers(claim) or _GAIN.search(claim)) and not any(
                         _supported_claim(claim, context, excerpt) for excerpt in excerpts
                     ):
