@@ -675,7 +675,13 @@ def test_hardware_cross_wiring_with_current_hashes_and_forced_verified_needs_exp
             }
         ],
     )
-    native = native_review(fields, sources)
+    with pytest.raises(ReaderReviewProtocol, match="fact_conflict"):
+        native_review(fields, sources)
+    # The binder now rejects this forgery. Build a valid receipt first, then
+    # explicitly forge its display and hash to exercise final publication too.
+    native = native_review(sources=sources)
+    native["fields_sha256"] = reader_source_hash(fields)
+    native["key_facts"][0]["display_quote"] = fields["effects_and_limits"]
     native["status"] = "verified"
     checked = receipt_from_native(native, fields, sources, upstream_card=card)
     assert checked.fields_hash == reader_source_hash(fields)

@@ -479,7 +479,9 @@ def validate_reader_once(
                 exit_reason = "verified" if decision.status == "ready" else decision.status.value
             audit[card_id] = {
                 "targeted": card_id in targets,
-                "old_reader_status": reviews[card_id].get("receipt", {}).get("status")
+                "old_reader_status": (reviews.get(card_id, {}).get("receipt") or {}).get(
+                    "status", "missing"
+                )
                 if card_id not in targets
                 else (old_receipts[card_id].status if old_receipts[card_id] else "missing"),
                 "new_reader_status": receipt.status if receipt else "unverified",

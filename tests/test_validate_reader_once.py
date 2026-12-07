@@ -218,6 +218,52 @@ def mock_client(replies, calls, *, tokens=15, status=200, content=None):
     )
 
 
+@pytest.mark.parametrize("missing_record", [True, False])
+def test_untargeted_missing_delivery_receipt_is_blocked_and_output_is_complete(
+    dataset, missing_record
+):
+    data = dataset(count=2, changed=1)
+    untargeted = next(key for key in data.delivery if key not in data.targets)
+    if missing_record:
+        data.delivery.pop(untargeted)
+    else:
+        data.delivery[untargeted].pop("receipt")
+    data.receipts.pop(untargeted)
+    # Visit A before missing B, so the model attempt has already completed
+    # when the final audit reaches B (the original late KeyError boundary).
+    data.drafts = {key: data.drafts[key] for key in [*data.targets, untargeted]}
+    write_json(data.checkpoint / "reader-entries.json", data.drafts)
+    write_json(data.checkpoint / "reader-delivery.json", data.delivery)
+    write_json(data.checkpoint / "reader-receipts.json", data.receipts)
+    before = tree_bytes(data.root)
+    calls = []
+    with mock_client(data.replies, calls) as client:
+        manifest = run(data, client=client)
+    assert [key for key, _ in calls] == data.targets
+    target = manifest["items"][data.targets[0]]
+    assert target["new_status"] == "ready" and target["validation_calls"] == 1
+    row = manifest["items"][untargeted]
+    assert row["old_reader_status"] == "missing"
+    assert row["new_reader_status"] == "unverified"
+    assert row["new_status"] == "blocked" and row["model_calls"] == row["validation_calls"] == 0
+    assert row["reasons"] == ["reader_receipt_missing"]
+    assert manifest["publication"]["status"] == "partial"
+    assert json.loads((data.output / "validate-reader-once.json").read_bytes()) == manifest
+    assert (data.output / "cards.jsonl").read_bytes() == data.input.read_bytes()
+    assert set(tree_bytes(data.output)) == {
+        "cards.jsonl",
+        "reader-entries.json",
+        "reader-delivery.json",
+        "reader-receipts.json",
+        "publication-decisions.json",
+        "source-review-corrections.json",
+        "validate-reader-once.json",
+        "responses.json",
+    }
+    assert len(json.loads((data.output / "reader-entries.json").read_bytes())) == 2
+    assert tree_bytes(data.root) == before
+
+
 def test_23_prs_only_three_physical_calls_and_original_bytes_unchanged(dataset, monkeypatch):
     data = dataset()
     before = tree_bytes(data.root)

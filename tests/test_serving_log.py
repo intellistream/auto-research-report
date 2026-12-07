@@ -119,7 +119,13 @@ def test_serving_log_repair_keeps_other_fields_and_still_requires_reader_review(
         "optimization": "直接复用已传过的数据。",
         "effects_and_limits": "内核用时由 8 微秒降至 5 微秒。" + _CLAIM,
     }
-    source = _archive(_serving_report())
+    # Preserve the independent kernel reading while correcting the serving
+    # rate; both measurements need original source evidence.
+    source = _archive(
+        _serving_report().replace(
+            "output tok/s vs main.", "output tok/s vs main. Kernel time: 8 us → 5 us."
+        )
+    )
     calls = []
     generator = ModelGenerator(None)
 

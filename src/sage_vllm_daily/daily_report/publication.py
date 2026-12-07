@@ -425,24 +425,34 @@ def decide_publication(
             check.display
         ) or (len(check.display) > 1 and len({ref.source_id for ref in check.evidence}) != 1):
             block("claim_multispan_invalid:" + check.check_id, DiagnosticCategory.BINDING)
-        elif len(check.display) > 1:
-            from sage_vllm_daily.daily_report.reader_delivery import _validate_independent_display
+        else:
+            from sage_vllm_daily.daily_report.reader_delivery import (
+                ReaderReviewProtocol,
+                _validate_display_evidence,
+                _validate_independent_display,
+            )
 
             try:
-                _validate_independent_display(
-                    [
-                        {**ref.model_dump(), "citations": [r.model_dump() for r in check.evidence]}
-                        for ref in check.display
-                    ],
-                    fields,
-                    sources,
+                citations = [r.model_dump() for r in check.evidence]
+                if len(check.display) > 1:
+                    _validate_independent_display(
+                        [{**ref.model_dump(), "citations": citations} for ref in check.display],
+                        fields,
+                        sources,
+                    )
+                else:
+                    _validate_display_evidence(check.display[0].quote, citations, sources)
+                _validate_display_evidence(check.claim, citations, sources)
+            except ReaderReviewProtocol as error:
+                diagnostic = map_diagnostic(str(error))
+                reason = (
+                    "claim_multispan_invalid"
+                    if diagnostic.category == DiagnosticCategory.BINDING
+                    else diagnostic.code
                 )
-            except ValueError:
-                block("claim_multispan_invalid:" + check.check_id, DiagnosticCategory.BINDING)
+                block(reason + ":" + check.check_id, diagnostic.category)
             else:
                 supported[check.check_id] = check
-        else:
-            supported[check.check_id] = check
     covered = {
         check.display[0].field
         for check in supported.values()
@@ -546,6 +556,8 @@ def receipt_from_native(native, fields, sources, *, upstream_card=None) -> Reade
     if native.get("status") == "verified":
         try:
             replay_reader_review(native, fields, sources, current_provenance_check=True)
+        except ReaderReviewProtocol as error:
+            diagnostics.append(map_diagnostic(str(error)))
         except (KeyError, TypeError, ValueError):
             # Explicit field/fact failures are already classified below. Keep
             # additional native rejection visible when those verdicts claim pass.

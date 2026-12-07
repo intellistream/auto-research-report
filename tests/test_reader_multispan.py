@@ -117,6 +117,7 @@ def test_same_field_noncontiguous_spans_are_independent(explicit_bindings):
         "display_text",
         "display_empty",
         "duplicate",
+        "reversed",
         "source_offset",
         "source_quote",
         "mixed_archive",
@@ -136,6 +137,8 @@ def test_forged_native_multi_span_receipts_are_rejected_and_never_ready(fault):
         spans[1]["quote"] = ""
     elif fault == "duplicate":
         spans.append(copy.deepcopy(spans[0]))
+    elif fault == "reversed":
+        spans.reverse()
     elif fault == "source_offset":
         spans[1]["citations"][0]["start"] += 1
     elif fault == "source_quote":
@@ -243,6 +246,21 @@ def test_direct_c1_multispan_cannot_mix_archives_or_duplicate_anchors():
     rejected = receipt.model_copy(update={"claim_checks": (*receipt.claim_checks[:-1], duplicate)})
     decision = decide_publication("pr", rejected, fields, sources)
     assert decision.status == "blocked" and DiagnosticCategory.BINDING in decision.categories
+
+
+def test_direct_c1_rejects_reversed_display_anchors():
+    fields, sources, catalog, reply = pr67353()
+    receipt = receipt_from_native(
+        bind_reader_review(reply, fields, sources, catalog=catalog), fields, sources
+    )
+    fact = receipt.claim_checks[-1]
+    reversed_fact = fact.model_copy(update={"display": tuple(reversed(fact.display))})
+    receipt = receipt.model_copy(
+        update={"claim_checks": (*receipt.claim_checks[:-1], reversed_fact)}
+    )
+    decision = decide_publication("pr", receipt, fields, sources)
+    assert decision.status == "blocked"
+    assert DiagnosticCategory.BINDING in decision.categories
 
 
 @pytest.mark.parametrize("fault", [None, "missing", "ambiguous"])
