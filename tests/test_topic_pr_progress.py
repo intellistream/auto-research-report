@@ -11,6 +11,11 @@ from sage_vllm_daily.config import ModelConfig
 from sage_vllm_daily.topics import query, verification
 
 
+@pytest.fixture(autouse=True)
+def isolate_legacy_pr_replay(monkeypatch):
+    monkeypatch.setattr(query, "read_evidence", lambda *args, **kwargs: [])
+
+
 def progress_fields(
     source_id="pr-vllm-701", effect="作者报告单负载时延为10 ms，其他负载仍待核查。"
 ):

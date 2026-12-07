@@ -11,6 +11,11 @@ from sage_vllm_daily.topics.pdf import render_pdf
 from sage_vllm_daily.topics.reports import html_report, query_process_sections
 
 
+@pytest.fixture(autouse=True)
+def isolate_legacy_pr_replay(monkeypatch):
+    monkeypatch.setattr(query, "read_evidence", lambda *args, **kwargs: [])
+
+
 def workflow_report():
     paper = {
         "id": "paper-one",
@@ -482,9 +487,10 @@ def test_dated_pr_evidence_still_requires_independent_paper_supplements(monkeypa
         "supplementing_1",
         "synthesizing",
         "reviewing",
+        "reading_evidence",
     ]
-    assert report["review"]["status"] == "insufficient_evidence"
-    assert report["review"]["evidenceReviewStatus"] == "approved"
+    assert report["review"]["status"] == "unavailable"
+    assert report["prReview"]["status"] == "approved"
     assert "no_papers" not in report["quality"]["reasonCodes"]
     assert report["review"]["roundsUsed"] == 1
     assert len(report["researchProcess"]["supplementRounds"]) == 1
@@ -542,17 +548,19 @@ def test_review_requests_one_revision_and_rechecks_its_evidence(
         *(["supplementing_1"] if supplement else []),
         "revising",
         "reviewing",
+        "reading_evidence",
     ]
     assert report["review"]["revisionUsed"] is True
     assert len(report["review"]["checks"]) == 2
     if second_approved:
-        assert report["review"]["status"] == "needs_revision" and report["gaps"]
-        assert report["quality"]["status"] == "limited"
-        assert report["review"]["evidenceReviewStatus"] == "approved"
+        assert report["review"]["status"] == "unavailable" and report["gaps"]
+        assert report["quality"]["status"] == "unavailable"
+        assert report["prReview"]["status"] == "approved"
     else:
-        assert report["review"]["status"] == "insufficient_evidence"
+        assert report["review"]["status"] == "unavailable"
         assert report["quality"]["bodyProduced"] is False
-        assert report["researchProcess"]["stopReason"] == "review_rejected"
+        assert report["prReview"]["status"] == "needs_review"
+        assert report["researchProcess"]["stopReason"] == "synthesis_unavailable"
         assert report["gaps"] == report["sections"] == []
 
 

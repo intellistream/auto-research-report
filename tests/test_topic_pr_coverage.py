@@ -12,6 +12,11 @@ from sage_vllm_daily.config import ModelConfig
 from sage_vllm_daily.topics import query, verification
 
 
+@pytest.fixture(autouse=True)
+def isolate_legacy_pr_replay(monkeypatch):
+    monkeypatch.setattr(query, "read_evidence", lambda *args, **kwargs: [])
+
+
 def pr_sources(repository, count=8):
     return [
         {
@@ -171,7 +176,7 @@ def test_all_fetched_prs_receive_explicit_classification_or_pending_status(
             "summarized": 12,
         }
         assert report["review"]["status"] == "unavailable"
-        assert report["review"]["evidenceReviewStatus"] == "approved"
+        assert report["prReview"]["status"] == "approved"
         assert report["quality"]["bodyProduced"] is False
         assert len(reviews) == 3
         assert all(
@@ -186,7 +191,7 @@ def test_all_fetched_prs_receive_explicit_classification_or_pending_status(
     else:
         assert coverage["pending"] == query.PR_BATCH_SIZE
         assert report["review"]["status"] == "unavailable"
-        assert report["review"]["evidenceReviewStatus"] == "needs_review"
+        assert report["prReview"]["status"] == "needs_review"
         assert coverage["summarized"] == coverage["direct"] > 0
     for row in report["prProgress"]:
         assert row["relevanceReason"]

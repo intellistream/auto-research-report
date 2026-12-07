@@ -25,6 +25,7 @@ START = NOW - timedelta(days=7)
 def offline_pacing(monkeypatch):
     monkeypatch.setattr(query, "MINIMUM_INTERVAL_SECONDS", 0)
     monkeypatch.setattr(query, "_last_arxiv_request", 0)
+    monkeypatch.setattr(query, "read_evidence", lambda *args, **kwargs: [])
 
 
 def atom(entries=(), *, total=None):

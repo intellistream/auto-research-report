@@ -21,6 +21,8 @@ from sage_vllm_daily.collectors.arxiv_atom import parse_arxiv_feed
 from sage_vllm_daily.config import ModelConfig
 from sage_vllm_daily.retrieval.arxiv_http import API_URL, MINIMUM_INTERVAL_SECONDS
 
+from .evidence_reading import read_evidence
+from .model_budget import CountedModel, ModelAttemptLimit
 from .pr_evidence import pr_excerpt
 from .quality import apply_research_quality
 from .query_plan import (
@@ -34,6 +36,7 @@ from .query_plan import (
     safe_term,
 )
 from .reports import digest
+from .research_synthesis import review_research, synthesize_research
 from .verification import (
     MAX_SUPPLEMENT_ROUNDS,
     PROSE_FIELDS,
@@ -890,6 +893,8 @@ class _ResearchWorkflow:
         self.start, self.end = start, end
         self.repositories, self.token = repositories, token
         self.deadline, self.progress = deadline, progress
+        if model is not None:
+            self.model = CountedModel(model, deadline, self._checkpoint)
         self.original_query = query if original_query is None else original_query
         self.plan = None
         self.retrieval_budget = RetrievalBudget()
@@ -915,6 +920,9 @@ class _ResearchWorkflow:
         self.pr_batches = []
         self.pr_assessments = []
         self.last_reviewed = None
+        self.evidence_readings = []
+        self.research_review = None
+        self.research_synthesis = {"status": "insufficient_evidence", "revisionUsed": False, "checks": []}
 
     def _notify(self, stage):
         self.stage = stage
@@ -925,6 +933,8 @@ class _ResearchWorkflow:
         self.deadline.check()
         if self.progress:
             self.progress(self.stage)
+        if self.model is not None and self.model.blocked:
+            raise ModelAttemptLimit("Topic model attempt limit reached")
 
     def _retain_search(self, rows, source):
         """Save each completed search before checking cancellation/deadline again."""
@@ -1252,8 +1262,12 @@ class _ResearchWorkflow:
         self.diagnostics.extend(candidate.pop("_batchDiagnostics", []))
         return candidate
 
-    def run(self):
+    def _run_pr(self):
         self._initial_search()
+        if any(receipt.get("status") == "budget_exhausted"
+               for source in self.coverage["sources"] for receipt in source.get("queries", [])):
+            self.stop_reason = "deadline" if not self.deadline.remaining else "budget_exhausted"
+            return None
         if self.model is None:
             self.stop_reason = "model_unavailable"
             return None
@@ -1341,35 +1355,152 @@ class _ResearchWorkflow:
                 return self._publish_supported(*self.last_reviewed)
             return None
 
+    def run(self):
+        published = self._run_pr()
+        # PR receipts remain independent of research prose and its review.
+        self.pr_review = self._pr_review_receipt()
+        if self.model is None or not (self.papers or self.pull_requests):
+            return published
+        if self.model.blocked or not self.deadline.remaining or self.stop_reason == "budget_exhausted":
+            self.research_synthesis["status"] = "budget_exhausted"
+            return published
+        plan = self.plan.model_dump()
+        self._notify("reading_evidence")
+        self.evidence_readings = read_evidence(
+            self.papers, self.pull_requests, plan, self.model, self.deadline,
+            pr_decisions=self.pr_decisions, progress=self._checkpoint,
+        )
+        if self.model.blocked or not self.deadline.remaining:
+            self.stop_reason = self.model.stop_reason or "deadline"
+            self.research_synthesis["status"] = "budget_exhausted"
+            return published
+        read = [row for row in self.evidence_readings if row["readStatus"] == "read"]
+        if not read:
+            self.research_synthesis["status"] = "unavailable"
+            self.stop_reason = "synthesis_unavailable"
+            return published
+        if not any(row["relevance"] == "direct" for row in read):
+            self.research_review = {"status": "insufficient_evidence", "approved": False, "issues": []}
+            return published
+        prior_body = None
+        for attempt in range(2):
+            if attempt:
+                if self.model.blocked or self.deadline.remaining < 5:
+                    break
+                if len(self.model.attempts) + 2 > self.model.max_attempts:
+                    self.stop_reason = "model_call_limit"
+                    self.research_synthesis["status"] = "budget_exhausted"
+                    break
+                self.research_synthesis["revisionUsed"] = True
+            try:
+                self._notify("revising_research" if attempt else "synthesizing_research")
+                body = synthesize_research(
+                    plan, self.evidence_readings, self.papers, self.pull_requests,
+                    {"prProgress": (published or {}).get("prProgress", []), "prReview": self.pr_review},
+                    self.model, self.deadline, previous=prior_body,
+                    review=self.research_review, progress=self._checkpoint,
+                )
+                prior_body = body
+                published = {**(published or {}), **deepcopy(body)}
+                for index, section in enumerate(published["sections"], 1):
+                    section["id"] = f"finding-{index}"
+                for index, gap in enumerate(published["gaps"], 1):
+                    gap.update(id=f"gap-{index}", status="待验证假设")
+                used = set(body["abstractSourceIds"])
+                for key in ("sections", "taxonomy", "gaps"):
+                    used.update(source_id for row in body[key] for source_id in row["sourceIds"])
+                references = {row["id"]: row for row in published.get("references", [])}
+                for source in [*self.papers, *self.pull_requests]:
+                    if source["id"] in used:
+                        references[source["id"]] = {
+                            **{key: source[key] for key in ("id", "title", "url", "evidenceLevel")},
+                            "kind": "pr" if source.get("repository") else "paper",
+                            "year": (source.get("createdAt") or source["publishedAt"])[:4],
+                            **({"workId": source["workId"]} if "workId" in source else {}),
+                        }
+                published["references"] = list(references.values())
+                self._notify("reviewing_research")
+                self.research_review = review_research(
+                    plan, body, self.evidence_readings, self.papers, self.pull_requests,
+                    self.model, self.deadline, progress=self._checkpoint,
+                )
+            except MODEL_ERRORS as error:
+                self.diagnostics.append(failure_diagnostic(error, self.stage))
+                self.research_review = {
+                    "status": "unavailable", "approved": False,
+                    "issues": [{"kind": "citation_error" if isinstance(error, CitationError)
+                                else "missing_evidence", "claim": "研究综合或独立审阅",
+                                "reason": "本步骤未通过结构、来源或预算校验。", "sourceIds": []}],
+                }
+                if self.model.blocked or not self.deadline.remaining:
+                    self.stop_reason = self.model.stop_reason or "deadline"
+                    self.research_synthesis["status"] = "budget_exhausted"
+                    break
+            self.research_synthesis["checks"].append(deepcopy(self.research_review))
+            self.research_synthesis["status"] = (
+                "generated" if self.research_review["status"] == "approved" else "needs_revision"
+            )
+            if self.research_review["status"] == "approved":
+                break
+            # Revision requires a valid first draft; no unbound draft is retained.
+            if prior_body is None:
+                break
+        self.research_synthesis["review"] = self.research_review or {
+            "status": "unavailable", "approved": False, "issues": [],
+        }
+        return published
+
+    def _pr_review_receipt(self):
+        notices = {
+            "approved": "已完成本次 PR 与研究假设的证据审查。",
+            "needs_review": "仍有 PR 证据问题待核查，本报告保留来源材料。",
+            "unavailable": "PR 证据审查未完成，本报告保留来源材料。",
+            "insufficient_evidence": "本次证据不足，尚不能形成可审查结论。",
+        }
+        return {
+            "status": self.review_status, "roundsUsed": len(self.rounds),
+            "revisionUsed": self.revision_used, "issues": self.issues, "checks": self.checks,
+            "gapAssessments": self.gap_assessments, "prAssessments": self.pr_assessments,
+            "reviewedGapCount": len(self.gap_assessments),
+            "evidenceIds": self.checks[-1]["evidenceIds"] if self.checks else [],
+            "notice": notices[self.review_status], "publicationCitationCheck": self.publication_check,
+            "diagnostics": self.diagnostics,
+        }
+
     def receipts(self):
         searches = [
             receipt for source in self.coverage["sources"] for receipt in source.get("queries", [])
         ]
         if any(receipt.get("status") == "budget_exhausted" for receipt in searches):
             self.stop_reason = "deadline" if not self.deadline.remaining else "budget_exhausted"
-        notices = {
-            "approved": "已完成本次所给证据的审查，研究缺口仍为待验证问题。",
-            "needs_review": "仍有证据问题待核查，本报告保留来源材料。",
-            "unavailable": "证据审查未完成，本报告保留来源材料。",
-            "insufficient_evidence": "本次证据不足，尚不能形成可审查结论。",
+        if self.model is not None and self.model.blocked:
+            self.stop_reason = self.model.stop_reason
+        pr_review = getattr(self, "pr_review", self._pr_review_receipt())
+        research_review = self.research_review or {
+            "status": "insufficient_evidence" if self.research_synthesis["status"] == "insufficient_evidence"
+            else "unavailable", "approved": False, "issues": [],
         }
-        if any(row["relevance"] == "pending" for row in self.pr_decisions):
-            notices["needs_review"] = "已核查条目保留，仍有PR尚待完成相关性筛选。"
+        self.research_synthesis["review"] = research_review
         return {
             "queryPlan": self.plan.model_dump() if self.plan else {},
+            "evidenceReadings": self.evidence_readings,
+            "prReview": pr_review,
+            "paperReview": {
+                "status": "complete" if any(row["readStatus"] == "read" and row["readDepth"] == "abstract_only"
+                                            for row in self.evidence_readings) else "unavailable",
+                "readDepth": "abstract_only", "excerptBindingsValidated": bool(
+                    any(row["readStatus"] == "read" and row["readDepth"] == "abstract_only"
+                        for row in self.evidence_readings)
+                ),
+                "papersRead": sum(row["readStatus"] == "read" and row["readDepth"] == "abstract_only"
+                                  for row in self.evidence_readings),
+                "notice": "只核查摘要阅读与原文切片绑定，不代表全文或科学结论审稿通过。",
+            },
+            "researchSynthesis": self.research_synthesis,
             "review": {
-                "status": self.review_status,
-                "roundsUsed": len(self.rounds),
-                "revisionUsed": self.revision_used,
-                "issues": self.issues,
-                "checks": self.checks,
-                "gapAssessments": self.gap_assessments,
-                "prAssessments": self.pr_assessments,
-                "reviewedGapCount": len(self.gap_assessments),
-                "evidenceIds": self.checks[-1]["evidenceIds"] if self.checks else [],
-                "notice": notices[self.review_status],
-                "publicationCitationCheck": self.publication_check,
-                "diagnostics": self.diagnostics,
+                **pr_review,
+                **research_review,
+                "notice": "研究正文独立审阅：" + research_review["status"],
             },
             "researchProcess": {
                 "version": 2,
@@ -1377,6 +1508,9 @@ class _ResearchWorkflow:
                 "stopReason": self.stop_reason,
                 "deadlineSeconds": self.deadline.seconds,
                 "elapsedSeconds": round(time.monotonic() - self.deadline.started, 3),
+                "model_attempts": len(self.model.attempts) if self.model is not None else 0,
+                "maxModelAttempts": 10,
+                "modelAttempts": self.model.attempts if self.model is not None else [],
                 "modelCalls": [
                     {
                         "role": call["role"],
@@ -1385,7 +1519,9 @@ class _ResearchWorkflow:
                         "tokens": call["tokens"],
                         "usageEstimated": call.get("usage_estimated", False),
                     }
-                    for call in getattr(getattr(self.model, "trace", None), "records", [])
+                    for call in getattr(getattr(self.model, "trace", None), "records", [])[
+                        self.model.trace_started if self.model is not None else 0:
+                    ]
                     if call.get("kind") == "llm"
                 ],
                 "prBatches": self.pr_batches,
@@ -1465,6 +1601,10 @@ def run_query(
             except ResearchDeadline:
                 workflow.stop_reason = "deadline"
                 synthesis = None
+            except ModelAttemptLimit:
+                workflow.stop_reason = workflow.model.stop_reason or "model_call_limit"
+                workflow.research_synthesis["status"] = "budget_exhausted"
+                synthesis = None
         report = _assemble_report(
             query,
             days,
@@ -1483,7 +1623,7 @@ def run_query(
             "provider": getattr(model_config, "provider", None),
             "model": getattr(model_config, "model", None),
             "status": report["synthesisStatus"],
-            "evidenceVersion": "topic-query-pr-batched-review-v6",
+            "evidenceVersion": "topic-query-research-synthesis-v7",
         }
         report["version"] = digest(
             {key: value for key, value in report.items() if key != "version"}
@@ -1566,7 +1706,8 @@ def _assemble_report(
     else:
         status = "generated"
         limitations.append(
-            f"论文取至多{SYNTHESIS_LIMIT}条摘录作背景，全部已检索PR逐批筛选。Research Gap仍为待验证假设。"
+            f"核心来源取至多{SYNTHESIS_LIMIT}条摘要或作者描述作有限阅读，全部已检索PR逐批筛选；"
+            "未读论文全文或复现实验。Research Gap仍为待验证假设。"
         )
 
     report = {

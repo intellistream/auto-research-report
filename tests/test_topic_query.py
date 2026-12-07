@@ -16,6 +16,12 @@ PAPER_ID = "arxiv-2611.12345"
 PR_ID = "pr-vllm-701"
 
 
+@pytest.fixture(autouse=True)
+def isolate_legacy_pr_replay(monkeypatch):
+    # A3 has its own full transport replay in test_topic_research_synthesis.py.
+    monkeypatch.setattr(query, "read_evidence", lambda *args, **kwargs: [])
+
+
 def evidence_response(request):
     if request.url.host == "export.arxiv.org":
         assert "authorization" not in request.headers
@@ -181,6 +187,7 @@ def test_query_keeps_evidence_and_validates_gap_citations(monkeypatch, gap_citat
     expected_progress = ["searching", "synthesizing"]
     if gap_citation == PAPER_ID:
         expected_progress.append("reviewing")
+    expected_progress.append("reading_evidence")
     assert [
         stage for index, stage in enumerate(progress) if index == 0 or stage != progress[index - 1]
     ] == expected_progress
@@ -201,7 +208,7 @@ def test_query_keeps_evidence_and_validates_gap_citations(monkeypatch, gap_citat
         # stays available as a receipt but cannot approve the overall research.
         assert result["synthesisStatus"] == "unavailable"
         assert result["review"]["status"] == "unavailable"
-        assert result["review"]["evidenceReviewStatus"] == "approved"
+        assert result["prReview"]["status"] == "approved"
         assert result["quality"]["bodyProduced"] is False
         assert result["review"]["reviewedGapCount"] == 1
         assert result["review"]["gapAssessments"][0]["verdict"] == "supported"
@@ -210,8 +217,8 @@ def test_query_keeps_evidence_and_validates_gap_citations(monkeypatch, gap_citat
     else:
         assert result["synthesisStatus"] == "unavailable"
         assert result["review"]["status"] == "unavailable"
-        assert result["review"]["evidenceReviewStatus"] == "needs_review"
-        assert result["researchProcess"]["stopReason"] == "citation_error"
+        assert result["prReview"]["status"] == "needs_review"
+        assert result["researchProcess"]["stopReason"] == "synthesis_unavailable"
         assert result["gaps"] == result["references"] == []
 
     document = html_report(result)
