@@ -9,7 +9,7 @@
 | 恢复入口 | `assemble-report --paper-screen-only`，已有版本化 Card → 同一算子 → 独立选择记录；审核选稿后显式续跑组稿 |
 | 源码 | `operators/search/paper_high_value.py`、`orchestration/paper_screening.py` |
 | 契约 | [论文选择记录](../../contracts/paper-screening.md)，`contracts/paper_screening.py` |
-| 核对日期 | 2026-12-04；对应本次功能分支的实际实现与测试 |
+| 核对日期 | 2026-12-07；输出协议与补充材料恢复，图连接保持 |
 | 责任交接 | 搜索与取材阶段提供，首次分析和组稿阶段接收，见[负责人表](../../contributing/ownership.md) |
 
 ## 职责与判断依据
@@ -47,6 +47,12 @@ execute(batch)
 
 未知或重复身份、版本或来源漂移、缺少决定、引用失配、策略或历史指纹不符均拒绝复用。证据不足及模型失败显式进入待核，保留真实成本和失败记录。存在待核时不进入正式组稿；变更一篇输入只失效对应缓存。
 
+首次模型请求明确既有 JSON 协议：只返回 `status`、`impact`、`support`、`novelty`、`reason`、`mechanism`、`boundary`、`citations`；`reason`、`mechanism`、`boundary`各不超过600字符，引用最多3条，每条使用有效 `source_ref` 与该段内8至1200字符的连续原文。不得添加说明字段、改写引文或裁剪失败回复以通过校验。
+
+结构失败时，原第二次请求收到有界安全错误投影：只含允许的字段位置、错误类型和固定约束说明，不回显输入、异常上下文、原始错误消息或未知字段名。逐字来源错误只提醒从已有段落复制连续原文。原 `error_code`、最多两次调用、1536输出token和其他预算保持；结构失败日志可另存安全 `validation_details`，原回复及真实费用继续保留。提示修正不改取材政策指纹，原合法终态缓存仍可复用；语义待核仍须解决实际证据缺口。
+
+需要补入已归档的同版方法或实验段落时，正式 scheduler 的显式日期重试接受 `--paper-screen-only --paper-screen-evidence PATH`。调度器绑定文件 SHA，传给 `assemble-report` 的同名参数和 `--paper-screen-evidence-sha256`；直接调用组稿入口必须同时提供路径与 SHA。仅允许独立筛选恢复，不能与来源重审或已完成选择重放混用。原补充来源解析器核验版本、HTTP记录、原文及定位，INITIAL 和原 Card 不变；packet覆盖全部候选，但只给确需补证的论文增加 `supplements`，其余候选输入保持以复用合法缓存。
+
 筛选写独立审计、缓存及费用，必要证据读取绑定同版本材料。恢复不覆盖旧档。`--paper-screen-only` 封存选择后停在调度器的 `review_blocked`，待主会话交付逐篇清单后，显式用 `--paper-selection-checkpoint` 继续；选择完成不等于日报成稿或上线。
 
 ## 示例与验证
@@ -54,5 +60,7 @@ execute(batch)
 完整合成输入与固定模型替身由 `tests/test_paper_high_value_screen.py` 及相关筛选测试提供，覆盖真实 SAGE 接线、混合 PR/论文、引用和版本绑定、保留/排除/待核、缓存与成本、模型失败。公共案例函数为 `examples/operators/run_examples.py::paper_high_value_screen`，登记为 `PaperHighValueScreen`，可执行 `python examples/operators/run_examples.py --case PaperHighValueScreen`。CLI 的独立停点见 `tests/test_paper_screening_cli.py`，发表投影和调度恢复测试另覆盖全排论文、选中未审核论文、选择篡改及入选数量一致性。
 
 所有离线案例使用固定替身，不代表真实模型筛选质量。正式 D3 的逐篇决定必须来自实际部署算子及绑定材料，不能用 fixture、代码测试或旧来源通过回执代替。
+
+公共案例另经真实 SAGE Map 模拟首回4条引用被拒、原第二次请求按具体错误返回1条合法引用；失败回复仍保留4条，证明没有截断原回复伪造通过。专门协议测试覆盖安全反馈及旧合法缓存；CLI和scheduler测试覆盖补充材料接线、互斥与SHA漂移拒绝。
 
 提交前执行完整 pytest、Ruff、格式检查及全部算子案例，记录实际结果后再合并部署。维护清单见[规范](../maintenance.md)。

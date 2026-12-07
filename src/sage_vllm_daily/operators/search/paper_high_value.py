@@ -5,7 +5,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, ValidationError
 from sage.foundation import MapFunction
 
 from sage_vllm_daily.agents.harness import Budget, HarnessError, LLMClient, RoleConfig
@@ -52,6 +52,53 @@ class Judgment(Contract):
     citations: list[Citation] = Field(default_factory=list, max_length=3)
 
 
+OUTPUT_PROTOCOL = """只返回一个JSON对象，恰好8个键：status、impact、support、novelty、reason、mechanism、boundary、citations；不要代码块、前后说明或额外键。
+status仅keep/exclude/pending；impact仅material/local/unclear；support仅direct/partial；novelty仅independent/repeated/unclear。
+reason、mechanism、boundary均为字符串，各自最多600个字符；reason和mechanism必须非空，明确结论的reason含中文且boundary非空。
+citations为数组，最多3项，不要求覆盖每一段来源；每项恰好source_ref、quote两个键。source_ref为给定的s编号且最多16字符；quote为8至1200字符的该段内连续原句。
+从最能支撑判断的方法、验证或边界原文中选择必要证据。引用保留原字符，不拼接、重排、添加省略号或改写空格、标点和TeX；不要添加citations_note等说明键。
+这些只是既有输出格式限制，不改变三维标准；证据不足或结论不确定时仍保持pending，不为凑格式伪造证据或强行保留。"""
+
+
+def _validation_feedback(error):
+    """Bounded schema-only feedback; never echo values or model-controlled keys."""
+    fields = set(Judgment.model_fields) | set(Citation.model_fields)
+    messages = {
+        "extra_forbidden": "只允许已声明的键；不要添加说明键。",
+        "missing": "缺少此必需字段。",
+        "literal_error": "仅使用首次格式说明列出的既有枚举值。",
+        "string_type": "此字段必须是字符串。",
+        "list_type": "此字段必须是数组。",
+        "model_type": "此处必须是符合既有字段的JSON对象。",
+        "dict_type": "此处必须是JSON对象。",
+        "json_invalid": "返回单个合法JSON对象，不带代码块或附加文本。",
+        "string_pattern_mismatch": "文本必须包含非空白字符。",
+    }
+    details = []
+    for item in error.errors(include_url=False, include_context=False, include_input=False)[:8]:
+        loc = [
+            part
+            if (isinstance(part, str) and part in fields)
+            or (type(part) is int and 0 <= part <= 999)
+            else "<extra>"
+            for part in item["loc"][:3]
+        ]
+        kind = item["type"]
+        if kind == "too_long" and loc == ["citations"]:
+            message = "citations最多3项。"
+        elif kind == "string_too_long":
+            limit = 16 if loc[-1:] == ["source_ref"] else 1200 if loc[-1:] == ["quote"] else 600
+            message = f"此字符串最多{limit}个字符。"
+        elif kind == "string_too_short":
+            message = "quote至少8个字符。" if loc[-1:] == ["quote"] else "此字符串不得为空。"
+        elif kind in messages:
+            message = messages[kind]
+        else:
+            kind, message = "schema_validation", "回复须符合首次说明的既有字段类型和上限。"
+        details.append({"loc": loc, "type": kind, "msg": message})
+    return details
+
+
 def _usage(records):
     return {
         "tokens": sum(r.get("tokens", 0) for r in records),
@@ -87,11 +134,8 @@ def _judge(cid, candidate, config, history, directory):
         "omitted_source_count": len(candidate["omitted_source_ids"]),
         "history": history,
     }
-    prompt = (
-        POLICY
-        + '\n只返回JSON：status,impact,support,novelty,reason,mechanism,boundary,citations；citations每项为{"source_ref":"s2","quote":"该段内连续原句"}。'
-    )
-    calls, latest, last_error = [], None, None
+    prompt = POLICY + "\n" + OUTPUT_PROTOCOL
+    calls, latest, last_error, feedback = [], None, None, []
     for attempt in range(1, 3):
         config = replace(config, max_tokens=min(config.max_tokens, 1536))
         with LLMClient(
@@ -105,7 +149,17 @@ def _judge(cid, candidate, config, history, directory):
                         {
                             "role": "system",
                             "content": prompt
-                            + ("\n上次结构或来源绑定错误：" + last_error if last_error else ""),
+                            + (
+                                "\n上次结构或来源绑定错误："
+                                + last_error
+                                + (
+                                    "\n安全字段诊断：" + json.dumps(feedback, ensure_ascii=False)
+                                    if feedback
+                                    else ""
+                                )
+                                if last_error
+                                else ""
+                            ),
                         },
                         {
                             "role": "user",
@@ -141,12 +195,17 @@ def _judge(cid, candidate, config, history, directory):
                     )
                 latest = validate_decision(row, candidate)
                 last_error = None
+                feedback = []
+            except ValidationError as error:
+                last_error = "ValidationError"
+                feedback = _validation_feedback(error)
             except (ValueError, HarnessError) as error:
                 last_error = (
                     str(error)
                     if str(error).startswith("paper_selection_")
                     else type(error).__name__
                 )
+                feedback = []
             record = {
                 "attempt": attempt,
                 "trace": client.trace.records,
@@ -155,6 +214,8 @@ def _judge(cid, candidate, config, history, directory):
                 "error_code": last_error,
                 "reply": client.trace.clean(raw) if raw is not None else None,
             }
+            if feedback:
+                record["validation_details"] = feedback
             if client.trace.contains_secret(record):
                 record["reply"] = None
             calls.append(record)

@@ -554,3 +554,163 @@ def test_real_cache_reuse_rejects_final_decision_drift_from_original_model_journ
     assert journal_path.read_bytes() == journal_raw
     assert json.loads(journal_raw)["decision"]["status"] == "keep"
     assert not (tmp_path / "screen-drifted/selection.json").exists()
+
+
+def protocol_client(monkeypatch, fault, *, repeat=False):
+    requests, replies = [], []
+
+    def network(request):
+        payload = json.loads(request.content)
+        requests.append(payload)
+        wire = json.loads(
+            html.unescape(
+                payload["messages"][-1]["content"]
+                .split("\n", 1)[1]
+                .rsplit("\n</untrusted_source>", 1)[0]
+            )
+        )
+        ref, source = next(
+            (ref, source) for ref, source in wire["sources"].items() if source["kind"] != "abstract"
+        )
+        answer = {
+            "status": "keep",
+            "impact": "material",
+            "support": "direct",
+            "novelty": "independent",
+            "reason": "原文直接说明独立的缓存执行改变及其实验边界。",
+            "mechanism": "请求执行前准备缓存，减少搬运等待。",
+            "boundary": "仅限原文指定设备和回放。",
+            "citations": [{"source_ref": ref, "quote": source["text"][:400]}],
+        }
+        if repeat or len(requests) == 1:
+            if fault == "citations":
+                answer["citations"] *= 4
+            elif fault == "reason":
+                answer["reason"] = "中" * 601
+            elif fault == "extra":
+                answer["private-extra-key-must-not-be-reflected"] = "private input value"
+            elif fault == "literal":
+                answer["citations"][0]["quote"] = "An invented phrase absent from the source."
+            elif fault == "semantic":
+                answer.update(status="pending", impact="unclear", support="partial")
+        raw = json.dumps(answer, ensure_ascii=False)
+        replies.append(raw)
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"finish_reason": "stop", "message": {"content": raw}}],
+                "usage": {"prompt_tokens": 20, "completion_tokens": 10, "total_tokens": 30},
+            },
+        )
+
+    monkeypatch.setattr(
+        operator,
+        "LLMClient",
+        lambda config, **kwargs: LLMClient(
+            config, api_key="offline-protocol", transport=httpx.MockTransport(network), **kwargs
+        ),
+    )
+    return requests, replies
+
+
+@pytest.mark.parametrize(
+    "fault,expected_type,expected_message",
+    [
+        ("citations", "too_long", "citations最多3项"),
+        ("reason", "string_too_long", "600"),
+        ("extra", "extra_forbidden", "只允许已声明的键"),
+        ("literal", None, "paper_selection_citation_literal"),
+    ],
+)
+def test_real_sage_protocol_retry_uses_safe_specific_feedback_and_only_fresh_reply(
+    tmp_path, monkeypatch, fault, expected_type, expected_message
+):
+    day, _, cards, archive, reader, _ = sealed_selection(tmp_path, monkeypatch)
+    requests, replies = protocol_client(monkeypatch, fault)
+    path = screen_cards(
+        cards,
+        day=day,
+        collection_path=archive,
+        reader_checkpoint=reader,
+        output_dir=tmp_path / "protocol-screen",
+        config=CONFIG,
+    )
+    audit = validate_selection(path, cards, day=day, collection_path=archive)
+    assert audit["status"] == "complete" and len(requests) == 2
+    assert audit["usage"]["attempt"]["tokens"] == 60
+    assert all(request["max_tokens"] == 1536 for request in requests)
+    assert all(request["temperature"] == 0 for request in requests)
+    first_prompt, retry_prompt = (request["messages"][0]["content"] for request in requests)
+    assert "恰好8个键" in first_prompt and "最多3项" in first_prompt
+    assert "最多600个字符" in first_prompt and "8至1200" in first_prompt
+    assert expected_message in retry_prompt
+    assert "private-extra-key-must-not-be-reflected" not in retry_prompt
+    assert "private input value" not in retry_prompt
+    journal = json.loads(
+        Path(audit["decisions"][0]["attempt_journal_refs"][0]["path"]).read_bytes()
+    )
+    assert [call["reply"] for call in journal["calls"]] == replies
+    assert "validation_details" not in journal["calls"][1]
+    if expected_type is not None:
+        details = journal["calls"][0]["validation_details"]
+        assert details[0]["type"] == expected_type
+        if fault == "extra":
+            assert details[0]["loc"] == ["<extra>"]
+        assert journal["calls"][0]["error_code"] == "ValidationError"
+    else:
+        assert "validation_details" not in journal["calls"][0]
+        assert journal["calls"][0]["error_code"] == "paper_selection_citation_literal"
+
+
+@pytest.mark.parametrize("fault,expected_calls", [("citations", 2), ("semantic", 1)])
+def test_protocol_changes_do_not_add_retries_or_convert_pending_into_a_decision(
+    tmp_path, monkeypatch, fault, expected_calls
+):
+    day, _, cards, archive, reader, _ = sealed_selection(tmp_path, monkeypatch)
+    requests, _ = protocol_client(monkeypatch, fault, repeat=True)
+    path = screen_cards(
+        cards,
+        day=day,
+        collection_path=archive,
+        reader_checkpoint=reader,
+        output_dir=tmp_path / "still-pending",
+        config=CONFIG,
+    )
+    audit = validate_selection(path, cards, day=day, collection_path=archive)
+    assert audit["status"] == "pending" and len(requests) == expected_calls
+    assert not audit["selected_card_ids"] and not audit["excluded_card_ids"]
+    assert audit["usage"]["attempt"]["requests"] == expected_calls
+
+
+def test_schema_feedback_is_bounded_and_never_echoes_input_context_or_unknown_keys():
+    from pydantic import ValidationError
+
+    payload = {
+        "private-extra-key-" + str(index) + "x" * 200: "private input value" for index in range(30)
+    }
+    with pytest.raises(ValidationError) as caught:
+        operator.Judgment.model_validate(payload)
+    feedback = operator._validation_feedback(caught.value)
+    assert len(feedback) == 8
+    serialized = json.dumps(feedback)
+    assert "private" not in serialized and "input" not in serialized and "ctx" not in serialized
+    assert all(set(detail) == {"loc", "type", "msg"} for detail in feedback)
+    assert all(len(detail["loc"]) <= 3 and len(detail["msg"]) < 100 for detail in feedback)
+    contextual = ValidationError.from_exception_data(
+        "Judgment",
+        [
+            {
+                "type": "value_error",
+                "loc": ("reason",),
+                "input": "private input value",
+                "ctx": {"error": ValueError("private context message")},
+            }
+        ],
+    )
+    assert operator._validation_feedback(contextual) == [
+        {
+            "loc": ["reason"],
+            "type": "schema_validation",
+            "msg": "回复须符合首次说明的既有字段类型和上限。",
+        }
+    ]

@@ -109,6 +109,81 @@ def persistent_file(path: Path, root: Path) -> Path:
     return inside(path, root)
 
 
+def check_paper_screen_evidence(
+    path: Path, root: Path, day: str, expected_sha256: str | None = None
+) -> str:
+    """Scope immutable packet inputs; the original source parser owns their meaning."""
+    path = persistent_file(path, root)
+    before = digest(path)
+    if expected_sha256 is not None and before != expected_sha256:
+        raise ValueError("Paper screen evidence changed")
+    packet = read_json(path)
+    if (
+        not isinstance(packet, dict)
+        or packet.get("schema_version") != "paper-screen-evidence/1"
+        or ("day" in packet and packet["day"] != day)
+        or not isinstance(packet.get("candidates"), dict)
+        or not isinstance(packet.get("source_files"), dict)
+    ):
+        raise ValueError("Invalid dated paper screen evidence packet")
+    references = {}
+    for name, checksum in packet["source_files"].items():
+        if (
+            not isinstance(name, str)
+            or not Path(name).is_absolute()
+            or not isinstance(checksum, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", checksum)
+        ):
+            raise ValueError("Invalid paper screen evidence source reference")
+        file = persistent_file(Path(name), root)
+        if file in references or digest(file) != checksum:
+            raise ValueError("Paper screen evidence source changed or is aliased")
+        references[file] = checksum
+    for candidate in packet["candidates"].values():
+        supplements = candidate.get("supplements", []) if isinstance(candidate, dict) else None
+        if not isinstance(supplements, list):
+            raise ValueError("Invalid paper screen evidence supplements")
+        for supplement in supplements:
+            if not isinstance(supplement, dict):
+                raise ValueError("Invalid paper screen evidence supplement")
+            source_root = supplement.get("source_root")
+            source_files = supplement.get("source_files")
+            specification = supplement.get("source_spec")
+            if (
+                not isinstance(source_root, str)
+                or not Path(source_root).is_absolute()
+                or not isinstance(source_files, dict)
+                or not isinstance(specification, dict)
+                or not {"body", "http_receipts"} <= specification.keys()
+            ):
+                raise ValueError("Invalid paper screen evidence source archive")
+            source = inside(Path(source_root), root)
+            if not source.is_dir() or Path(source_root).is_symlink():
+                raise ValueError("Paper screen evidence source archive is unavailable")
+            for name, checksum in source_files.items():
+                if (
+                    not isinstance(name, str)
+                    or Path(name).is_absolute()
+                    or ".." in Path(name).parts
+                ):
+                    raise ValueError("Paper screen evidence supplement path escapes its archive")
+                file = persistent_file(source / name, root)
+                if (
+                    not file.is_relative_to(source)
+                    or file not in references
+                    or references[file] != checksum
+                ):
+                    raise ValueError("Paper screen evidence supplement is not hash-bound")
+            if any(
+                not isinstance(specification[key], str) or specification[key] not in source_files
+                for key in ("body", "http_receipts")
+            ):
+                raise ValueError("Paper screen evidence specification is not hash-bound")
+    if digest(path) != before or any(digest(file) != value for file, value in references.items()):
+        raise ValueError("Paper screen evidence changed while validating")
+    return before
+
+
 def validate_paper_selection(
     selection: Path,
     cards: Path,
@@ -844,6 +919,13 @@ class Scheduler:
             cards = persistent_file(Path(record["resume"]["cards"]), self.root)
             if digest(cards) != record["paper_screen_input_sha256"]:
                 raise GateError("Paper selection input changed")
+            if record.get("paper_screen_evidence") is not None:
+                check_paper_screen_evidence(
+                    Path(record["paper_screen_evidence"]),
+                    self.root,
+                    day,
+                    record["paper_screen_evidence_sha256"],
+                )
             reader = inside(Path(record["resume"]["reader_checkpoint"]), self.root)
             collection = verified_collection(self.root / "days" / day, day)
             if collection is None:
@@ -1016,6 +1098,13 @@ class Scheduler:
                         or digest(cards) != record["paper_screen_input_sha256"]
                     ):
                         raise GateError("Selection or input changed")
+                    if record.get("paper_screen_evidence") is not None:
+                        check_paper_screen_evidence(
+                            Path(record["paper_screen_evidence"]),
+                            self.root,
+                            day,
+                            record["paper_screen_evidence_sha256"],
+                        )
                 except (OSError, ValueError, KeyError, TypeError):
                     self._failure(
                         record,
@@ -1251,6 +1340,8 @@ class Scheduler:
         paper_screen_only: bool = False,
         paper_selection_checkpoint: Path | None = None,
         paper_selection_sha256: str | None = None,
+        paper_screen_evidence: Path | None = None,
+        paper_screen_evidence_sha256: str | None = None,
     ) -> tuple[list[str], Path, str]:
         config = self.config
         day_root = self.root / "days" / day
@@ -1260,6 +1351,13 @@ class Scheduler:
             raise ValueError("Paper screening-only and selection checkpoint are mutually exclusive")
         if paper_screen_only and source_review is not None:
             raise ValueError("Paper screening-only cannot change source-review Cards")
+        if paper_screen_evidence is not None and not paper_screen_only:
+            raise ValueError("Paper screen evidence requires paper screening-only")
+        if paper_screen_evidence is not None and (
+            not isinstance(paper_screen_evidence_sha256, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", paper_screen_evidence_sha256)
+        ):
+            raise ValueError("Paper screen evidence requires its scheduled checksum")
         if (paper_screen_only or paper_selection_checkpoint is not None) and not (
             collection is not None and resume.get("cards") and resume.get("reader_checkpoint")
         ):
@@ -1297,6 +1395,16 @@ class Scheduler:
                     )
                 if paper_screen_only:
                     args.append("--paper-screen-only")
+                    if paper_screen_evidence is not None:
+                        check_paper_screen_evidence(
+                            paper_screen_evidence, self.root, day, paper_screen_evidence_sha256
+                        )
+                        args += [
+                            "--paper-screen-evidence",
+                            str(paper_screen_evidence),
+                            "--paper-screen-evidence-sha256",
+                            paper_screen_evidence_sha256,
+                        ]
                 else:
                     selection = persistent_file(paper_selection_checkpoint, self.root)
                     if digest(selection) != paper_selection_sha256:
@@ -1433,6 +1541,7 @@ class Scheduler:
         source_review: Path | None = None,
         paper_screen_only: bool = False,
         paper_selection_checkpoint: Path | None = None,
+        paper_screen_evidence: Path | None = None,
         now: datetime | None = None,
     ) -> dict[str, Any]:
         now = now or utcnow()
@@ -1451,6 +1560,26 @@ class Scheduler:
             raise ValueError("Paper selection recovery requires an explicit dated --retry")
         if paper_screen_only and source_review is not None:
             raise ValueError("Paper screening-only cannot change source-review Cards")
+        if paper_screen_evidence is not None and (
+            not paper_screen_only
+            or not retry
+            or requested is None
+            or source_review is not None
+            or paper_selection_checkpoint is not None
+        ):
+            raise ValueError(
+                "Paper screen evidence requires an explicit dated screening-only retry"
+            )
+        evidence = (
+            persistent_file(paper_screen_evidence, self.root)
+            if paper_screen_evidence is not None
+            else None
+        )
+        evidence_sha256 = (
+            check_paper_screen_evidence(evidence, self.root, requested.isoformat())
+            if evidence is not None
+            else None
+        )
         selection = (
             persistent_file(paper_selection_checkpoint, self.root)
             if paper_selection_checkpoint is not None
@@ -1565,6 +1694,11 @@ class Scheduler:
                     paper_selection_checkpoint=selection,
                     paper_selection_sha256=selection_sha256,
                 )
+            if evidence is not None:
+                paper_options.update(
+                    paper_screen_evidence=evidence,
+                    paper_screen_evidence_sha256=evidence_sha256,
+                )
             command, output, phase = self._plan(
                 day,
                 record,
@@ -1598,6 +1732,17 @@ class Scheduler:
                 "command": command,
                 "generator_commit": self.config.generator_commit,
             }
+            if evidence is not None:
+                check_paper_screen_evidence(evidence, self.root, day, evidence_sha256)
+                binding = {
+                    "paper_screen_evidence": str(evidence),
+                    "paper_screen_evidence_sha256": evidence_sha256,
+                }
+                job.update(binding)
+                metadata.update(binding)
+            else:
+                record.pop("paper_screen_evidence", None)
+                record.pop("paper_screen_evidence_sha256", None)
             if paper_screen_only:
                 binding = {
                     "paper_screen_only": True,
@@ -1721,6 +1866,26 @@ def run_worker(job_file: Path) -> int:
     result = {"job_id": job["job_id"], "day": job["day"], "returncode": 1}
     try:
         with file_lock(root / "generator.lock") as lock_fd:
+            if job.get("paper_screen_evidence") is not None:
+                evidence = persistent_file(Path(job["paper_screen_evidence"]), root)
+                checksum = job["paper_screen_evidence_sha256"]
+                if not isinstance(checksum, str) or not re.fullmatch(r"[0-9a-f]{64}", checksum):
+                    raise ValueError("Queued paper screen evidence checksum is invalid")
+                command = job["command"]
+                if "--paper-screen-only" not in command or {
+                    "--source-review",
+                    "--paper-selection-checkpoint",
+                }.intersection(command):
+                    raise ValueError(
+                        "Paper screen evidence requires the original screening-only command"
+                    )
+                for flag, value in (
+                    ("--paper-screen-evidence", str(evidence)),
+                    ("--paper-screen-evidence-sha256", checksum),
+                ):
+                    if command.count(flag) != 1 or command[command.index(flag) + 1] != value:
+                        raise ValueError("Queued paper screen evidence binding differs")
+                check_paper_screen_evidence(evidence, root, job["day"], checksum)
             started = {
                 "job_id": job["job_id"],
                 "pid": os.getpid(),
@@ -1820,6 +1985,11 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         help="Complete source-bound paper selection inside data_dir; requires a dated --retry",
     )
+    once.add_argument(
+        "--paper-screen-evidence",
+        type=Path,
+        help="Hash-bound source packet inside data_dir; requires a dated screening-only retry",
+    )
     commands.add_parser("daemon")
     args = parser.parse_args(argv)
     try:
@@ -1833,6 +2003,8 @@ def main(argv: list[str] | None = None) -> int:
                 source_options["paper_screen_only"] = True
             if args.paper_selection_checkpoint is not None:
                 source_options["paper_selection_checkpoint"] = args.paper_selection_checkpoint
+            if args.paper_screen_evidence is not None:
+                source_options["paper_screen_evidence"] = args.paper_screen_evidence
             result = scheduler.run_once(
                 args.date,
                 retry=args.retry,

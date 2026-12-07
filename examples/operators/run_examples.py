@@ -595,7 +595,11 @@ def paper_high_value_screen():
         outputs, kept_inputs = {}, None
 
         def external_client(status):
+            call_number = 0
+
             def response(request):
+                nonlocal call_number
+                call_number += 1
                 body = json.loads(request.content)
                 wire = json.loads(
                     html.unescape(
@@ -606,22 +610,28 @@ def paper_high_value_screen():
                 )
                 ref = next(k for k, value in wire["sources"].items() if value["kind"] != "abstract")
                 model_calls.append(status)
+                decision = "keep" if status == "protocol_retry" else status
                 answer = {
-                    "status": status,
+                    "status": decision,
                     "impact": "unclear"
-                    if status == "pending"
+                    if decision == "pending"
                     else "material"
-                    if status == "keep"
+                    if decision == "keep"
                     else "local",
-                    "support": "partial" if status == "pending" else "direct",
-                    "novelty": "unclear" if status == "pending" else "independent",
+                    "support": "partial" if decision == "pending" else "direct",
+                    "novelty": "unclear" if decision == "pending" else "independent",
                     "reason": "合成固定回复，用于展示接口和真实来源绑定。",
                     "mechanism": "调度器在分派前发出建议请求，提前搬运缓存。",
                     "boundary": "仅验证合成回放及指定硬件，不表示生产价值审核结论。",
                     "citations": []
-                    if status == "pending"
+                    if decision == "pending"
                     else [{"source_ref": ref, "quote": wire["sources"][ref]["text"]}],
                 }
+                if status == "protocol_retry":
+                    if call_number == 1:
+                        answer["citations"] *= 4
+                    else:
+                        assert call_number == 2 and "too_long" in body["messages"][0]["content"]
                 return httpx.Response(
                     200,
                     json={
@@ -641,7 +651,7 @@ def paper_high_value_screen():
 
         try:
             with patch.object(arxiv.ArxivClient, "__init__", offline_arxiv):
-                for status in ("keep", "exclude"):
+                for status in ("keep", "exclude", "protocol_retry"):
                     env, results = LocalEnvironment("operator-paper-screen-" + status), []
                     try:
                         with (
@@ -672,7 +682,7 @@ def paper_high_value_screen():
                     paper_ids = {
                         s.subject_id for s in prepared.subjects if isinstance(s, PaperSubject)
                     }
-                    assert paper_ids == ({paper_id} if status == "keep" else set())
+                    assert paper_ids == ({paper_id} if status != "exclude" else set())
                     if status == "keep":
                         kept_inputs = prepared.analysis_inputs()
                     audit = validate_selection(
@@ -682,7 +692,19 @@ def paper_high_value_screen():
                         collection_path=archive,
                         source_snapshot_replay=source_replay,
                     )
-                    assert audit["usage"]["attempt"]["requests"] == 1
+                    assert audit["usage"]["attempt"]["requests"] == (
+                        2 if status == "protocol_retry" else 1
+                    )
+                    if status == "protocol_retry":
+                        journal = json.loads(
+                            Path(
+                                audit["decisions"][0]["attempt_journal_refs"][0]["path"]
+                            ).read_bytes()
+                        )
+                        assert journal["calls"][0]["error_code"] == "ValidationError"
+                        assert len(json.loads(journal["calls"][0]["reply"])["citations"]) == 4
+                        assert journal["calls"][1]["error_code"] is None
+                        assert len(audit["decisions"][0]["citations"]) == 1
                     assert all(
                         a.item.source_type not in {"arxiv_section", "arxiv_table"}
                         for a in prepared.evidence
