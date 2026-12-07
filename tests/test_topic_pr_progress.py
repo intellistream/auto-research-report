@@ -11,6 +11,11 @@ from sage_vllm_daily.config import ModelConfig
 from sage_vllm_daily.topics import query, verification
 
 
+@pytest.fixture(autouse=True)
+def isolate_legacy_pr_replay(monkeypatch):
+    monkeypatch.setattr(query, "read_evidence", lambda *args, **kwargs: [])
+
+
 def progress_fields(
     source_id="pr-vllm-701", effect="作者报告单负载时延为10 ms，其他负载仍待核查。"
 ):
@@ -23,7 +28,7 @@ def progress_fields(
 
 
 @pytest.mark.parametrize("model_available", [True, False])
-def test_pr_material_goes_directly_to_daily_prose_without_missing_paper_supplements(
+def test_pr_material_is_preserved_after_independent_missing_paper_supplements(
     monkeypatch, model_available
 ):
     monkeypatch.setattr(query, "MINIMUM_INTERVAL_SECONDS", 0)
@@ -111,8 +116,8 @@ def test_pr_material_goes_directly_to_daily_prose_without_missing_paper_suppleme
             transport=httpx.MockTransport(sources),
             progress=stages.append,
         )
-    assert result["researchProcess"]["supplementRounds"] == []
-    assert not any(stage.startswith("supplementing") for stage in stages)
+    assert len(result["researchProcess"]["supplementRounds"]) == 2
+    assert any(stage.startswith("supplementing") for stage in stages)
     assert len(result["prProgress"]) == len(result["pullRequests"]) == 1
     entry = result["prProgress"][0]
     assert entry["sourceId"] == source_id and entry["sourceIds"] == [source_id]

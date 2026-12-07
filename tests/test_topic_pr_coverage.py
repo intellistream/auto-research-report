@@ -12,6 +12,11 @@ from sage_vllm_daily.config import ModelConfig
 from sage_vllm_daily.topics import query, verification
 
 
+@pytest.fixture(autouse=True)
+def isolate_legacy_pr_replay(monkeypatch):
+    monkeypatch.setattr(query, "read_evidence", lambda *args, **kwargs: [])
+
+
 def pr_sources(repository, count=8):
     return [
         {
@@ -76,13 +81,13 @@ def test_all_fetched_prs_receive_explicit_classification_or_pending_status(
     monkeypatch.setattr(
         query,
         "_search_papers",
-        lambda *args: (
+        lambda *args, **kwargs: (
             [],
             {"source": "arXiv", "status": "unavailable", "returned": 0, "note": "fixture"},
         ),
     )
 
-    def prs(client, repository, *args):
+    def prs(client, repository, *args, **kwargs):
         rows = [source for source in sources if source["repository"] == repository]
         return rows, {
             "source": "GitHub",
@@ -170,7 +175,9 @@ def test_all_fetched_prs_receive_explicit_classification_or_pending_status(
             "pending": 0,
             "summarized": 12,
         }
-        assert report["review"]["status"] == "approved"
+        assert report["review"]["status"] == "unavailable"
+        assert report["prReview"]["status"] == "approved"
+        assert report["quality"]["bodyProduced"] is False
         assert len(reviews) == 3
         assert all(
             len(review["requiredPRIds"]) <= verification.PR_REVIEW_BATCH_SIZE for review in reviews
@@ -183,7 +190,8 @@ def test_all_fetched_prs_receive_explicit_classification_or_pending_status(
         assert not reviews
     else:
         assert coverage["pending"] == query.PR_BATCH_SIZE
-        assert report["review"]["status"] == "needs_review"
+        assert report["review"]["status"] == "unavailable"
+        assert report["prReview"]["status"] == "needs_review"
         assert coverage["summarized"] == coverage["direct"] > 0
     for row in report["prProgress"]:
         assert row["relevanceReason"]

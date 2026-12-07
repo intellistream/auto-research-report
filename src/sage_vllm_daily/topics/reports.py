@@ -2,10 +2,13 @@
 
 import json
 import re
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from html import escape
 from urllib.parse import urlsplit
+
+from .quality import _REASONS
 
 
 def digest(value):
@@ -22,10 +25,120 @@ def _http_url(value):
     if (
         parsed.scheme not in {"http", "https"}
         or not parsed.hostname
-        or parsed.username
-        or parsed.password
+        or "@" in parsed.netloc
+        or any(
+            character.isspace() or unicodedata.category(character) == "Cc" for character in value
+        )
     ):
         raise ValueError("reference.url: expected public HTTP(S) source")
+
+
+def reader_safe_url(value):
+    """Invalid source URLs remain readable as plain titles, never active links."""
+    try:
+        _http_url(value)
+    except ValueError:
+        return None
+    return value
+
+
+def reader_quality_lines(report):
+    quality = report.get("quality", {})
+    status = quality.get("status", "unknown")
+    labels = {
+        "sufficient": "研究质量：证据充分（限本次检索与阅读范围）。",
+        "limited": "研究质量受限：仅形成部分有据回答，不能视为完整综述。",
+        "insufficient": "研究证据不足：尚未完整回答问题，不能视为完整综述。",
+        "unavailable": "研究综合不可用：尚未形成可核查结论，不能视为完整综述。",
+        "unknown": "研究质量未知：旧版报告未记录质量状态。",
+    }
+    yield labels.get(status, "研究质量未知：未能识别质量状态。")
+    outputs = {
+        "mechanism_comparison": "机制比较",
+        "evidence_limits": "证据与适用边界",
+        "minimal_validation": "最小验证方案",
+        "papers": "论文证据",
+        "papers_read": "论文摘要原文阅读",
+        "papers_cited_in_body": "已读论文的正文引用与独立审阅",
+        "paper_reading_review": "论文阅读核查",
+        "substantive_body": "实质研究正文",
+        "direct_evidence": "直接证据",
+        "valid_citations": "有效来源引用",
+        "research_questions": "研究问题",
+        "independent_review": "独立审阅",
+        "research_synthesis": "研究综合",
+        "complete_sources": "完整来源覆盖",
+        "research_budget": "研究预算与时间",
+    }
+    outputs.update(
+        {
+            f"question:{row['id']}": "研究问题：" + row["text"]
+            for row in report.get("queryPlan", {}).get("questions", [])
+        }
+    )
+    missing = quality.get("missingRequirements", [])
+    if missing:
+        yield "缺失项：" + "、".join(outputs.get(item, item) for item in missing)
+    for code in quality.get("reasonCodes", []):
+        yield _REASONS.get(code, str(code))
+
+
+def reader_research_sections(report):
+    """The same full research prose, in the same order, for HTML and PDF."""
+    if report.get("abstract"):
+        yield "摘要", [(report["abstract"], report.get("abstractSourceIds", []))]
+    if report.get("researchQuestions"):
+        yield "研究问题", [(text, []) for text in report["researchQuestions"]]
+    for section in report.get("sections", []):
+        rows = [(text, []) for text in section.get("paragraphs", [])]
+        if rows:
+            text, _ids = rows[-1]
+            rows[-1] = (text, section.get("sourceIds", []))
+        yield section.get("title", "研究正文"), rows
+    if report.get("taxonomy"):
+        rows = []
+        for item in report["taxonomy"]:
+            for key, label in (
+                ("problem", "问题"),
+                ("approach", "方法"),
+                ("tradeoff", "取舍与边界"),
+            ):
+                if item.get(key):
+                    ids = item.get("sourceIds", []) if key == "tradeoff" else []
+                    rows.append((f"{label}：{item[key]}", ids))
+        yield "方法分类", rows
+
+
+def reader_appendix_sections(report):
+    methodology = report.get("methodology", {})
+    rows = []
+    for key, label in (
+        ("type", "研究类型"),
+        ("searchDate", "检索日期"),
+        ("scope", "范围"),
+        ("searchStrategy", "检索策略"),
+        ("synthesis", "综合方法"),
+        ("inclusionCriteria", "纳入条件"),
+        ("exclusionCriteria", "排除条件"),
+    ):
+        value = methodology.get(key)
+        if value:
+            values = value if isinstance(value, list) else [value]
+            for text in values:
+                rows.append((f"{label}：{text}", []))
+    if rows:
+        yield "检索与综合方法", rows
+    if report.get("limitations"):
+        yield "局限性", [(text, []) for text in report["limitations"]]
+
+
+def reader_gap_label(report, gap):
+    review = report.get("review", {})
+    approved = review.get("status") == "approved" and any(
+        row.get("gapId") == gap.get("id") and row.get("verdict") == "supported"
+        for row in review.get("gapAssessments", [])
+    )
+    return "本次证据范围内的待验证问题" if approved else "待核查研究线索：尚未获完整证据支持。"
 
 
 def query_coverage_lines(report):
@@ -53,13 +166,13 @@ def _beijing_day(value):
 def query_evidence_groups(report):
     paper_items = [
         (paper, f"首次提交于 {_beijing_day(paper['publishedAt'])} · arXiv 摘要")
-        for paper in report["papers"]
+        for paper in report.get("papers", [])
     ]
     yield "papers", "论文进展", paper_items, "本次检索范围内没有可展示的论文。"
     states = {"open": "开放", "merged": "已合入", "closed": "已关闭"}
     events = {"created": "创建", "updated": "更新", "merged": "合入", "closed": "关闭"}
     pr_items = []
-    for pr in report["pullRequests"]:
+    for pr in report.get("pullRequests", []):
         recent_event = f"{_beijing_day(pr['eventAt'])} {events[pr['event']]}"
         description = (
             f"{pr['repository']} #{pr['number']} · {recent_event} · 当前状态 {states[pr['state']]}"
@@ -81,6 +194,7 @@ def query_evidence_groups(report):
 def query_gap_notice(report):
     review_status = report.get("review", {}).get("status")
     review_notices = {
+        "needs_revision": "本次研究缺口的依据仍需核查。",
         "needs_review": "本次研究缺口的依据仍需核查。",
         "unavailable": "本次研究缺口的证据审查尚未完成。",
         "insufficient_evidence": "现有材料不足以形成有证据支持的研究缺口。",
@@ -91,7 +205,7 @@ def query_gap_notice(report):
         "unavailable": "综合分析暂不可用。可以通过论文和 PR 原始链接继续核查。",
         "insufficient_evidence": "本次检索证据不足，尚未形成有来源支撑的研究缺口。",
         "generated": "本次综合未形成有来源支撑的研究缺口。",
-    }[report["synthesisStatus"]]
+    }.get(report.get("synthesisStatus"), "本次尚未形成有来源支撑的研究缺口。")
 
 
 def query_process_sections(report):
@@ -287,22 +401,18 @@ def reader_inventory_reason(progress, relevance):
 def reader_sources(report):
     return {
         source["id"]: source
-        for source in [*report["references"], *report["papers"], *report["pullRequests"]]
+        for source in [
+            *report.get("references", []),
+            *report.get("papers", []),
+            *report.get("pullRequests", []),
+        ]
         if "id" in source
     }
 
 
 def reader_gaps(report):
-    review = report.get("review")
-    if review is None:
-        return report["gaps"]
-    if review["status"] != "approved":
-        return []
-    assessments = {
-        assessment["gapId"]: assessment["verdict"]
-        for assessment in review.get("gapAssessments", [])
-    }
-    return [gap for gap in report["gaps"] if assessments.get(gap.get("id")) == "supported"]
+    # Preserve saved material even when review fails; label each gap honestly.
+    return report.get("gaps", [])
 
 
 def reader_excerpt(text, limit=320):
@@ -311,17 +421,19 @@ def reader_excerpt(text, limit=320):
 
 
 def html_report(report):
-    """Render a responsive PR-first report with direct evidence links."""
+    """Render saved research prose, evidence and limitations with safe links."""
 
     def p(text, css_class=None):
         attribute = f' class="{css_class}"' if css_class else ""
         return f"<p{attribute}>{escape(str(text))}</p>"
 
     def source_link(url, title):
-        _http_url(url)
+        url = reader_safe_url(url)
+        if url is None:
+            return escape(str(title))
         return (
             f'<a href="{escape(url, quote=True)}" target="_blank" '
-            f'rel="noopener noreferrer">{escape(title)}</a>'
+            f'rel="noopener noreferrer">{escape(str(title))}</a>'
         )
 
     sources = reader_sources(report)
@@ -332,10 +444,10 @@ def html_report(report):
             source = sources.get(source_id)
             if source is None:
                 continue
-            title = source.get("title", source_id)
+            title = f"[{source_id}] " + source.get("title", source_id)
             if "number" in source:
-                title = f"{source['repository']} #{source['number']}"
-            links.append(source_link(source["url"], title))
+                title = f"[{source_id}] {source['repository']} #{source['number']}"
+            links.append(source_link(source.get("url"), title))
         return '<p class="citations">' + " · ".join(links) + "</p>" if links else ""
 
     css = """
@@ -349,6 +461,7 @@ h3{font-size:1.05rem;line-height:1.6;margin:0 0 .35rem}
 p{margin:.45rem 0}
 a{color:#23684f;text-underline-offset:.15em;overflow-wrap:anywhere}
 .meta,.citations{color:#61746c;font-size:.85rem}
+.quality{border-left:4px solid #b78229;background:#fff9ec;padding:.75rem 1rem;margin:1rem 0}
 nav{display:flex;flex-wrap:wrap;gap:.5rem 1.25rem;margin:1rem 0 1.5rem}
 .pr-entry{border-left:3px solid #bdd3c5;padding:0 0 0 1rem;margin:1.5rem 0 2rem}
 dl{margin:.75rem 0 0}
@@ -364,13 +477,22 @@ dd{margin:.15rem 0 .8rem}
     chunks = [
         '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">',
         '<meta name="viewport" content="width=device-width,initial-scale=1">',
-        f"<title>{escape(report['title'])}</title><style>{css}</style></head><body><article>",
-        f"<h1>{escape(report['title'])}</h1>",
+        f"<title>{escape(report.get('title', '主题研究'))}</title><style>{css}</style></head><body><article>",
+        f"<h1>{escape(report.get('title', '主题研究'))}</h1>",
+        '<aside class="quality" aria-label="研究质量">',
+        *(p(line) for line in reader_quality_lines(report)),
+        "</aside>",
         p(reader_metadata(report), "meta"),
+        p("原始问题：" + report.get("query", ""), "meta"),
         '<nav aria-label="调研报告目录"><a href="#pull-requests">PR 进展</a>',
         '<a href="#papers">相关论文</a><a href="#gaps">Research Gap</a></nav>',
-        '<section id="pull-requests"><h2>PR 进展</h2>',
     ]
+    for heading, rows in reader_research_sections(report):
+        chunks.append(f"<section><h2>{escape(heading)}</h2>")
+        for text, ids in rows:
+            chunks.extend([p(text), evidence_links(ids)])
+        chunks.append("</section>")
+    chunks.append('<section id="pull-requests"><h2>PR 进展</h2>')
     entries = reader_pr_entries(report)
     groups = reader_pr_groups(report)
     if groups is None:
@@ -445,9 +567,9 @@ dd{margin:.15rem 0 .8rem}
             chunks.append(p(reader_excerpt(excerpt)))
         chunks.append("</section>")
     chunks.append('</section><section id="papers"><h2>相关论文</h2>')
-    if not report["papers"]:
+    if not report.get("papers"):
         chunks.append(p("本次检索范围内没有可展示的论文。"))
-    for paper in report["papers"]:
+    for paper in report.get("papers", []):
         anchor = f' id="source-{escape(paper["id"], quote=True)}"' if paper.get("id") else ""
         chunks.extend(
             [
@@ -460,14 +582,14 @@ dd{margin:.15rem 0 .8rem}
         )
     chunks.append('</section><section id="gaps"><h2>Research Gap</h2>')
     gaps = reader_gaps(report)
-    if not gaps:
+    if not gaps or report.get("review", {}).get("status") not in (None, "approved"):
         chunks.append(p(query_gap_notice(report)))
     for gap in gaps:
         chunks.extend(
             [
                 '<section class="gap">',
                 f"<h3>{escape(gap['title'])}</h3>",
-                p("本次证据范围内的待验证问题", "meta"),
+                p(reader_gap_label(report, gap), "meta"),
                 f"<dl><dt>已有证据</dt><dd>{escape(gap['observation'])}</dd>",
                 f"<dt>待验证问题</dt><dd>{escape(gap['question'])}</dd>",
                 f"<dt>验证方案</dt><dd>{escape(gap['validation'])}</dd></dl>",
@@ -475,5 +597,16 @@ dd{margin:.15rem 0 .8rem}
                 "</section>",
             ]
         )
-    chunks.append("</section></article></body></html>")
+    chunks.append("</section>")
+    for heading, rows in reader_appendix_sections(report):
+        chunks.append(f"<section><h2>{escape(heading)}</h2>")
+        chunks.extend(p(text) for text, _ids in rows)
+        chunks.append("</section>")
+    if report.get("references"):
+        chunks.append('<section id="references"><h2>参考来源</h2>')
+        for source in report["references"]:
+            label = f"[{source.get('id', '')}] {source.get('title', '')}"
+            chunks.append("<p>" + source_link(source.get("url"), label) + "</p>")
+        chunks.append("</section>")
+    chunks.append("</article></body></html>")
     return "".join(chunks)

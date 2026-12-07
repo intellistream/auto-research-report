@@ -16,9 +16,24 @@ PAPER_ID = "arxiv-2611.12345"
 PR_ID = "pr-vllm-701"
 
 
+@pytest.fixture(autouse=True)
+def isolate_legacy_pr_replay(monkeypatch):
+    # A3 has its own full transport replay in test_topic_research_synthesis.py.
+    monkeypatch.setattr(query, "read_evidence", lambda *args, **kwargs: [])
+
+
 def evidence_response(request):
     if request.url.host == "export.arxiv.org":
         assert "authorization" not in request.headers
+        if "199101010000" in request.url.params["search_query"]:
+            return httpx.Response(
+                200,
+                text="""<feed xmlns="http://www.w3.org/2005/Atom"
+              xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/">
+              <opensearch:totalResults>0</opensearch:totalResults>
+              <opensearch:startIndex>0</opensearch:startIndex>
+              <opensearch:itemsPerPage>24</opensearch:itemsPerPage></feed>""",
+            )
         assert "submittedDate:[202611161600 TO 202611170100]" in request.url.params["search_query"]
         return httpx.Response(
             200,
@@ -72,6 +87,7 @@ def evidence_response(request):
 @pytest.mark.parametrize("gap_citation", [PAPER_ID, "made-up"])
 def test_query_keeps_evidence_and_validates_gap_citations(monkeypatch, gap_citation):
     monkeypatch.setattr(query, "_last_arxiv_request", 0.0)
+    monkeypatch.setattr(query, "MINIMUM_INTERVAL_SECONDS", 0)
     progress = []
 
     def synthesize(request):
@@ -171,61 +187,68 @@ def test_query_keeps_evidence_and_validates_gap_citations(monkeypatch, gap_citat
     expected_progress = ["searching", "synthesizing"]
     if gap_citation == PAPER_ID:
         expected_progress.append("reviewing")
-    assert progress == expected_progress
+    expected_progress.append("reading_evidence")
+    assert [
+        stage for index, stage in enumerate(progress) if index == 0 or stage != progress[index - 1]
+    ] == expected_progress
+    assert result["queryPlan"]["originalQuery"] == "  KV cache "
     assert result["asOf"] == result["coverage"]["startDate"] == "2026-11-17"
     assert [source["status"] for source in result["coverage"]["sources"]] == [
         "complete",
         "limited",
         "unavailable",
+        "complete",
     ]
     assert [paper["id"] for paper in result["papers"]] == [PAPER_ID]
     assert [
         (pr["id"], pr["event"], pr["state"], pr["eventAt"]) for pr in result["pullRequests"]
     ] == [(PR_ID, "merged", "merged", "2026-11-16T17:30:00Z")]
     if gap_citation == PAPER_ID:
-        assert result["synthesisStatus"] == "generated"
-        assert result["review"]["status"] == "approved"
+        # The current PR writer does not produce a research body. Its approval
+        # stays available as a receipt but cannot approve the overall research.
+        assert result["synthesisStatus"] == "unavailable"
+        assert result["review"]["status"] == "unavailable"
+        assert result["prReview"]["status"] == "approved"
+        assert result["quality"]["bodyProduced"] is False
         assert result["review"]["reviewedGapCount"] == 1
         assert result["review"]["gapAssessments"][0]["verdict"] == "supported"
         assert result["gaps"][0]["status"] == "待验证假设"
         assert {ref["id"] for ref in result["references"]} == {PR_ID, PAPER_ID}
     else:
         assert result["synthesisStatus"] == "unavailable"
-        assert result["review"]["status"] == "needs_review"
-        assert result["researchProcess"]["stopReason"] == "citation_error"
+        assert result["review"]["status"] == "unavailable"
+        assert result["prReview"]["status"] == "needs_review"
+        assert result["researchProcess"]["stopReason"] == "synthesis_unavailable"
         assert result["gaps"] == result["references"] == []
 
     document = html_report(result)
     assert "部分来源暂不可用" in document
-    assert "检索与综合方法" not in document
+    assert "检索与综合方法" in document
     assert "首次提交于 2026-11-17" in document
     assert "2026-11-17 合入 · 当前状态 已合入" in document
     assert 'href="https://arxiv.org/abs/2611.12345v2"' in document
     assert "fake-github-token" not in document
-    if gap_citation == PAPER_ID:
-        assert 'href="https://arxiv.org/abs/2611.12345v2"' in document.split('id="gaps"', 1)[1]
-    else:
-        assert "本次研究缺口的依据仍需核查" in document
+    assert "本次研究缺口的证据审查尚未完成" in document
 
     result["papers"][0]["url"] = "javascript:alert(1)"
-    with pytest.raises(ValueError, match="public HTTP"):
-        html_report(result)
+    assert 'href="javascript:' not in html_report(result)
 
 
 def test_search_qualifiers_cannot_escape_the_topic_phrase(monkeypatch):
     monkeypatch.delenv("LONGCAT_API_KEY", raising=False)
     monkeypatch.delenv("OPENCODE_GO_API_KEY", raising=False)
     monkeypatch.setattr(query, "_last_arxiv_request", 0.0)
+    monkeypatch.setattr(query, "MINIMUM_INTERVAL_SECONDS", 0)
 
     def no_results(request):
         if request.url.host == "api.github.com":
-            assert request.url.params["q"].startswith(
-                '"cache OR repo private private" in:title,body is:public '
-            )
+            assert request.url.params["q"].startswith('"cache" in:title,body is:public ')
+            assert request.url.params["q"].count("repo:") == 1
             return httpx.Response(
                 200, json={"total_count": 0, "incomplete_results": False, "items": []}
             )
-        assert 'ti:"cache OR repo private private"' in request.url.params["search_query"]
+        assert "ti:cache" in request.url.params["search_query"]
+        assert "private" not in request.url.params["search_query"]
         return httpx.Response(503)
 
     result = query.run_query(
@@ -235,7 +258,8 @@ def test_search_qualifiers_cannot_escape_the_topic_phrase(monkeypatch):
         github_token="",
         transport=httpx.MockTransport(no_results),
     )
-    assert result["synthesisStatus"] == "insufficient_evidence"
+    assert result["synthesisStatus"] == "unavailable"
+    assert result["quality"]["status"] == "unavailable"
     assert result["coverage"]["sources"][0]["status"] == "unavailable"
     assert not (result["papers"] or result["pullRequests"] or result["gaps"])
 

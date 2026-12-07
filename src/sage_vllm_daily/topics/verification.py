@@ -229,8 +229,10 @@ previousDraft 仅供定位待改内容，其中旧引文若不在本轮 evidence
 按原 Synthesis 字段结构返回完整修订稿；仍无证据时 gaps 留空。"""
 
 
-def assess_evidence(papers, pull_requests):
-    """Continue directly when dated, usable material is already available."""
+def assess_evidence(papers, pull_requests, *, requires_papers=True):
+    """PR hits cannot satisfy the caller's independent paper requirement."""
+    if requires_papers and not papers:
+        return ["尚未取得论文材料，需要独立补查学术来源。"]
     if any(row.get("eventAt") and row.get("summary", "").strip() for row in pull_requests):
         return []
     if any(row.get("publishedAt") and row.get("summary", "").strip() for row in papers):
@@ -521,7 +523,7 @@ def _review_groups(candidate, excerpts):
     return groups
 
 
-def review_candidate(query, candidate, coverage, excerpts, model, deadline):
+def review_candidate(query, candidate, coverage, excerpts, model, deadline, *, progress=None):
     validate_citations(candidate, excerpts)
     groups = _review_groups(candidate, excerpts)
     if not groups:
@@ -549,6 +551,9 @@ def review_candidate(query, candidate, coverage, excerpts, model, deadline):
     }
     completed = 0
     for kind, part, selected in groups:
+        if progress:
+            progress()
+        deadline.check()
         source_ids = [row["sourceId"] for row in part["prDecisions"]]
         gap_ids = [row["id"] for row in part["gaps"]]
         receipt = {

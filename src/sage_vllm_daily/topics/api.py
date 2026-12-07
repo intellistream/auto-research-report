@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from sage_vllm_daily.config import ModelConfig
+from sage_vllm_daily.topics.evidence_reading import READING_PROMPT
 from sage_vllm_daily.topics.jobs import InstanceLock, ResearchWorker
 from sage_vllm_daily.topics.pdf import render_pdf
 from sage_vllm_daily.topics.query import (
@@ -26,7 +27,10 @@ from sage_vllm_daily.topics.query import (
     normalize_query,
     run_query,
 )
+from sage_vllm_daily.topics.report_title import TITLE_PROMPT
 from sage_vllm_daily.topics.reports import digest
+from sage_vllm_daily.topics.research_synthesis import REVIEW_PROMPT as RESEARCH_REVIEW_PROMPT
+from sage_vllm_daily.topics.research_synthesis import SYNTHESIS_PROMPT as RESEARCH_SYNTHESIS_PROMPT
 from sage_vllm_daily.topics.storage import (
     IdempotencyConflict,
     JobCapacity,
@@ -45,9 +49,13 @@ MAX_REQUEST_BYTES = 2048
 MAX_REQUEST_BODY_SECONDS = 10
 CACHE_VERSION = digest(
     {
-        "version": "research-query-pr-coverage-4",
+        "version": "research-query-stage-a-5",
         "planning": PLAN_PROMPT,
         "synthesis": SYNTHESIS_PROMPT,
+        "reading": READING_PROMPT,
+        "research_synthesis": RESEARCH_SYNTHESIS_PROMPT,
+        "research_review": RESEARCH_REVIEW_PROMPT,
+        "title": TITLE_PROMPT,
         "supplement": SUPPLEMENT_PROMPT,
         "review": REVIEW_PROMPT,
         "revision": REVISION_PROMPT,
