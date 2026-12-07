@@ -658,7 +658,10 @@ def test_real_sage_protocol_retry_uses_safe_specific_feedback_and_only_fresh_rep
             assert details[0]["loc"] == ["<extra>"]
         assert journal["calls"][0]["error_code"] == "ValidationError"
     else:
-        assert "validation_details" not in journal["calls"][0]
+        details = journal["calls"][0]["validation_details"]
+        assert details[0]["type"] == "citation_literal_source_mismatch"
+        assert details[0]["matched_source_refs"] == []
+        assert details[0]["matched_source_count"] == 0
         assert journal["calls"][0]["error_code"] == "paper_selection_citation_literal"
 
 

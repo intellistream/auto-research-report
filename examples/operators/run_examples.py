@@ -610,7 +610,9 @@ def paper_high_value_screen():
                 )
                 ref = next(k for k, value in wire["sources"].items() if value["kind"] != "abstract")
                 model_calls.append(status)
-                decision = "keep" if status == "protocol_retry" else status
+                decision = (
+                    "keep" if status in {"protocol_retry", "citation_reference_retry"} else status
+                )
                 answer = {
                     "status": decision,
                     "impact": "unclear"
@@ -632,6 +634,17 @@ def paper_high_value_screen():
                         answer["citations"] *= 4
                     else:
                         assert call_number == 2 and "too_long" in body["messages"][0]["content"]
+                if status == "citation_reference_retry":
+                    if call_number == 1:
+                        answer["citations"][0]["source_ref"] = next(
+                            key
+                            for key, value in wire["sources"].items()
+                            if answer["citations"][0]["quote"] not in value["text"]
+                        )
+                    else:
+                        message = body["messages"][0]["content"]
+                        assert call_number == 2 and "citation_literal_source_mismatch" in message
+                        assert ref in message
                 return httpx.Response(
                     200,
                     json={
@@ -651,7 +664,7 @@ def paper_high_value_screen():
 
         try:
             with patch.object(arxiv.ArxivClient, "__init__", offline_arxiv):
-                for status in ("keep", "exclude", "protocol_retry"):
+                for status in ("keep", "exclude", "protocol_retry", "citation_reference_retry"):
                     env, results = LocalEnvironment("operator-paper-screen-" + status), []
                     try:
                         with (
@@ -693,7 +706,7 @@ def paper_high_value_screen():
                         source_snapshot_replay=source_replay,
                     )
                     assert audit["usage"]["attempt"]["requests"] == (
-                        2 if status == "protocol_retry" else 1
+                        2 if status in {"protocol_retry", "citation_reference_retry"} else 1
                     )
                     if status == "protocol_retry":
                         journal = json.loads(
@@ -705,6 +718,22 @@ def paper_high_value_screen():
                         assert len(json.loads(journal["calls"][0]["reply"])["citations"]) == 4
                         assert journal["calls"][1]["error_code"] is None
                         assert len(audit["decisions"][0]["citations"]) == 1
+                    if status == "citation_reference_retry":
+                        journal = json.loads(
+                            Path(
+                                audit["decisions"][0]["attempt_journal_refs"][0]["path"]
+                            ).read_bytes()
+                        )
+                        first, second = journal["calls"]
+                        assert first["error_code"] == "paper_selection_citation_literal"
+                        assert second["error_code"] is None
+                        original = json.loads(first["reply"])["citations"][0]
+                        corrected = json.loads(second["reply"])["citations"][0]
+                        assert original["quote"] == corrected["quote"]
+                        assert original["source_ref"] != corrected["source_ref"]
+                        detail = first["validation_details"][0]
+                        assert detail["selected_source_ref"] == original["source_ref"]
+                        assert corrected["source_ref"] in detail["matched_source_refs"]
                     assert all(
                         a.item.source_type not in {"arxiv_section", "arxiv_table"}
                         for a in prepared.evidence
