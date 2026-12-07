@@ -30,6 +30,9 @@ from .evidence_reading import read_evidence
 from .model_budget import CountedModel, ModelAttemptLimit
 from .pr_evidence import pr_excerpt
 from .quality import apply_research_quality
+
+# Preserve the public prompt import after moving planning into query_plan.
+from .query_plan import PLAN_PROMPT as PLAN_PROMPT
 from .query_plan import (
     REPOSITORIES,
     EngineeringQuery,
@@ -297,6 +300,7 @@ class Synthesis(StrictResult):
     prDecisions: list[PRDecision] = Field(default_factory=list, max_length=PR_BATCH_SIZE)
 
 
+# This public prompt still drives PR batches; research prose has its own prompt.
 SYNTHESIS_PROMPT = """逐项判断本批每个真实PR与用户研究方向的相关性，直接相关的PR按推理性能日报写三段。
 每个expectedPRIds都必须恰好返回一项prDecisions，sourceId逐字复制，写明relevance与reason。
 direct表示确实实现、优化、修复或适配用户所问机制，或改变该机制的兼容性、状态契约、数据路径。

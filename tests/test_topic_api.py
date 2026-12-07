@@ -1,5 +1,6 @@
 """Exercise HTTP job state and report delivery without calling upstream services."""
 
+import runpy
 from threading import Event
 from time import monotonic, sleep
 
@@ -9,6 +10,15 @@ pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient
 
+from sage_vllm_daily.topics import (
+    api,
+    evidence_reading,
+    query,
+    query_plan,
+    report_title,
+    research_synthesis,
+    verification,
+)
 from sage_vllm_daily.topics.api import JOBS_PATH, create_app
 from sage_vllm_daily.topics.storage import ResearchStore
 
@@ -17,6 +27,30 @@ from sage_vllm_daily.topics.storage import ResearchStore
 def isolated_storage(monkeypatch, tmp_path):
     monkeypatch.setenv("RESEARCH_DATA_DIR", str(tmp_path / "research"))
     monkeypatch.delenv("RESEARCH_WEB_DIR", raising=False)
+
+
+def test_legacy_prompt_imports_preserve_planning_and_pr_synthesis():
+    assert query.PLAN_PROMPT is query_plan.PLAN_PROMPT
+    assert query.SYNTHESIS_PROMPT != research_synthesis.SYNTHESIS_PROMPT
+
+
+@pytest.mark.parametrize(
+    "module,prompt",
+    [
+        (query, "PLAN_PROMPT"),
+        (query, "SYNTHESIS_PROMPT"),
+        (evidence_reading, "READING_PROMPT"),
+        (research_synthesis, "SYNTHESIS_PROMPT"),
+        (research_synthesis, "REVIEW_PROMPT"),
+        (report_title, "TITLE_PROMPT"),
+        (verification, "SUPPLEMENT_PROMPT"),
+        (verification, "REVIEW_PROMPT"),
+        (verification, "REVISION_PROMPT"),
+    ],
+)
+def test_cache_version_changes_with_each_report_prompt(monkeypatch, module, prompt):
+    monkeypatch.setattr(module, prompt, getattr(module, prompt) + "\nChanged prompt.")
+    assert runpy.run_path(api.__file__)["CACHE_VERSION"] != api.CACHE_VERSION
 
 
 def generated_report(query, *, days, progress):
@@ -109,7 +143,9 @@ def test_query_report_routes_escape_content_and_return_downloads(monkeypatch):
         assert "KV &lt;script&gt;" in html.text and "<script>" not in html.text
         assert "2026-10-19 至 2026-11-17" in html.text
         assert html.text.index("<h2>PR 进展") < html.text.index("<h2>相关论文")
-        assert "检索与综合方法" not in html.text
+        assert html.text.index('<section id="gaps">') < html.text.index("<h2>检索与综合方法")
+        assert "研究类型：快速调研" in html.text
+        assert "综合方法：摘要和 PR 描述" in html.text
         assert "报告生成记录" not in html.text
         structured = client.get(job["report"]["json"]).json()
         assert structured["methodology"]["searchDate"] == "2026-11-17"
