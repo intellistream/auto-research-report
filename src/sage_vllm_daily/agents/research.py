@@ -281,6 +281,43 @@ def _canonical_chinese_quantity(sign, number):
     return _canonical_number(prefix + whole_digits + decimal)
 
 
+def _quantity_prefix(text, end):
+    while end and text[end - 1].isspace():
+        end -= 1
+    return end, text[max(0, end - 32) : end]
+
+
+def _approximate_hundreds(text):
+    """Keep a stated approximate magnitude distinct from every exact count."""
+    result = set()
+    for match in re.finditer(
+        r"\b(?:hundreds|several\s+hundred|(?:a\s+)?few\s+hundred)\b", text, re.I
+    ):
+        _, prefix = _quantity_prefix(text, match.start())
+        if re.search(
+            r"\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|\d+(?:\.\d+)?)$",
+            prefix,
+            re.I,
+        ) or re.match(
+            r"[\s-]+(?:of[\s-]+)?(?:thousands?|millions?|billions?|trillions?)\b",
+            text[match.end() :],
+            re.I,
+        ):
+            continue
+        negative = re.search(r"(?:-|\bminus|\bnegative)$", prefix, re.I)
+        result.add("approx:-hundreds" if negative else "approx:hundreds")
+    return result
+
+
+def _chinese_quantity(match, text):
+    if not match["sign"] and match["number"] == "百":
+        end, prefix = _quantity_prefix(text, match.start())
+        if prefix.endswith(("数", "几", "上")):
+            _, sign = _quantity_prefix(text, end - 1)
+            return "approx:-hundreds" if sign.endswith(("-", "负")) else "approx:hundreds"
+    return _canonical_chinese_quantity(match["sign"], match["number"])
+
+
 def _numbers(value: JsonValue) -> set[str]:
     if isinstance(value, dict):
         return set().union(
@@ -327,7 +364,7 @@ def _numbers(value: JsonValue) -> set[str]:
     }
     # A lone 一 before these classifiers can be the article "a" in prose.
     quantities = {
-        _canonical_chinese_quantity(match["sign"], match["number"])
+        _chinese_quantity(match, text)
         for match in _CHINESE_QUANTITY.finditer(text)
         if not (
             (
@@ -353,7 +390,12 @@ def _numbers(value: JsonValue) -> set[str]:
             )
         )
     }
-    return {_canonical_number(token) for token in _NUMBER.findall(text)} | quantities | words
+    return (
+        {_canonical_number(token) for token in _NUMBER.findall(text)}
+        | quantities
+        | words
+        | _approximate_hundreds(text)
+    )
 
 
 def _without_design_ordinals(value):
