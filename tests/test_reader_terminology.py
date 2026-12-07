@@ -181,3 +181,51 @@ def test_instance_translation_does_not_reinterpret_other_m_units_or_model_names(
     assert paragraph("保留 Mooncake-[H100] 和 3P×1D 两个原始标签。", (source,)) == (
         "保留 Mooncake-[H100] 和 3P×1D 两个原始标签。"
     )
+
+
+@pytest.mark.parametrize(
+    "draft",
+    [
+        "Radeon 8060S",
+        "8060S",
+        "Radeon8060S",
+        "Radeon 8060 S",
+        "RTX 6000 Ada、MI350X 和 A100",
+        "电导为 12 S。",
+        "电导率为 12 S/m。",
+    ],
+)
+def test_uppercase_s_in_models_and_si_symbols_is_not_seconds(draft):
+    assert paragraph(draft) == draft
+
+
+@pytest.mark.parametrize(
+    ("draft", "expected"),
+    [
+        ("8060s", "8060秒"),
+        ("8060 s", "8060秒"),
+        ("8060\ts", "8060秒"),
+        ("8,060s", "8,060秒"),
+        ("1.25 s", "1.25秒"),
+        ("8060ms", "8060毫秒"),
+        ("8060 ms", "8060毫秒"),
+        ("1 ns", "1纳秒"),
+        ("2 us", "2微秒"),
+        ("3 µs", "3微秒"),
+        ("4 μs", "4微秒"),
+        ("8060s/model", "8060s/model"),
+        ("8060s-model", "8060s-model"),
+        ("x8060s", "x8060s"),
+        ("8060s2", "8060s2"),
+    ],
+)
+def test_lowercase_time_readings_keep_existing_units_and_token_boundaries(draft, expected):
+    assert paragraph(draft) == expected
+
+
+def test_model_suffix_and_time_unit_remain_distinct_through_repeated_reader_formatting():
+    sources = ("A Radeon 8060S is used; the measured latency is 1.25 ms.",)
+    draft = "Radeon 8060S 的耗时为 1.25 ms，另一次耗时为 8060s。"
+    expected = "Radeon 8060S 的耗时为 1.25毫秒，另一次耗时为 8060秒。"
+    assert paragraph(draft, sources) == expected
+    assert paragraph(expected, sources) == expected
