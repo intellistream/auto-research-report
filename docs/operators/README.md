@@ -99,4 +99,4 @@ README 的日报主图从左向右展示日报流程，包含 **16 个执行实�
 
 ## 独立报告交付入口
 
-[assemble-report](../daily-report-assembly.md) 直接消费已交付的目标 Card 文件，不是新增 SAGE 算子；现有18类算子及图中连接计数不变。它不经过 RenderDraft/ReportReviewLoopOperator；真实上游尚未输出新增展示字段。
+[assemble-report](../daily-report-assembly.md) 直接消费已交付的目标 Card 文件，在 SaveRun 后生成十一章日报，不经过 RenderDraft/ReportReviewLoopOperator 的草稿审查。2026-12-07 对照 PR #118：组稿内部以 `ReaderReceipt / PublicationDecision` 独立守住最终入稿，`isolate_reader_failures=True` 仅供直接写作 API 显式隔离失败，保存独立回执、决定及缺项。图外工具 [validate-reader-once](../daily-report-assembly.md#单次-pr-reader-复审) 只对指定 PR 做一次最小修订和复审，产出新检查点及审计。两者均不新增 SAGE 算子类、节点或连接，本页现有计数与[维护职责](../contributing/ownership.md)保持。

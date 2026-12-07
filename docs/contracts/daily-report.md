@@ -1,6 +1,6 @@
 # 已交付 Card 的日报组装接口
 
-核对日期：2026-11-08。可执行定义：[daily_report.py](../../src/sage_vllm_daily/contracts/daily_report.py)、[report_sections.py](../../src/sage_vllm_daily/contracts/report_sections.py)。当前输入 `daily-report-input/0.2`，报告 `daily-report/0.4`，冻结响应 `daily-report-responses/0.3`。开发阶段统一使用当前版本，不提供旧分类、旧输入或旧报告的读取和迁移。
+核对日期：2026-12-07（Reader 合同对照 PR #118 / `7633398`）。可执行定义：[daily_report.py](../../src/sage_vllm_daily/contracts/daily_report.py)、[report_sections.py](../../src/sage_vllm_daily/contracts/report_sections.py)、[publication.py](../../src/sage_vllm_daily/daily_report/publication.py)、[reader_delivery.py](../../src/sage_vllm_daily/daily_report/reader_delivery.py)。当前输入 `daily-report-input/0.2`，报告 `daily-report/0.4`，组稿冻结响应 `daily-report-responses/0.3`；新增 Reader 合同独立版本见下文，不提升上述信封版本。开发阶段统一使用当前输入和报告版本，不提供旧分类、旧输入或旧报告的读取和迁移。
 
 ## 上游一级分类
 
@@ -64,7 +64,48 @@ Schema：[当前分类 v2](../../schemas/report-section-v2.schema.json)。Card v
 
 选证或论文关系绑定失败时，另以 `reader-binding-failures.json` 保存有界的结构化候选与所引来源编号、偏移和摘要，附原模型回复的 SHA256、长度及截断标记。记录沿用现有凭据过滤，不保存完整回复、提示、HTTP 内容或整段来源；`model.trace.jsonl` 仍只保存安全调用元数据。该诊断不构成回执，不改绑定判定、自动重试次数或预算；成功路径不增加此文件。
 
-正文审稿选择了不连续的展示片段时，原 `unverified` 回执附 `display_span_diagnostics`，只保存可信展示目录中的片段编号、字段、偏移和失配类型；Trace 对应记录为 `reader_display_span_binding`。初审与原有协议重试分别保留各自诊断。所选片段、相邻失配及跳过编号均有数量上限，不保存正文、模型解释或回复。原失败代码、连续性判定、重试次数和费用累计保持不变；诊断不能作为通过凭据。
+### 展示多 Span 与原文重绑
+
+关键事实可以通过 `display_refs` 选择至多三个可信展示目录编号，或通过 `display_bindings` 逐段指定 `display_ref` 和 `citations`（每段 1–8 个来源段编号）。两者同时提供时，展示编号及顺序必须一致。程序为独立片段保存多个 `DisplayAnchor(field, quote, start, end)`，原生回执放在 `display_anchors`，每段另带精确原文引证。不会把跨字段或跳过正文的片段伪装成一个连续子串。
+
+各段必须逐字匹配当前展示文字，按 `title_zh / problem / optimization / effects_and_limits` 字段顺序及偏移递增，不能重复或重叠。`boundary` 可跨字段；`result` 选多个片段时全部须位于 `effects_and_limits`。相邻且中间仅有空白的同字段片段仍可合为连续引用；其他合法选择使用独立锚点。独立片段的引证必须属于同一个实际来源 `source_id`，且与事实级引证的来源集合一致；不允许跨原文拼出新事实。
+
+`reanchor_evidence(citation, sources)` 只在 `start`、`end` **同时缺失**时，在指定 `source_id` 的归档原文中寻找唯一精确子串，填入左闭右开偏移。不存在引文为 `evidence_gap`；重复出现（包括重叠匹配）、部分偏移、错误偏移或非法结构为 `binding`。不做模糊匹配、不改引文、不从其他来源借定位，已提供的偏移不能悄悄重定位。
+
+单段、多段、冻结重放和最终发布决定共用数值/设备对源核验：先验证精确引证，再只从**实际被引的来源归档**核对展示及事实中的设备名称和数值。允许使用同一被引归档中的上下文，不要求数字只出现在那一个引用句内；未引用的另一份归档不能补齐数值或设备。设备不符为 `fact_conflict`，数值无依据为 `number_mismatch`（同属 `fact_conflict` 分类）。独立多段逐段检查，不因合并引证而绕过守卫。
+
+非法选择仍可产生 `reader_review_disjoint_display_spans` 等失败及有界 `display_span_diagnostics`；Trace 为 `reader_display_span_binding`。这些只保存可信编号、字段、偏移和失配类型，不保存正文或模型解释，不构成放行凭据，也不新增重试预算。合法独立多段不再一律按“不连续”拒绝。
+
+### Reader 回执与独立发布决定
+
+`ReaderReceipt`（`reader-receipt/1`）和 `PublicationDecision` 是不可变对象，嵌套检查与锚点使用 tuple，上游 Card 快照使用 JSON 字符串保存。Reader 状态仍为 `verified / needs_revision / unverified`；当前 `validator_version=reader-publication/1`。回执绑定原文 `source_hash`、最终四字段 `fields_hash`、校验器版本、完整上游 Card 历史、逐字段及关键事实检查。历史 Card、审查状态、原始记录和预算不被 Reader 回执改写。
+
+`decide_publication(...)` 对实际最终展示再次核对，不能仅凭上游 `escalated` 或 Reader 的裸 `verified` 判定能否入稿。四个完整字段与至少一项关键事实均须有有效证据和展示定位；历史阻塞告警每次出现都保留独立 ID，必须逐项给出 `upstream_resolutions`、理由及有效 `claim_check_ids`。`resolved_by_reader_evidence / still_applicable / unresolved` 分别表示已由当前证据解决、仍适用、未解决。`not_in_display` 也须证明旧主张已移除并链接相应字段证据；不会自动清除历史失败。未知诊断保留原代码、`recognized=false`，需要专家处理。
+
+| 诊断分类 | 含义与例子 |
+| --- | --- |
+| `format` | 结构或输出格式错误 |
+| `binding` | 来源/稿件/历史绑定或定位失配；如 `no_progress`、`oscillation`、`unanchored_repair` |
+| `evidence_gap` | 缺引证、缺必要条件或依据不足；如 `unsupported`、`condition_missing` |
+| `fact_conflict` | 事实冲突、数字/设备不符或过度结论；如 `number_mismatch`、`overclaim` |
+| `runtime_budget` | 预算、轮次或运行资源导致未完成；如 `budget`、`max_rounds` |
+
+| 单项发布状态 | 语义 |
+| --- | --- |
+| `ready` | 当前版本回执、完整展示证据及历史告警逐项核对全部通过，可进入发表投影 |
+| `retryable` | 仅运行预算类失败；中断的一次审核也归此类，旧告警仍未解决，未取得放行权 |
+| `expert_required` | 未解决的事实冲突或未知诊断，需要专家处理 |
+| `blocked` | 完整性、格式、定位或证据缺口等阻止入稿；哈希/版本/历史失配优先按此拒绝 |
+
+整批 `IssuePublicationDecision`（`publication-decision/1`）保存 `ready_items / retryable_items / expert_required_items / blocked_items`；全部非空条目 ready 才是 `ready`，部分 ready 为 `partial`，无 ready（含空批）为 `blocked`。`missing_items` 是后三类的组合属性，不是第五种单项状态。产物为 `reader-receipts.json` 与 `publication-decisions.json`。
+
+组稿在标题规范化、布局完成后、候选台账写出前重新执行放行守卫；文字改变不能靠重签旧回执通过。`run_daily_report(..., direct_reader_writing=True, isolate_reader_failures=True)` 可显式隔离失败条目，默认 `isolate_reader_failures=False`；没有对应 CLI 开关。隔离仅让 ready 条目进入正文、概览、编号与图，未通过项保留在缺项说明和台账；`candidate-outcomes.json` 仅给 ready 项 `included`，其余保留 `pending`（原 `excluded` 不变）。该策略不赋予整期自动发布权限，不改变 SAGE 拓扑或维护职责。
+
+### 单次复审与缺记录
+
+[`validate_reader_once(...)`](../../src/sage_vllm_daily/daily_report/reader_once.py) / `sage-daily validate-reader-once` 只对明确指定的 PR Card 做一次可选最小修订和一次原 Reader 审核，不重跑写作、分组、概览或导出。调用、完整合成输入与退出码见[组稿指南](../daily-report-assembly.md#单次-pr-reader-复审)及[可运行示例](../../examples/daily-report/README.md#单次-reader-复审的完整离线样例)。
+
+检查点中未指定条目缺少 delivery 记录或原生 receipt，且没有可用独立 `ReaderReceipt` 时，审计明确记录 `old_reader_status=missing`、`new_reader_status=unverified`，通常以 `reader_receipt_missing` 得到 `blocked`，不会默认视为已核对，也不会为它新增模型调用。有历史事实冲突/未知诊断或纯预算失败时仍按上述决定规则分类。即使指定项已经 ready，其他项缺回执也使整批 `partial / blocked`，CLI 返回 2。这里的 `missing` 是旧记录状态，不是 ReaderReceipt 或 PublicationStatus 的枚举值。
 
 `report.json` 保存十一章、最终中文标题、原题及完成状态、正文与来源、编号和八位置编号表。原 Card 完整保留在 cards.jsonl / input.json，展示投影在 normalized-cards.json。responses.json 可选 entry_prose、entry_titles 和 pending_prose，分别保存正文润色、独立标题及待核查字段的最终替换。分组与归纳保存复核后结果，全部绑定规范化输入哈希；输入变化时拒绝重放。冻结响应使用当前 daily-report-responses/0.3；只允许与本批输入哈希和当前章节一致的重放。
 

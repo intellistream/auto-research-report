@@ -16,6 +16,6 @@
 
 字段声明摘自手册所核对的源码版本，校验器仍以源码为准。不要由Python字段表推定全部对象能直接JSON序列化，也不要将内容轮次视为schema版本。修改类型时，在同一PR同步调用方、相应页面和样例。
 
-- [日报展示交付0.2](daily-report.md)：独立 display_content、最终中文标题状态、inference-v2 分类和唯一图位置；正常与独立生产入口共用。
+- [日报展示交付0.2与 Reader 放行](daily-report.md)：独立 display_content、最终中文标题状态、inference-v2 分类和唯一图位置；PR #118 增加独立多 DisplayAnchor、唯一精确引文重绑、不可变 ReaderReceipt（reader-receipt/1）和 PublicationDecision（整批 publication-decision/1）、五类诊断与缺记录语义。组稿输入0.2/报告0.4/响应0.3不变；[单次 PR 复审 CLI/API、validate-reader-once/1 审计和完整样例](../daily-report-assembly.md#单次-pr-reader-复审)。
 
 - [论文高价值选择](paper-screening.md)：同版本材料、逐篇取材判断、来源与历史绑定、费用和独立发表投影；不改原相关性或事实审核。

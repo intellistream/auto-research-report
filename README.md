@@ -49,6 +49,8 @@ flowchart TB
 
 检索与筛选按运行影响、证据和往期增量决定完整取材名单。分析与审查以归档绑定的 PR 版本或 arXiv 版本为依据，需返工的卡片走定向补查。论文首次分析以归档摘要为必需证据：问题写成陈述句，优化方法按 `Key idea` 与编号 `Design` 组织，效果只引用实验或结论材料。组稿读取卡片和同批归档，独立核对实际入稿文字，再按入稿条目写首章。
 
+2026-12-07 Reader 合同核对（PR #118）：既有组稿阶段另以来源、最终四字段和历史告警绑定的 `ReaderReceipt / PublicationDecision` 守住入稿，输出 `reader-receipts.json / publication-decisions.json`。Python 组稿 API 的 `isolate_reader_failures=True`（默认关闭，要求直接写作）只将 ready 项送入正文、概览和图，未就绪项明示缺项，不自动发布。指定 PR 的轻量复审使用 `validate-reader-once`，另存 `validate-reader-once.json`，不重跑整套组稿；[合同与离线样例](docs/daily-report-assembly.md#单次-pr-reader-复审)。这些是既有阶段内部守卫和独立工具，图中节点、连接与算子类计数不变，维护职责沿用原登记。
+
 [筛选配置与历史索引](docs/operators/input/search-events.md) · [架构与数据契约](docs/architecture.md) · [日报组稿接口](docs/daily-report-assembly.md)
 
 ### 智能查询处理架构
@@ -155,6 +157,7 @@ sage-daily run --collect --date $reportDate --arxiv-inference `
 | `run --daily-report --paper-high-value-screen` | 在首次分析前用独立 SAGE 算子筛论文，保留版本化取材理由，PR透传 |
 | `assemble-report --paper-screen-only` | 先封存已有候选的逐篇取材清单，停在读者稿之前；显式用 `--paper-selection-checkpoint PATH` 继续 |
 | `assemble-report --source-collection PATH --reader-checkpoint PATH` | 配合 `--input cards.jsonl`，从卡片和同批来源归档继续组稿与核对 |
+| `validate-reader-once --input cards.jsonl --reader-checkpoint PATH --targets FULL_CARD_ID --corrections FILE` | 另须选择来源和模型/冻结回复；指定 PR 最多一次最小修订与原 Reader 复审，不组稿，整批 ready 返回 0，否则 2；[完整调用](docs/daily-report-assembly.md#单次-pr-reader-复审) |
 
 完整参数、历史索引和续跑命令见[运行与交付指南](docs/daily-report-v2.0.md)、[SearchEvents 接口](docs/operators/input/search-events.md)及[组稿接口](docs/daily-report-assembly.md)。
 

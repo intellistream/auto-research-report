@@ -84,6 +84,12 @@ $resumeArgs = @(
 
 ## 版本发布
 
+### 当前 main 的 Reader 放行与单次复审
+
+2026-12-07（PR #118）后的 main 在既有直接写作组稿阶段保存 `reader-receipts.json` 和 `publication-decisions.json`，按最终展示和来源独立决定可否入稿。`ReaderReceipt.verified` 或 Card 的历史状态都不能单独授权发表。Python `run_daily_report(..., direct_reader_writing=True, isolate_reader_failures=True)` 可隔离未 ready 项并保留缺项/候选 pending；默认关闭，没有同名 CLI 开关，不改变 SAGE 图或维护职责。
+
+只需处理指定 PR 阻塞项时，使用 [`sage-daily validate-reader-once` / `validate_reader_once(...)`](daily-report-assembly.md#单次-pr-reader-复审)，每目标至多一次最小修订和一次原校验，不重跑整报写作、概览、Word 或图。新目录保存 `validate-reader-once.json` 审计、`publication-decisions.json`、`reader-receipts.json` 等完整检查点；只有整批 ready 退出 0，其余决定或输入错误为 2。原始输入不覆盖，真实审核后仍未 ready 的项保留未决。此处描述当前 main；本页原 `v2.0` 标签安装示例不保证具有这个新命令，应先检查所用版本 `validate-reader-once --help`。正常生成与最终排版仍使用上方原入口。
+
 代码以仓库的 GitHub Release 和 `v2.0` 标签交付，Python 包版本为 `2.0.0`。安装和复现均从标签检出。日报的归档、检查点、诊断及报告产物保存在各自运行目录。
 
 10 月 22 日留出日的验收覆盖两仓 132 条合入 PR，系统筛选、取材并导出 27 条。Word 的章节、条目和来源完成对账。复读仍发现关键漏选及指标归因错误，因此本版本的交付方式保留发前复核。

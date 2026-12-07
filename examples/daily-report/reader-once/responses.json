@@ -1,0 +1,78 @@
+{
+  "schema_version": "validate-reader-once-responses/1",
+  "cards_sha256": "d194285780bef07691728abca8531150c39d12686a886229e16dc1dc5fc21690",
+  "entries": {
+    "github:pull:vllm-project/vllm:67000": {
+      "source_hash": "8ea26df59aa4770a8b9f27167a0e679add3d251eae3c312895234b91c538e730",
+      "fields_hash": "78418905e955173995f762c8e6c792221a74f8eb4c780d0b923f1c8a6b704f48",
+      "reply": {
+        "review": {
+          "fields": {
+            "title_zh": {
+              "ok": true,
+              "citations": [
+                "p1"
+              ]
+            },
+            "problem": {
+              "ok": true,
+              "citations": [
+                "p1"
+              ]
+            },
+            "optimization": {
+              "ok": true,
+              "citations": [
+                "p1"
+              ]
+            },
+            "effects_and_limits": {
+              "ok": true,
+              "citations": [
+                "p1"
+              ]
+            }
+          },
+          "key_facts": [
+            {
+              "kind": "result",
+              "present": true,
+              "fact": "接收端可以复用已有块。",
+              "display_quote": "接收端可以直接复用已有缓存块。",
+              "citations": [
+                "p1"
+              ]
+            }
+          ]
+        },
+        "upstream_history_hash": "f6943c02c05164b777ee0a704a051301a830d63237e4b044c92e86760c1848cb",
+        "upstream_resolutions": [
+          {
+            "alert_id": "review:1:stop",
+            "status": "resolved_by_reader_evidence",
+            "basis": "reader_evidence",
+            "claim_check_ids": [
+              "field:title_zh",
+              "field:problem",
+              "field:optimization",
+              "field:effects_and_limits"
+            ],
+            "reason": "独立校验器已用当前逐字段原文引证复核替代稿，原告警所述旧断言已改正。"
+          },
+          {
+            "alert_id": "review:1:issue:1",
+            "status": "resolved_by_reader_evidence",
+            "basis": "reader_evidence",
+            "claim_check_ids": [
+              "field:title_zh",
+              "field:problem",
+              "field:optimization",
+              "field:effects_and_limits"
+            ],
+            "reason": "独立校验器已用当前逐字段原文引证复核替代稿，原告警所述旧断言已改正。"
+          }
+        ]
+      }
+    }
+  }
+}
