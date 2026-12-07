@@ -50,9 +50,7 @@ def example():
     return fields, sources, catalog, reply
 
 
-@pytest.mark.parametrize(
-    "refs,kind", [(["d3", "d4"], "cross_field"), (["d5", "d4"], "reversed_order")]
-)
+@pytest.mark.parametrize("refs,kind", [(["d5", "d4"], "reversed_order")])
 def test_original_disjoint_rejection_keeps_code_and_trusted_positions(refs, kind):
     fields, sources, catalog, reply = example()
     reply["key_facts"][1]["display_refs"] = refs
@@ -70,22 +68,20 @@ def test_original_disjoint_rejection_keeps_code_and_trusted_positions(refs, kind
     assert "接受长度" not in json.dumps(details, ensure_ascii=False)
 
 
-def test_skipped_sentence_ids_are_bounded_and_full_count_is_explicit():
+def test_nonadjacent_spans_are_bound_independently_without_skipped_text():
     fields, sources, catalog, reply = example()
-    fields["effects_and_limits"] = "。".join(["PRIVATE_DISPLAY_SENTENCE"] * 20) + "。"
+    fields["effects_and_limits"] = "。".join(["本地两张卡验证通过"] * 20) + "。"
     _, display = display_passages(fields)
     effect_ids = [ref for ref, row in display.items() if row["field"] == "effects_and_limits"]
     reply["key_facts"][0]["display_refs"] = [effect_ids[0], effect_ids[-1]]
-    with pytest.raises(ReaderReviewProtocol, match="disjoint_display_spans") as raised:
-        bind_reader_review(reply, fields, sources, catalog=catalog)
-    details = raised.value.display_span_diagnostics
-    [gap] = details["mismatches"]
-    assert details["mismatch_types"] == ["skipped_text"]
-    assert gap["skipped_refs"] == effect_ids[1:9]
-    assert gap["skipped_ref_count"] == 18 and gap["skipped_refs_truncated"] is True
-    assert gap["gap_start"] == display[effect_ids[0]]["end"]
-    assert gap["gap_end"] == display[effect_ids[-1]]["start"]
-    assert "PRIVATE_DISPLAY_SENTENCE" not in json.dumps(details)
+    reply["key_facts"][0]["fact"] = "本地验证通过。"
+    checked = bind_reader_review(reply, fields, sources, catalog=catalog)
+    anchors = checked["key_facts"][0]["display_anchors"]
+    assert len(anchors) == 2
+    assert anchors[0]["end"] < anchors[1]["start"]
+    assert anchors[0]["start"] == display[effect_ids[0]]["start"]
+    assert anchors[1]["end"] == display[effect_ids[-1]]["end"]
+    replay_reader_review(checked, fields, sources)
 
 
 def test_single_and_adjacent_display_spans_keep_existing_acceptance():

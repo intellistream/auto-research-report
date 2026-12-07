@@ -52,7 +52,13 @@ from sage_vllm_daily.daily_report.startup_outcomes import (
 from sage_vllm_daily.daily_report.trial_weight_scope import trial_weight_scope
 from sage_vllm_daily.editorial.measurement_provenance import BEFORE_FINAL_REWORK, OTHER_REVISION
 from sage_vllm_daily.operators.search.screen_input import measurement_comparisons
-from sage_vllm_daily.review.rules import _has_condition, extract_numbers
+from sage_vllm_daily.review.profile import ReportProfile
+from sage_vllm_daily.review.rules import (
+    _has_condition,
+    _number_supported,
+    _rounded,
+    extract_numbers,
+)
 
 _PERFORMANCE_COLUMN = re.compile(
     r"\b(?:TTFT|TPOT|ITL|throughput|latency|QPS|time per token)\b"
@@ -251,8 +257,8 @@ _ENUMERATED_RESULT = re.compile(
 )
 _BENCHMARK_CONDITIONS = {"并发": "concurrency", "批量": "batch size"}
 _DEVICE = re.compile(
-    rf"(?<![A-Za-z0-9_.-])(?:{_ARCHITECTURE_NAME.pattern}|(?:GB|[ABHL])\d{{2,3}}|RTX[ \t]+\d{{4}})"
-    r"(?![A-Za-z0-9_.-])",
+    rf"(?<![A-Za-z0-9_.-])(?:{_ARCHITECTURE_NAME.pattern}|(?:GB|[ABHL])\d{{2,3}}|RTX[ \t]+(?:PRO[ \t]+)?\d{{4}}[A-Za-z]*)"
+    r"(?![A-Za-z0-9_-]|\.[A-Za-z0-9_])",
     re.I,
 )
 _TEST_SCOPE_HEADER = re.compile(
@@ -269,6 +275,24 @@ class FieldReview(Contract):
     ok: StrictBool
     note: str = Field(default="", max_length=400)
     citations: list[NonEmptyText] = Field(default_factory=list, max_length=8)
+    diagnostic_code: (
+        Literal[
+            "format",
+            "binding",
+            "evidence_gap",
+            "fact_conflict",
+            "number_mismatch",
+            "overclaim",
+            "condition_missing",
+            "unsupported",
+        ]
+        | None
+    ) = None
+
+
+class FactDisplayBinding(Contract):
+    display_ref: NonEmptyText
+    citations: list[NonEmptyText] = Field(min_length=1, max_length=8)
 
 
 class KeyFact(Contract):
@@ -278,6 +302,7 @@ class KeyFact(Contract):
     citations: list[NonEmptyText] = Field(min_length=1, max_length=8)
     display_quote: str = Field(default="", max_length=235)
     display_refs: list[NonEmptyText] = Field(default_factory=list, max_length=3)
+    display_bindings: list[FactDisplayBinding] = Field(default_factory=list, max_length=3)
 
 
 class PriorClaimReview(Contract):
@@ -321,6 +346,71 @@ class CitationRepair(Contract):
 
 class ReaderReviewProtocol(ValueError):
     """Stable diagnostic without model response text."""
+
+
+def reanchor_evidence(citation, sources):
+    """Fill absent offsets only for one exact occurrence in the named archive.
+
+    Supplied offsets are authoritative: an invalid or partial locator is never
+    repaired by guessing a different occurrence (including overlapping matches).
+    """
+    from sage_vllm_daily.daily_report.publication import EvidenceAnchor
+
+    row = dict(citation)
+    if "start" not in row and "end" not in row:
+        text = sources.get(row.get("source_id"), "")
+        quote = row.get("quote")
+        if not isinstance(quote, str) or not quote.strip():
+            raise ReaderReviewProtocol("evidence_gap")
+        start = text.find(quote)
+        if start < 0:
+            raise ReaderReviewProtocol("evidence_gap")
+        if text.find(quote, start + 1) >= 0:
+            raise ReaderReviewProtocol("binding")
+        row.update(start=start, end=start + len(quote))
+    try:
+        anchor = EvidenceAnchor.model_validate(row)
+    except ValueError as error:
+        raise ReaderReviewProtocol("binding") from error
+    if not anchor.matches(sources):
+        raise ReaderReviewProtocol("binding")
+    return anchor.model_dump(mode="json")
+
+
+def _validate_independent_display(anchors, fields, sources):
+    """Each independent span carries its own exact, same-source evidence."""
+    from sage_vllm_daily.daily_report.publication import DisplayAnchor
+
+    seen, source_ids = set(), set()
+    previous = (-1, -1)
+    for row in anchors:
+        try:
+            anchor = DisplayAnchor.model_validate(
+                {k: v for k, v in row.items() if k != "citations"}
+            )
+        except ValueError as error:
+            raise ReaderReviewProtocol("binding") from error
+        identity = (anchor.field, anchor.start, anchor.end)
+        position = (FIELDS.index(anchor.field), anchor.start)
+        if not anchor.matches(fields) or identity in seen or position <= previous:
+            raise ReaderReviewProtocol("binding")
+        previous = position
+        if any(f == anchor.field and a < anchor.end and anchor.start < b for f, a, b in seen):
+            raise ReaderReviewProtocol("binding")
+        seen.add(identity)
+        refs = row.get("citations", ())
+        if not refs or not all(_source_anchor_is_valid(ref, sources) for ref in refs):
+            raise ReaderReviewProtocol("evidence_gap")
+        source_ids.update(ref["source_id"] for ref in refs)
+        _validate_display_evidence(anchor.quote, refs, sources)
+    if len(source_ids) != 1:
+        raise ReaderReviewProtocol("reader_review_source_mismatch")
+
+
+def _fact_displays(row):
+    if "display_anchors" in row:
+        return [(a["field"], a["quote"]) for a in row["display_anchors"]]
+    return [(row.get("display_field"), row.get("display_quote"))]
 
 
 def reader_key_facts(receipt):
@@ -416,6 +506,89 @@ def _unanchored_fact_numbers(fact, excerpts):
 
 def _fact_numbers_anchored(fact, excerpts):
     return not _unanchored_fact_numbers(fact, excerpts)
+
+
+def _display_quantity_text(text):
+    # Identifier hyphens are not negative readings; Chinese/English count
+    # scales express the same quantity (2.5 万 = 25 k = 25000).
+    text = re.sub(r"(?<=[A-Za-z])-(?=\d)", " ", text)
+    text = re.sub(r"\bboth\b", "two", text, flags=re.I)
+    scales = {"千": 1000, "万": 10000, "亿": 100000000, "k": 1000, "K": 1000, "M": 1000000}
+    return re.sub(
+        rf"(?<![A-Za-z\d.])([+-]?{_PAIR_VALUE})\s*([千万亿kKM])"
+        r"(?=\s*(?:次|页|个|[|,;，。；（）()]|$))",
+        lambda m: format(Decimal(m[1].replace(",", "")) * scales[m[2]], "f"),
+        text,
+    )
+
+
+def _display_numbers_anchored(text, excerpts):
+    text, excerpts = _display_quantity_text(text), _display_quantity_text(excerpts)
+    readings = extract_numbers(text)
+    # Digits in identifiers (PP1, Qwen3, FP8) and conceptual prose counts
+    # (两次提交) are not measured quantities. Hardware is checked separately.
+    required = set().union(*(_numbers(n.raw) for n in readings))
+    required.update(
+        number
+        for match in re.finditer(
+            r"(?<![第负零〇一二两三四五六七八九十百千万亿点])"
+            r"[数几上]?[负零〇一二两三四五六七八九十百千万亿点]+\s*(?:秒|倍|[%％]|台|卡|个|次)",
+            text,
+        )
+        if not (match[0].endswith("次") and re.match(r"提交|启动", text[match.end() :]))
+        for number in _numbers(match[0])
+    )
+    missing = _unanchored_fact_numbers(text, excerpts) & required
+    if not missing:
+        return True
+    reported = extract_numbers(excerpts)
+    for number in readings:
+        tokens = _numbers(number.raw) & missing
+        if not tokens:
+            continue
+        clause = re.split(r"[。；;\n]", text[: number.start])[-1]
+        decline = bool(re.search(r"下降|降低|减少|缩短|回落|降|少|差", clause))
+        approximate = bool(re.search(r"(?:约|大约|近)\s*$", clause))
+        for raw in reported:
+            if number.unit and raw.unit and number.unit != raw.unit:
+                continue
+            value = abs(raw.value) if decline and number.value > 0 else raw.value
+            if value == number.value or (
+                raw.decimal_places > number.decimal_places
+                and (number.decimal_places > 0 or approximate)
+                and _rounded(value, number)
+            ):
+                missing.difference_update(tokens)
+                break
+        if (
+            tokens & missing
+            and number.unit in {"%", "x"}
+            and _number_supported(number, text, [excerpts], ReportProfile())
+        ):
+            missing.difference_update(tokens)
+    # An approximate magnitude is not an invented exact count: a source's
+    # measured hundreds of seconds supports 数百秒, but never an exact 100 s.
+    if re.search(r"[数几上]百\s*秒", text) and any(
+        n.unit == "s" and 100 <= n.value < 1000 for n in reported
+    ):
+        missing.discard("approx:hundreds")
+    return not missing
+
+
+def _validate_display_evidence(text, citations, sources):
+    """Check quantities/devices against only the exactly cited source archives.
+
+    A passage can inherit its device or another sentence's result from the
+    same archive. Uncited archives never supply missing numbers or devices.
+    """
+    if not citations or not all(_source_anchor_is_valid(ref, sources) for ref in citations):
+        raise ReaderReviewProtocol("evidence_gap")
+    excerpts = "\n".join(sources[sid] for sid in dict.fromkeys(r["source_id"] for r in citations))
+    devices = {match[0].casefold() for match in _DEVICE.finditer(excerpts)}
+    if any(match[0].casefold() not in devices for match in _DEVICE.finditer(text)):
+        raise ReaderReviewProtocol("fact_conflict")
+    if not _display_numbers_anchored(text, excerpts):
+        raise ReaderReviewProtocol("number_mismatch")
 
 
 def _bind_fact_metric(text, citations, catalog, *, preserve=False):
@@ -1582,9 +1755,16 @@ def _compact_claim(text):
 
 
 def _source_anchor_is_valid(citation, sources):
+    if not isinstance(citation, dict) or not isinstance(citation.get("source_id"), str):
+        return False
     text = sources.get(citation["source_id"], "")
-    start, end = citation["start"], citation["end"]
-    return 0 <= start < end <= len(text) and text[start:end] == citation["quote"]
+    start, end = citation.get("start"), citation.get("end")
+    return (
+        type(start) is int
+        and type(end) is int
+        and 0 <= start < end <= len(text)
+        and text[start:end] == citation.get("quote")
+    )
 
 
 def reader_method_reference(receipt, fields, sources):
@@ -1654,6 +1834,7 @@ def bind_reader_review(
 ):
     """Validate complete review coverage and persist locators in original source IDs."""
     review = ReaderReview.model_validate(reply)
+    catalog = {ref: reanchor_evidence(row, sources) for ref, row in catalog.items()}
     if review.fields.keys() != set(FIELDS):
         raise ReaderReviewProtocol("reader_review_fields")
     if not any(f.kind == "result" for f in review.key_facts):
@@ -1661,12 +1842,15 @@ def bind_reader_review(
     checks = {}
     groups = _single_passage_groups(sources, catalog)
     for field, check in review.fields.items():
+        if check.ok and check.diagnostic_code is not None:
+            raise ReaderReviewProtocol("reader_review_fields")
         if (check.ok and not check.citations) or (not check.ok and not check.note.strip()):
             raise ReaderReviewProtocol("reader_review_unanchored_field")
         checks[field] = {
             "ok": check.ok,
             "note": check.note,
             "citations": _bind_citations(check.citations, catalog, groups),
+            **({"diagnostic_code": check.diagnostic_code} if check.diagnostic_code else {}),
         }
     missing_method_proof, merged_evidence, retired_method = method_proof_issues(
         checks, sources, catalog
@@ -1696,6 +1880,10 @@ def bind_reader_review(
         check["ok"] = False
         check["note"] = " ".join(filter(None, [check["note"], setting.note]))
         check["citations"] = [*check["citations"], *setting.citations]
+    elif setting:
+        checks["optimization"]["citations"].extend(
+            ref for ref in setting.citations if ref not in checks["optimization"]["citations"]
+        )
     if repeated_effect(fields):
         check = checks["effects_and_limits"]
         check["ok"] = False
@@ -1789,24 +1977,89 @@ def bind_reader_review(
             preserve=(fact.kind, fact.fact) in required_facts,
         )
         quote = fact.display_quote
-        if fact.display_refs:
-            if len(set(fact.display_refs)) != len(fact.display_refs) or any(
-                ref not in display_catalog for ref in fact.display_refs
-            ):
+        refs = fact.display_refs
+        if fact.display_bindings:
+            binding_refs = [row.display_ref for row in fact.display_bindings]
+            if refs and refs != binding_refs:
+                raise ReaderReviewProtocol("binding")
+            refs = binding_refs
+        anchors = []
+        independent = False
+        if refs:
+            if len(set(refs)) != len(refs) or any(ref not in display_catalog for ref in refs):
                 raise ReaderReviewProtocol("reader_review_unknown_display_span")
-            selected = [display_catalog[ref] for ref in fact.display_refs]
+            selected = [display_catalog[ref] for ref in refs]
             field = selected[0]["field"]
-            if any(row["field"] != field for row in selected) or any(
-                left["end"] > right["start"] or fields[field][left["end"] : right["start"]].strip()
+            if any(
+                (FIELDS.index(left["field"]), left["start"])
+                >= (FIELDS.index(right["field"]), right["start"])
+                or (left["field"] == right["field"] and left["end"] > right["start"])
                 for left, right in zip(selected, selected[1:])
+            ) or (
+                fact.kind == "result"
+                and len(selected) > 1
+                and any(row["field"] != "effects_and_limits" for row in selected)
             ):
                 raise _disjoint_display_error(
-                    fields, display_catalog, fact.display_refs, kind=fact.kind, index=fact_index
+                    fields, display_catalog, refs, kind=fact.kind, index=fact_index
                 )
-            quote = fields[field][selected[0]["start"] : selected[-1]["end"]]
-        display = _supported_display(fact.kind, fact_text, quote, fields) if fact.present else None
-        if display:
-            field, displayed = display
+            independent = (
+                any(row["field"] != field for row in selected)
+                or any(
+                    fields[field][left["end"] : right["start"]].strip()
+                    for left, right in zip(selected, selected[1:])
+                    if left["field"] == right["field"] == field
+                )
+                or bool(fact.display_bindings)
+            )
+            if independent:
+                for index, row in enumerate(selected):
+                    span_citations = (
+                        _bind_citations(fact.display_bindings[index].citations, catalog, groups)
+                        if fact.display_bindings
+                        else citations
+                    )
+                    anchors.append(
+                        {
+                            **row,
+                            "quote": fields[row["field"]][row["start"] : row["end"]],
+                            "citations": span_citations,
+                        }
+                    )
+                _validate_independent_display(anchors, fields, sources)
+                if {ref["source_id"] for ref in citations} != {
+                    ref["source_id"] for a in anchors for ref in a["citations"]
+                }:
+                    raise ReaderReviewProtocol("reader_review_source_mismatch")
+                citations = list(
+                    {
+                        (r["source_id"], r["start"], r["end"]): r
+                        for a in anchors
+                        for r in a["citations"]
+                    }.values()
+                )
+                _validate_display_evidence(fact_text, citations, sources)
+                quote = "\n".join(row["quote"] for row in anchors)
+            else:
+                quote = fields[field][selected[0]["start"] : selected[-1]["end"]]
+        display = (
+            _supported_display(
+                fact.kind,
+                fact_text,
+                quote,
+                {**fields, "effects_and_limits": quote} if independent else fields,
+            )
+            if fact.present
+            else None
+        )
+        displays = (
+            [(a["field"], a["quote"]) for a in anchors]
+            if independent and display
+            else [display]
+            if display
+            else []
+        )
+        for field, displayed in displays:
             scoped = (
                 _display_with_experiment_scope(displayed, fields[field])
                 if field == "effects_and_limits"
@@ -1858,8 +2111,9 @@ def bind_reader_review(
                 "present": display is not None,
                 "fact": fact_text,
                 "citations": citations,
-                "display_field": display[0] if display else None,
-                "display_quote": display[1] if display else None,
+                "display_field": display[0] if display and not independent else None,
+                "display_quote": display[1] if display and not independent else None,
+                **({"display_anchors": anchors} if independent else {}),
             }
         )
     if context := unreported_comparison_context(
@@ -1973,7 +2227,7 @@ def bind_reader_review(
         *(
             ref
             for fact in key_facts
-            if fact["display_field"] == "effects_and_limits"
+            if any(field == "effects_and_limits" for field, _ in _fact_displays(fact))
             for ref in fact["citations"]
         ),
     ]
@@ -2004,8 +2258,18 @@ def bind_reader_review(
         and all(fact["present"] for fact in key_facts)
         else "needs_revision"
     )
+    if status == "verified":
+        for field, check in checks.items():
+            _validate_display_evidence(fields[field], check["citations"], sources)
+        for fact in key_facts:
+            _validate_display_evidence(fact["fact"], fact["citations"], sources)
+            for _, displayed in _fact_displays(fact):
+                _validate_display_evidence(displayed, fact["citations"], sources)
+    from sage_vllm_daily.daily_report.publication import READER_VALIDATOR_VERSION
+
     return {
         "status": status,
+        "validator_version": READER_VALIDATOR_VERSION,
         "source_sha256": reader_source_hash(sources),
         "fields_sha256": reader_source_hash(fields),
         "fields": checks,
@@ -2028,6 +2292,10 @@ def bind_reader_review(
 def replay_reader_review(
     receipt, fields, sources, *, current_provenance_check=False, headline_actions=False
 ):
+    from sage_vllm_daily.daily_report.publication import READER_VALIDATOR_VERSION
+
+    if "validator_version" in receipt and receipt["validator_version"] != READER_VALIDATOR_VERSION:
+        raise ValueError("Reader review uses a different validator version")
     if "paper_relations" in receipt:
         from sage_vllm_daily.daily_report.relation_audit import validate_relation_audit
 
@@ -2123,10 +2391,43 @@ def replay_reader_review(
             if not _source_anchor_is_valid(citation, sources):
                 raise ValueError("Reader review replay has an invalid source anchor")
         if row.get("present"):
-            display = row.get("display_field"), row.get("display_quote")
-            if _supported_display(row["kind"], row["fact"], display[1] or "", fields) != display:
-                raise ValueError("Reader review replay has an invalid display anchor")
-            if current_provenance_check:
+            if "display_anchors" in row:
+                anchors = row["display_anchors"]
+                if not anchors:
+                    raise ReaderReviewProtocol("binding")
+                _validate_independent_display(anchors, fields, sources)
+                if row["kind"] == "result" and any(
+                    a["field"] != "effects_and_limits" for a in anchors
+                ):
+                    raise ReaderReviewProtocol("binding")
+                refs = {
+                    (r["source_id"], r["start"], r["end"], r["quote"]) for r in row["citations"]
+                }
+                if refs != {
+                    (r["source_id"], r["start"], r["end"], r["quote"])
+                    for a in anchors
+                    for r in a["citations"]
+                }:
+                    raise ReaderReviewProtocol("binding")
+                combined = "\n".join(a["quote"] for a in anchors)
+                if (
+                    _supported_display(
+                        row["kind"],
+                        row["fact"],
+                        combined,
+                        {**fields, "effects_and_limits": combined},
+                    )
+                    is None
+                ):
+                    raise ReaderReviewProtocol("binding")
+            else:
+                display = row.get("display_field"), row.get("display_quote")
+                if (
+                    _supported_display(row["kind"], row["fact"], display[1] or "", fields)
+                    != display
+                ):
+                    raise ValueError("Reader review replay has an invalid display anchor")
+            for display in _fact_displays(row) if current_provenance_check else ():
                 scoped = (
                     _display_with_experiment_scope(display[1], fields[display[0]])
                     if display[0] == "effects_and_limits"
@@ -2202,7 +2503,7 @@ def replay_reader_review(
             *(
                 fact
                 for fact in receipt["key_facts"]
-                if fact["display_field"] == "effects_and_limits"
+                if any(field == "effects_and_limits" for field, _ in _fact_displays(fact))
             ),
         ]
         if retired_method and any(
@@ -2218,6 +2519,15 @@ def replay_reader_review(
             raise ValueError("Reader review checkpoint conflicts with paired serving logs")
         if unreported_comparison_context(fields["effects_and_limits"], catalog):
             raise ValueError("Reader review checkpoint omits a comparison condition")
+    if receipt["status"] == "verified":
+        for field, check in receipt["fields"].items():
+            if check.get("ok"):
+                _validate_display_evidence(fields[field], check["citations"], sources)
+        for fact in receipt["key_facts"]:
+            if fact.get("present"):
+                _validate_display_evidence(fact["fact"], fact["citations"], sources)
+                for _, displayed in _fact_displays(fact):
+                    _validate_display_evidence(displayed, fact["citations"], sources)
     passed = all(check["ok"] is True for check in receipt["fields"].values()) and all(
         fact["present"] is True for fact in receipt["key_facts"]
     )

@@ -1167,6 +1167,7 @@ def apply_reader_projection(
     audit=None,
     isolate_paper_failures=False,
     replayed_paper_failures=None,
+    isolate_entry_failures=False,
 ):
     """Keep the upstream status and placement while replacing display prose only."""
     blockers = {}
@@ -1174,23 +1175,30 @@ def apply_reader_projection(
     def checked(content, card_id, record_id):
         card = originals.get(card_id)
         sources = reader_sources(card, archived.get(record_id, {}))
-        if isolate_paper_failures and content.chapter == "papers":
+        if isolate_entry_failures or (isolate_paper_failures and content.chapter == "papers"):
             previous = (replayed_paper_failures or {}).get(card_id)
             if previous is not None:
                 if previous["source_sha256"] != reader_source_hash(sources):
                     raise ValueError("Deferred paper replay uses different evidence")
                 blockers[card_id] = previous
                 return None
-            try:
-                return check_fields(content, card_id, sources)
-            except (ReaderReviewProtocol, RelationAuditError) as error:
-                code = str(error)
-                blockers[card_id] = {
-                    "source_sha256": reader_source_hash(sources),
-                    "error_code": code if re.fullmatch(r"[a-z_]+", code) else type(error).__name__,
-                }
-                return None
+            return attempt(check_fields, content, card_id, sources)
         return check_fields(content, card_id, sources)
+
+    def attempt(operation, content, card_id, sources):
+        try:
+            return operation(content, card_id, sources)
+        except (ReaderReviewProtocol, RelationAuditError, BudgetExceeded) as error:
+            if isinstance(error, BudgetExceeded):
+                code = f"budget: {error.resource} limit reached"
+            else:
+                code = str(error)
+                code = code if re.fullmatch(r"[a-z_]+", code) else type(error).__name__
+            blockers[card_id] = {
+                "source_sha256": reader_source_hash(sources),
+                "error_code": code,
+            }
+            return content
 
     def check_fields(content, card_id, sources):
         fields = {key: getattr(content, key) for key in FIELDS}
@@ -1233,6 +1241,7 @@ def apply_reader_projection(
             }
         )
 
+    from sage_vllm_daily.agents.harness import BudgetExceeded
     from sage_vllm_daily.contracts.daily_report import ReportContent
     from sage_vllm_daily.daily_report.reader_delivery import ReaderReviewProtocol
     from sage_vllm_daily.daily_report.relation_audit import RelationAuditError
@@ -1249,8 +1258,71 @@ def apply_reader_projection(
                 continue
             record_id = item.work_id.replace("github:", "github:pull:", 1).replace("#", ":", 1)
             sources = reader_sources(originals.get(item.card_id), archived.get(record_id, {}))
-            item.content = recover(item.content, item.card_id, sources)
+            previous = (replayed_paper_failures or {}).get(item.card_id)
+            if isolate_entry_failures and previous is not None:
+                if previous["source_sha256"] != reader_source_hash(sources):
+                    raise ValueError("Deferred reader replay uses different evidence")
+                blockers[item.card_id] = previous
+                continue
+            item.content = (
+                attempt(recover, item.content, item.card_id, sources)
+                if isolate_entry_failures
+                else recover(item.content, item.card_id, sources)
+            )
     return blockers
+
+
+def reader_publication_sources(batch, originals, archived):
+    """Rebuild current source packets for visible entries and declared omissions."""
+    from sage_vllm_daily.daily_report.adapter import adapt_cards
+
+    all_entries = batch.model_copy(
+        update={
+            "reader_ready_ids": None,
+            "pending_in_body": True,
+            "pending_papers_in_body": True,
+        }
+    )
+    return {
+        item.card_id: reader_sources(
+            originals.get(item.card_id),
+            archived.get(
+                item.card_id,
+                archived.get(
+                    item.work_id.replace("github:", "github:pull:", 1).replace("#", ":", 1),
+                    {},
+                ),
+            ),
+        )
+        for item in adapt_cards(all_entries)
+    }
+
+
+def reader_publication_decisions(batch, originals, sources, receipts, *, failures=None):
+    """Evaluate the actual projection, including entries omitted from publication."""
+    from sage_vllm_daily.daily_report.adapter import adapt_cards
+    from sage_vllm_daily.daily_report.publication import aggregate_publication, decide_publication
+
+    all_entries = batch.model_copy(
+        update={
+            "reader_ready_ids": None,
+            "pending_in_body": True,
+            "pending_papers_in_body": True,
+        }
+    )
+    return aggregate_publication(
+        decide_publication(
+            item.card_id,
+            receipts.get(item.card_id),
+            {key: getattr(item.content, key) for key in FIELDS},
+            sources.get(item.card_id, {}),
+            upstream_card=originals.get(item.card_id),
+            failure="format"
+            if item.card_id in receipts and item.content.body is not None
+            else (failures or {}).get(item.card_id),
+        )
+        for item in adapt_cards(all_entries)
+    )
 
 
 def compact_overview_source(entries):

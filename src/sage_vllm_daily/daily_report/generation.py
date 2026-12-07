@@ -3155,6 +3155,7 @@ class ReplayGenerator:
                 "plain_chinese",
                 "reader_entries",
                 "reader_delivery",
+                "reader_receipts",
                 "brief_delivery",
                 "report_layout",
             }
@@ -3168,6 +3169,7 @@ class ReplayGenerator:
             or not isinstance(responses.get("pending_prose", {}), dict)
             or not isinstance(responses.get("reader_entries", {}), dict)
             or not isinstance(responses.get("reader_delivery", {}), dict)
+            or not isinstance(responses.get("reader_receipts", {}), dict)
             or not isinstance(responses.get("brief_delivery", {}), dict)
             or not isinstance(responses.get("report_layout", {}), dict)
             or type(responses.get("reader_view", False)) is not bool

@@ -177,6 +177,11 @@ class DailyReportInput(Contract):
     )
     pending_in_body: bool = Field(default=True, exclude_if=lambda flag: flag)
     pending_papers_in_body: bool = Field(default=True, exclude_if=lambda flag: flag)
+    reader_ready_ids: list[NonEmptyText] | None = Field(
+        default=None,
+        exclude_if=lambda items: items is None,
+        description="Optional publication projection; upstream Cards and candidate rows stay intact.",
+    )
 
     @model_validator(mode="after")
     def synthetic_notice(self):

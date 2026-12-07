@@ -108,13 +108,23 @@ def adapt_cards(batch: DailyReportInput) -> list[DisplayCard]:
         }
         if displayed != expected:
             raise ValueError("Displayed PRs do not match the candidate outcomes")
+    if batch.reader_ready_ids is not None:
+        # Release markers belong to the display projection, never the archived Card.
+        result = [
+            card.model_copy(update={"needs_review": False})
+            for card in result
+            if card.card_id in batch.reader_ready_ids
+        ]
     return sorted(
         (
             c
             for c in result
-            if not c.needs_review
-            or (
-                batch.pending_in_body and (c.source_type != "paper" or batch.pending_papers_in_body)
+            if (
+                not c.needs_review
+                or (
+                    batch.pending_in_body
+                    and (c.source_type != "paper" or batch.pending_papers_in_body)
+                )
             )
         ),
         key=lambda c: c.work_id,
