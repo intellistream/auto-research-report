@@ -1,4 +1,4 @@
-"""Typeset the PR-first research report as a linked Chinese PDF."""
+"""Typeset the saved research body and evidence as a linked Chinese PDF."""
 
 import os
 from pathlib import Path
@@ -6,15 +6,19 @@ from xml.sax.saxutils import escape
 
 from sage_vllm_daily.topics.reports import (
     _beijing_day,
-    _http_url,
     query_gap_notice,
+    reader_appendix_sections,
     reader_excerpt,
+    reader_gap_label,
     reader_gaps,
     reader_inventory_reason,
     reader_metadata,
     reader_pr_coverage,
     reader_pr_entries,
     reader_pr_groups,
+    reader_quality_lines,
+    reader_research_sections,
+    reader_safe_url,
     reader_sources,
 )
 
@@ -102,10 +106,12 @@ def render_pdf(report, path, font_path=None):
         return Paragraph(escape(str(text)).replace("\n", "<br/>"), styles[style])
 
     def linked_title(url, title):
-        _http_url(url)
-        url = escape(url, {'"': "&quot;"})
+        url = reader_safe_url(url)
+        if url is None:
+            return p(title, "entry")
+        url = escape(url, {'"': "&quot;", "'": "&apos;"})
         return Paragraph(
-            f'<link href="{url}" color="#23684f">{escape(title)}</link>',
+            f'<link href="{url}" color="#23684f">{escape(str(title))}</link>',
             styles["entry"],
         )
 
@@ -117,20 +123,32 @@ def render_pdf(report, path, font_path=None):
             source = sources.get(source_id)
             if source is None:
                 continue
-            _http_url(source["url"])
-            title = source.get("title", source_id)
+            title = f"[{source_id}] " + source.get("title", source_id)
             if "number" in source:
-                title = f"{source['repository']} #{source['number']}"
-            url = escape(source["url"], {'"': "&quot;"})
-            links.append(f'<link href="{url}" color="#23684f">{escape(title)}</link>')
+                title = f"[{source_id}] {source['repository']} #{source['number']}"
+            url = reader_safe_url(source.get("url"))
+            if url is None:
+                links.append(escape(title))
+            else:
+                url = escape(url, {'"': "&quot;", "'": "&apos;"})
+                links.append(f'<link href="{url}" color="#23684f">{escape(title)}</link>')
         return Paragraph(" · ".join(links), styles["meta"]) if links else None
 
     story = [
-        p(report["title"], "title"),
+        p(report.get("title", "主题研究"), "title"),
+        *(p(line) for line in reader_quality_lines(report)),
         p(reader_metadata(report), "meta"),
+        p("原始问题：" + report.get("query", ""), "meta"),
         HRFlowable(width="100%", thickness=1, color=colors.HexColor("#c5d8cb")),
-        p("PR 进展", "heading"),
     ]
+    for heading, rows in reader_research_sections(report):
+        story.append(p(heading, "heading"))
+        for text, ids in rows:
+            story.append(p(text))
+            links = evidence_links(ids)
+            if links is not None:
+                story.append(links)
+    story.append(p("PR 进展", "heading"))
     entries = reader_pr_entries(report)
     groups = reader_pr_groups(report)
     if groups is None:
@@ -185,9 +203,9 @@ def render_pdf(report, path, font_path=None):
         if excerpt:
             story.append(p(reader_excerpt(excerpt)))
     story.append(p("相关论文", "heading"))
-    if not report["papers"]:
+    if not report.get("papers"):
         story.append(p("本次检索范围内没有可展示的论文。"))
-    for paper in report["papers"]:
+    for paper in report.get("papers", []):
         summary = reader_excerpt(paper.get("summary", ""))
         story.extend(
             [
@@ -202,11 +220,11 @@ def render_pdf(report, path, font_path=None):
             story.append(p(summary))
     story.append(p("Research Gap", "heading"))
     gaps = reader_gaps(report)
-    if not gaps:
+    if not gaps or report.get("review", {}).get("status") not in (None, "approved"):
         story.append(p(query_gap_notice(report)))
     for gap in gaps:
         story.append(p(gap["title"], "entry"))
-        story.append(p("本次证据范围内的待验证问题", "metaLead"))
+        story.append(p(reader_gap_label(report, gap), "metaLead"))
         for field, label in (
             ("observation", "已有证据"),
             ("question", "待验证问题"),
@@ -216,6 +234,15 @@ def render_pdf(report, path, font_path=None):
         links = evidence_links(gap.get("sourceIds", []))
         if links is not None:
             story.append(links)
+
+    for heading, rows in reader_appendix_sections(report):
+        story.append(p(heading, "heading"))
+        story.extend(p(text) for text, _ids in rows)
+    if report.get("references"):
+        story.append(p("参考来源", "heading"))
+        for source in report["references"]:
+            label = f"[{source.get('id', '')}] {source.get('title', '')}"
+            story.append(linked_title(source.get("url"), label))
 
     version = report.get("version", "")[:12]
 
@@ -239,7 +266,7 @@ def render_pdf(report, path, font_path=None):
         rightMargin=54,
         topMargin=48,
         bottomMargin=61,
-        title=report["title"],
+        title=report.get("title", "主题研究"),
         author="Community Research Reports",
         pageCompression=1,
         invariant=1,

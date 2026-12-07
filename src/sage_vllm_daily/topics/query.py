@@ -35,6 +35,7 @@ from .query_plan import (
     compile_github_query,
     safe_term,
 )
+from .report_title import fallback_short_title, generate_short_title
 from .reports import digest
 from .research_synthesis import review_research, synthesize_research
 from .verification import (
@@ -1606,7 +1607,7 @@ def run_query(
                 workflow.research_synthesis["status"] = "budget_exhausted"
                 synthesis = None
         report = _assemble_report(
-            query,
+            original_query,
             days,
             workflow.coverage,
             workflow.papers,
@@ -1623,8 +1624,15 @@ def run_query(
             "provider": getattr(model_config, "provider", None),
             "model": getattr(model_config, "model", None),
             "status": report["synthesisStatus"],
-            "evidenceVersion": "topic-query-research-synthesis-v7",
+            "evidenceVersion": "topic-query-research-rendering-v8",
         }
+        # Title is optional enrichment after quality adjudication, sharing the
+        # exact workflow proxy and its remaining attempts/time. Refresh receipts
+        # without rerunning the quality gate for a cosmetic title failure.
+        report["title"], report["titleGeneration"] = generate_short_title(
+            report, workflow.model, deadline, progress=workflow._checkpoint,
+        )
+        report["researchProcess"] = workflow.receipts()["researchProcess"]
         report["version"] = digest(
             {key: value for key, value in report.items() if key != "version"}
         )
@@ -1713,7 +1721,8 @@ def _assemble_report(
     report = {
         **synthesis,
         "query": query,
-        "title": f"{query} · 研究调研报告",
+        "title": fallback_short_title(query, (receipts or {}).get("queryPlan")),
+        "titleGeneration": {"status": "fallback", "reason": "not_requested"},
         "requestedDays": days,
         "asOf": as_of,
         "status": "research-draft",

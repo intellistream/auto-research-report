@@ -306,6 +306,10 @@ def test_run_query_gates_after_final_receipts_and_before_digest(monkeypatch):
         return {key: deepcopy(sample[key]) for key in fields}
 
     monkeypatch.setattr(query._ResearchWorkflow, "run", run)
+    # This gate-only replay injects object() instead of a model client.
+    monkeypatch.setattr(query, "generate_short_title", lambda *args, **kwargs: (
+        "Prefill Decode", {"status": "fallback", "reason": "gate_fixture"},
+    ))
     monkeypatch.setattr(query._ResearchWorkflow, "receipts", lambda workflow: {
         "review": deepcopy(sample["review"]), "researchProcess": deepcopy(sample["researchProcess"]),
     })

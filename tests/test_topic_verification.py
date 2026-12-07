@@ -8,12 +8,18 @@ import pytest
 
 from sage_vllm_daily.topics import query, verification
 from sage_vllm_daily.topics.pdf import render_pdf
+from sage_vllm_daily.topics.report_title import fallback_short_title
 from sage_vllm_daily.topics.reports import html_report, query_process_sections
 
 
 @pytest.fixture(autouse=True)
 def isolate_legacy_pr_replay(monkeypatch):
     monkeypatch.setattr(query, "read_evidence", lambda *args, **kwargs: [])
+    # These PR-only cases inject object() as their model; A4's new full replay
+    # exercises the actual counted title call instead.
+    monkeypatch.setattr(query, "generate_short_title", lambda report, *args, **kwargs: (
+        fallback_short_title(report["query"]), {"status": "fallback", "reason": "legacy_fixture"},
+    ))
 
 
 def workflow_report():
@@ -183,10 +189,12 @@ def test_legacy_reports_render_without_verification_receipts():
     assert "The author describes metadata restoration." in document
 
 
-def test_reader_leads_with_linked_prs_and_keeps_audit_only_in_json():
+def test_reader_leads_with_research_and_keeps_private_audit_only_in_json():
     report = with_verification(workflow_report())
     report["prProgress"][0]["problem"] = "<script>来源文本</script>"
     document = html_report(report)
+    assert document.index(report["abstract"]) < document.index('id="pull-requests"')
+    assert "检索与综合方法" in document
     assert document.index('id="pull-requests"') < document.index('id="papers"')
     assert document.index("Restore cache metadata") < document.index('id="gaps"')
     assert "<dt>问题</dt>" in document
@@ -198,7 +206,6 @@ def test_reader_leads_with_linked_prs_and_keeps_audit_only_in_json():
     assert 'id="source-pr-one"' in document
     assert "<script>" not in document and "&lt;script&gt;" in document
     for audit_label in (
-        "检索与综合方法",
         "报告生成记录",
         "第 1 轮补查",
         "自动证据审查",

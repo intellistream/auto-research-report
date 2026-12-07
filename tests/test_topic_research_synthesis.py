@@ -15,6 +15,7 @@ from sage_vllm_daily.topics import (
     evidence_reading,
     query,
     query_plan,
+    report_title,
     research_synthesis,
     verification,
 )
@@ -166,7 +167,10 @@ def research_review(plan, *, approved=True):
     }
 
 
-def model_responder(calls, *, verdicts=(True,), related_only=False, corrupt=None):
+def model_responder(
+    calls, *, verdicts=(True,), related_only=False, corrupt=None,
+    title_output="Decode 复用 KV Cache", title_status=200,
+):
     reviews = 0
 
     def respond(request):
@@ -178,7 +182,12 @@ def model_responder(calls, *, verdicts=(True,), related_only=False, corrupt=None
             calls.append(("plan", {}))
             return response(query_plan.build_query_plan(PUBLIC_QUERY).model_dump())
         _, payload = unpack(request)
-        if evidence_reading.READING_PROMPT in system:
+        if report_title.TITLE_PROMPT in system:
+            calls.append(("title", payload))
+            if title_status != 200:
+                return httpx.Response(title_status, json={"error": "Frozen title failure"})
+            output = {"title": title_output}
+        elif evidence_reading.READING_PROMPT in system:
             calls.append(("read", payload))
             output = {
                 "readings": [
@@ -254,6 +263,8 @@ def replay(
     many_prs=False,
     max_attempts=10,
     query_text=PUBLIC_QUERY,
+    title_output="Decode 复用 KV Cache",
+    title_status=200,
 ):
     calls = []
     counted = query.CountedModel
@@ -263,7 +274,10 @@ def replay(
     with LLMClient(
         ModelConfig(base_url="https://model.example/v1", model="fixture-model"),
         transport=httpx.MockTransport(
-            model_responder(calls, verdicts=verdicts, related_only=related_only, corrupt=corrupt)
+            model_responder(
+                calls, verdicts=verdicts, related_only=related_only, corrupt=corrupt,
+                title_output=title_output, title_status=title_status,
+            )
         ),
         api_key="public-fixture-key",
     ) as model:
@@ -309,6 +323,7 @@ def test_frozen_a2_to_a3_replay_passes_a1_and_preserves_digest(monkeypatch):
         "read",
         "synthesis",
         "research_review",
+        "title",
     ]
     assert report["researchProcess"]["model_attempts"] == len(calls) <= 10
     assert validate_excerpt_bindings(
@@ -341,7 +356,7 @@ def test_research_rejection_has_only_one_same_evidence_revision(monkeypatch, ver
     assert report["quality"]["status"] == ("sufficient" if approved else "limited")
     assert report["review"]["status"] == ("approved" if approved else "needs_revision")
     assert report["prReview"]["status"] == "approved"
-    assert report["researchProcess"]["model_attempts"] == 7
+    assert report["researchProcess"]["model_attempts"] == 8
 
 
 @pytest.mark.parametrize(
@@ -534,11 +549,11 @@ def test_reused_client_receipts_only_include_current_query_calls():
             )
             for _ in range(2)
         ]
-    assert len(calls) == 10
+    assert len(calls) == 12
     assert all(
         report["researchProcess"]["model_attempts"]
         == len(report["researchProcess"]["modelCalls"])
-        == 5
+        == 6
         for report in reports
     )
 

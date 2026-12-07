@@ -223,7 +223,7 @@ def test_query_keeps_evidence_and_validates_gap_citations(monkeypatch, gap_citat
 
     document = html_report(result)
     assert "部分来源暂不可用" in document
-    assert "检索与综合方法" not in document
+    assert "检索与综合方法" in document
     assert "首次提交于 2026-11-17" in document
     assert "2026-11-17 合入 · 当前状态 已合入" in document
     assert 'href="https://arxiv.org/abs/2611.12345v2"' in document
@@ -231,8 +231,7 @@ def test_query_keeps_evidence_and_validates_gap_citations(monkeypatch, gap_citat
     assert "本次研究缺口的证据审查尚未完成" in document
 
     result["papers"][0]["url"] = "javascript:alert(1)"
-    with pytest.raises(ValueError, match="public HTTP"):
-        html_report(result)
+    assert 'href="javascript:' not in html_report(result)
 
 
 def test_search_qualifiers_cannot_escape_the_topic_phrase(monkeypatch):
