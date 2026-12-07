@@ -389,15 +389,25 @@ def mock_searches(monkeypatch, *, missing_papers=0, empty=False):
             "status": "complete",
             "returned": count,
             "note": "offline fixture",
-            "queries": [{"query": term, "returned": count, "status": "complete"} for term in terms],
+            "queries": [
+                {
+                    "query": " ".join(term.terms) if hasattr(term, "terms") else term,
+                    "returned": count,
+                    "status": "complete",
+                }
+                for term in terms
+            ],
         }
 
-    def papers(client, terms, start, end, deadline):
-        attempts.append(list(terms))
+    def papers(client, spec, start, end, deadline, **kwargs):
+        terms = [term for group in spec.groups for term in group]
+        attempts.append(terms)
         rows = [] if empty or len(attempts) <= missing_papers else [deepcopy(paper)]
-        return rows, source_coverage("arXiv", terms, len(rows))
+        for row in rows:
+            row["track"] = kwargs["track"]
+        return rows, {**source_coverage("arXiv", terms, len(rows)), "track": kwargs["track"]}
 
-    def prs(client, repository, terms, start, end, token, deadline):
+    def prs(client, repository, terms, start, end, token, deadline, **kwargs):
         rows = [] if empty else [deepcopy(pr)]
         return rows, source_coverage("GitHub", terms, len(rows), repository)
 
@@ -453,8 +463,8 @@ def review_result(approved=True, *, supplement_queries=None):
     }
 
 
-def test_dated_pr_evidence_can_proceed_without_automatic_paper_supplements(monkeypatch):
-    attempts = mock_searches(monkeypatch, missing_papers=1)
+def test_dated_pr_evidence_still_requires_independent_paper_supplements(monkeypatch):
+    attempts = mock_searches(monkeypatch, missing_papers=2)
     stages = []
     monkeypatch.setattr(query, "plan_supplement", lambda *args: ["cache migration"])
     candidate = candidate_result()
@@ -464,15 +474,20 @@ def test_dated_pr_evidence_can_proceed_without_automatic_paper_supplements(monke
     review = review_result()
     review["gapAssessments"] = []
     monkeypatch.setattr(query, "_synthesize", lambda *args, **kwargs: deepcopy(candidate))
-    monkeypatch.setattr(query, "review_candidate", lambda *args: deepcopy(review))
+    monkeypatch.setattr(query, "review_candidate", lambda *args, **kwargs: deepcopy(review))
     report = run_offline_query(progress=stages.append)
-    assert attempts == [["KV cache"]]
-    assert stages == ["searching", "synthesizing", "reviewing"]
+    assert attempts == [["KV cache", "key value cache"]] * 2 + [["cache", "caching"]]
+    assert list(dict.fromkeys(stages)) == [
+        "searching",
+        "supplementing_1",
+        "synthesizing",
+        "reviewing",
+    ]
     assert report["review"]["status"] == "insufficient_evidence"
     assert report["review"]["evidenceReviewStatus"] == "approved"
-    assert "no_papers" in report["quality"]["reasonCodes"]
-    assert report["review"]["roundsUsed"] == 0
-    assert report["researchProcess"]["supplementRounds"] == []
+    assert "no_papers" not in report["quality"]["reasonCodes"]
+    assert report["review"]["roundsUsed"] == 1
+    assert len(report["researchProcess"]["supplementRounds"]) == 1
 
 
 def test_empty_sources_stop_after_two_supplements_without_conclusions(monkeypatch):
@@ -480,7 +495,7 @@ def test_empty_sources_stop_after_two_supplements_without_conclusions(monkeypatc
     terms = iter(["cache migration", "prefix caching"])
     monkeypatch.setattr(query, "plan_supplement", lambda *args: [next(terms)])
     report = run_offline_query()
-    assert len(attempts) == 3
+    assert len(attempts) == 4
     assert len(report["researchProcess"]["supplementRounds"]) == 2
     assert report["review"]["status"] == "insufficient_evidence"
     assert report["gaps"] == report["sections"] == []
@@ -499,7 +514,7 @@ def test_review_requests_one_revision_and_rechecks_its_evidence(
         written.append(kwargs.get("previous") is not None)
         return candidate_result()
 
-    def review(*args):
+    def review(*args, **kwargs):
         reviewed.append(True)
         if len(reviewed) == 1:
             proposed = [] if supplement_mode == "planner" else ["cache bandwidth"]
@@ -515,8 +530,12 @@ def test_review_requests_one_revision_and_rechecks_its_evidence(
     report = run_offline_query(progress=stages.append)
     assert written == [False, True] and len(reviewed) == 2
     supplement = supplement_mode != "revision"
-    assert attempts == [["KV cache"]] + ([["cache bandwidth"]] if supplement else [])
-    assert stages == [
+    assert attempts == [["KV cache", "key value cache"]] * 2 + (
+        [["cache bandwidth"]] if supplement else []
+    )
+    assert [
+        stage for index, stage in enumerate(stages) if index == 0 or stage != stages[index - 1]
+    ] == [
         "searching",
         "synthesizing",
         "reviewing",

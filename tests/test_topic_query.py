@@ -19,6 +19,15 @@ PR_ID = "pr-vllm-701"
 def evidence_response(request):
     if request.url.host == "export.arxiv.org":
         assert "authorization" not in request.headers
+        if "199101010000" in request.url.params["search_query"]:
+            return httpx.Response(
+                200,
+                text="""<feed xmlns="http://www.w3.org/2005/Atom"
+              xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/">
+              <opensearch:totalResults>0</opensearch:totalResults>
+              <opensearch:startIndex>0</opensearch:startIndex>
+              <opensearch:itemsPerPage>24</opensearch:itemsPerPage></feed>""",
+            )
         assert "submittedDate:[202611161600 TO 202611170100]" in request.url.params["search_query"]
         return httpx.Response(
             200,
@@ -72,6 +81,7 @@ def evidence_response(request):
 @pytest.mark.parametrize("gap_citation", [PAPER_ID, "made-up"])
 def test_query_keeps_evidence_and_validates_gap_citations(monkeypatch, gap_citation):
     monkeypatch.setattr(query, "_last_arxiv_request", 0.0)
+    monkeypatch.setattr(query, "MINIMUM_INTERVAL_SECONDS", 0)
     progress = []
 
     def synthesize(request):
@@ -171,12 +181,16 @@ def test_query_keeps_evidence_and_validates_gap_citations(monkeypatch, gap_citat
     expected_progress = ["searching", "synthesizing"]
     if gap_citation == PAPER_ID:
         expected_progress.append("reviewing")
-    assert progress == expected_progress
+    assert [
+        stage for index, stage in enumerate(progress) if index == 0 or stage != progress[index - 1]
+    ] == expected_progress
+    assert result["queryPlan"]["originalQuery"] == "  KV cache "
     assert result["asOf"] == result["coverage"]["startDate"] == "2026-11-17"
     assert [source["status"] for source in result["coverage"]["sources"]] == [
         "complete",
         "limited",
         "unavailable",
+        "complete",
     ]
     assert [paper["id"] for paper in result["papers"]] == [PAPER_ID]
     assert [
@@ -218,16 +232,17 @@ def test_search_qualifiers_cannot_escape_the_topic_phrase(monkeypatch):
     monkeypatch.delenv("LONGCAT_API_KEY", raising=False)
     monkeypatch.delenv("OPENCODE_GO_API_KEY", raising=False)
     monkeypatch.setattr(query, "_last_arxiv_request", 0.0)
+    monkeypatch.setattr(query, "MINIMUM_INTERVAL_SECONDS", 0)
 
     def no_results(request):
         if request.url.host == "api.github.com":
-            assert request.url.params["q"].startswith(
-                '"cache OR repo private private" in:title,body is:public '
-            )
+            assert request.url.params["q"].startswith('"cache" in:title,body is:public ')
+            assert request.url.params["q"].count("repo:") == 1
             return httpx.Response(
                 200, json={"total_count": 0, "incomplete_results": False, "items": []}
             )
-        assert 'ti:"cache OR repo private private"' in request.url.params["search_query"]
+        assert "ti:cache" in request.url.params["search_query"]
+        assert "private" not in request.url.params["search_query"]
         return httpx.Response(503)
 
     result = query.run_query(

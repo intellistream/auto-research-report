@@ -76,13 +76,13 @@ def test_all_fetched_prs_receive_explicit_classification_or_pending_status(
     monkeypatch.setattr(
         query,
         "_search_papers",
-        lambda *args: (
+        lambda *args, **kwargs: (
             [],
             {"source": "arXiv", "status": "unavailable", "returned": 0, "note": "fixture"},
         ),
     )
 
-    def prs(client, repository, *args):
+    def prs(client, repository, *args, **kwargs):
         rows = [source for source in sources if source["repository"] == repository]
         return rows, {
             "source": "GitHub",

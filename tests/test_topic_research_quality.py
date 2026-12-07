@@ -300,7 +300,7 @@ def test_run_query_gates_after_final_receipts_and_before_digest(monkeypatch):
     fields = ("abstract", "abstractSourceIds", "researchQuestions", "queryPlan", "sections",
               "taxonomy", "gaps", "references", "researchSynthesis")
 
-    def run(workflow, terms):
+    def run(workflow):
         workflow.papers = deepcopy(sample["papers"])
         workflow.coverage = deepcopy(sample["coverage"])
         return {key: deepcopy(sample[key]) for key in fields}
