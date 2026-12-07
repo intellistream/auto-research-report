@@ -20,7 +20,7 @@ from threading import Event, Lock, RLock, Thread, Timer
 
 from sage_vllm_daily import __version__
 
-from .agent_storage import AgentResearchStore
+from .agent_storage import AgentResearchStore, _read_private_file
 
 MAX_SECONDS = 720
 DEFAULT_SOURCE_COMMIT = f"auto-research-report/{__version__}"
@@ -194,9 +194,8 @@ def _unique_fields(pairs):
     return result
 
 
-def _read_json(path, limit=4096):
-    with path.open("rb") as stream:
-        data = stream.read(limit + 1)
+def _read_json(path, limit=4096, *, directory):
+    data = _read_private_file(path, directory=directory, limit=limit)
     if len(data) > limit:
         raise ValueError("Invalid Agent child message")
     result = json.loads(data, object_pairs_hook=_unique_fields)
@@ -337,7 +336,7 @@ class AgentResearchWorker:
     def _progress(self, directory, job, state):
         expected = state["sequence"] + 1
         try:
-            value = _read_json(directory / f"progress-{expected:06d}.json")
+            value = _read_json(directory / f"progress-{expected:06d}.json", directory=directory)
         except FileNotFoundError:
             return
         except PermissionError:
@@ -440,7 +439,7 @@ class AgentResearchWorker:
         if timed_out.is_set() or time.monotonic() - started >= self.max_seconds:
             raise _JobFailure("worker_timeout")
         try:
-            result = _read_json(directory / "result.json", limit=16_000_000)
+            result = _read_json(directory / "result.json", limit=16_000_000, directory=directory)
         except (OSError, ValueError, UnicodeError):
             raise _JobFailure("invalid_report", False) from None
         self._attempts(job, state, result.get("model_attempts_used"))
@@ -569,7 +568,9 @@ class _ChildProgress:
         while True:
             try:
                 if (
-                    _read_json(self.directory / f"ack-{self.sequence:06d}.json").get("sequence")
+                    _read_json(
+                        self.directory / f"ack-{self.sequence:06d}.json", directory=self.directory
+                    ).get("sequence")
                     == self.sequence
                 ):
                     break
@@ -585,7 +586,7 @@ class _ChildProgress:
 def _child_main(directory):
     progress = _ChildProgress(directory)
     try:
-        payload = _read_json(directory / "input.json")
+        payload = _read_json(directory / "input.json", directory=directory)
         if payload.pop("protocol", None) != 1:
             raise ValueError("Invalid Agent child protocol")
         result = run_child_job(**payload, progress=progress)

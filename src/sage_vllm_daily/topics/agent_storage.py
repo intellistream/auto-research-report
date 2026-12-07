@@ -11,10 +11,11 @@ import math
 import os
 import re
 import sqlite3
+import stat
 import tempfile
 import unicodedata
 from collections.abc import Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -219,6 +220,81 @@ def _atomic_write(path, data):
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+
+
+def _private_file_stat(path, *, is_directory=False):
+    info = path.lstat()
+    if (
+        path.is_symlink()
+        or stat.S_ISLNK(info.st_mode)
+        or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        or not (stat.S_ISDIR if is_directory else stat.S_ISREG)(info.st_mode)
+    ):
+        raise ValueError("Invalid Agent private file")
+    return info
+
+
+def _check_private_file_stat(actual, expected, *, is_directory=False):
+    if (
+        not (stat.S_ISDIR if is_directory else stat.S_ISREG)(actual.st_mode)
+        or getattr(actual, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        or (actual.st_dev, actual.st_ino) != (expected.st_dev, expected.st_ino)
+    ):
+        raise ValueError("Invalid Agent private file")
+
+
+def _read_private_file(path, *, directory, limit=None):
+    """Read a regular file under a private root without following links.
+
+    POSIX directory descriptors pin each checked parent through the read.
+    Windows also rejects junctions and rechecks directory identities after
+    opening; private service directories remain an OS-permission boundary.
+    """
+    root = Path(os.path.abspath(directory))
+    path = Path(path)
+    if ".." in path.parts:
+        raise ValueError("Invalid Agent private file")
+    path = Path(os.path.abspath(path))
+    try:
+        relative = path.relative_to(root)
+        resolved_relative = path.resolve(strict=True).relative_to(root.resolve(strict=True))
+    except ValueError:
+        raise ValueError("Invalid Agent private file") from None
+    if not relative.parts or not resolved_relative.parts:
+        raise ValueError("Invalid Agent private file")
+    parents = [root]
+    for part in relative.parts[:-1]:
+        parents.append(parents[-1] / part)
+    directories = [(parent, _private_file_stat(parent, is_directory=True)) for parent in parents]
+    expected = _private_file_stat(path)
+    with ExitStack() as opened:
+        directory_fd = None
+        if os.name == "posix":
+            for parent, info in directories:
+                directory_fd = os.open(
+                    parent if directory_fd is None else parent.name,
+                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                    dir_fd=directory_fd,
+                )
+                opened.callback(os.close, directory_fd)
+                _check_private_file_stat(os.fstat(directory_fd), info, is_directory=True)
+        descriptor = os.open(
+            path if directory_fd is None else path.name,
+            os.O_RDONLY
+            | getattr(os, "O_BINARY", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0),
+            dir_fd=directory_fd,
+        )
+        opened.callback(os.close, descriptor)
+        _check_private_file_stat(os.fstat(descriptor), expected)
+        for parent, info in directories:
+            _check_private_file_stat(
+                _private_file_stat(parent, is_directory=True), info, is_directory=True
+            )
+        _check_private_file_stat(_private_file_stat(path), expected)
+        with os.fdopen(descriptor, "rb", closefd=False) as stream:
+            return stream.read() if limit is None else stream.read(limit + 1)
 
 
 class AgentResearchStore:
@@ -673,7 +749,15 @@ class AgentResearchStore:
             row = self._job(connection, job_id, owner_key_id)
             if row["status"] != "complete":
                 raise AgentReportNotReady("Agent report is not ready")
-            return (self.artifacts_dir / row["artifact_dir"] / f"report.{fmt}").read_bytes()
+            try:
+                if not isinstance(row["artifact_dir"], str):
+                    raise ValueError
+                return _read_private_file(
+                    self.artifacts_dir / row["artifact_dir"] / f"report.{fmt}",
+                    directory=self.artifacts_dir,
+                )
+            except (OSError, ValueError, RuntimeError):
+                raise AgentReportNotReady("Agent report is not ready") from None
 
     def cleanup_expired_jobs(self, *, retention_days=None):
         """Remove expired terminal jobs; retain all usage and live idempotency bindings.

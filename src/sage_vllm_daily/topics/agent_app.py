@@ -26,6 +26,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import ClientDisconnect
 
 from .agent_auth import AgentKeyRegistry
+from .agent_jobs import MAX_SECONDS, _seconds
 from .agent_storage import (
     AgentCapacityExceeded,
     AgentIdempotencyConflict,
@@ -57,7 +58,7 @@ _ERRORS = {
 
 
 class AgentWorker(Protocol):
-    """S2d supplies bounded start/stop hooks, either synchronous or async."""
+    """Bounded sync/async hooks; an optional lock hook authorizes startup recovery."""
 
     def start(self) -> None | Awaitable[None]: ...
 
@@ -182,7 +183,7 @@ def create_agent_app(
     worker: AgentWorker | None = None,
     model_signature: str = DEFAULT_MODEL_SIGNATURE,
     cache_version: str = "1",
-    max_seconds: int = 600,
+    max_seconds: int | float = 600,
     model_attempts_per_job: int = 10,
     max_queued: int | None = None,
     max_active_per_key: int | None = None,
@@ -191,8 +192,10 @@ def create_agent_app(
     max_global_per_day: int | None = None,
 ) -> FastAPI:
     """Create only machine routes. Injected stores own their quota configuration."""
-    if type(max_seconds) is not int or max_seconds <= 0:
-        raise ValueError("Invalid Agent execution deadline")
+    _seconds(max_seconds, maximum=MAX_SECONDS)
+    if worker is not None and hasattr(worker, "max_seconds"):
+        if _seconds(worker.max_seconds, maximum=MAX_SECONDS) != max_seconds:
+            raise ValueError("Agent worker execution limit must match max_seconds")
     if any(
         not isinstance(value, str) or not value.strip()
         for value in (model_signature, cache_version)
@@ -218,7 +221,10 @@ def create_agent_app(
             if acquire is not None:
                 cleanup_worker = True
                 await _worker_hook(acquire)
-            await run_in_threadpool(store.recover_orphaned_running)
+                # Only the instance that acquired execution ownership may
+                # recover interrupted work. HTTP-only instances and stubs
+                # without a lock hook must leave running jobs alone.
+                await run_in_threadpool(store.recover_orphaned_running)
             cleanup_worker = True
             if worker is not None:
                 await _worker_hook(worker.start)
@@ -398,7 +404,7 @@ def create_app_from_env(*, worker: AgentWorker | None = None) -> FastAPI:
     limits are disabled when unset/empty; configured values must be positive.
     Authentication comes only from AGENT_RESEARCH_API_KEYS.
     """
-    from .agent_jobs import DEFAULT_SOURCE_COMMIT, MAX_SECONDS, AgentResearchWorker
+    from .agent_jobs import DEFAULT_SOURCE_COMMIT, AgentResearchWorker
 
     max_seconds = _env_int("AGENT_RESEARCH_MAX_SECONDS", 600)
     if max_seconds > MAX_SECONDS:

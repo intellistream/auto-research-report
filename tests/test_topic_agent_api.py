@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 from sage_vllm_daily.topics import agent_app, agent_auth
 from sage_vllm_daily.topics.agent_app import JOBS_URL, create_agent_app, create_app_from_env
 from sage_vllm_daily.topics.agent_auth import AgentKeyRegistry
-from sage_vllm_daily.topics.agent_jobs import AgentResearchWorker
+from sage_vllm_daily.topics.agent_jobs import AgentInstanceLock, AgentResearchWorker
 from sage_vllm_daily.topics.agent_storage import AgentResearchStore
 
 TOKEN_A = "bTXRhv6DPt-qc8BxzR2uS_9ElNwV5GfJ3mK0aC7Y"
@@ -795,6 +795,7 @@ def test_lifespan_recovers_before_worker_start_and_stops_once(store, auth, async
     job = store.submit_job(QUERY, owner_key_id="team-a", model_signature="offline").job
     store.claim_next()
     events = []
+    lock = AgentInstanceLock(store.data_dir)
 
     def start():
         saved = store.get_job(job["id"], owner_key_id="team-a")
@@ -803,9 +804,13 @@ def test_lifespan_recovers_before_worker_start_and_stops_once(store, auth, async
         events.append("start")
 
     def stop():
+        lock.release()
         events.append("stop")
 
     class Worker:
+        def acquire_instance_lock(self):
+            lock.acquire()
+
         def start(self):
             start()
 
@@ -813,6 +818,9 @@ def test_lifespan_recovers_before_worker_start_and_stops_once(store, auth, async
             stop()
 
     class AsyncWorker:
+        async def acquire_instance_lock(self):
+            lock.acquire()
+
         async def start(self):
             start()
 
@@ -847,12 +855,17 @@ def test_failed_worker_start_cleans_up_and_does_not_serve(store, auth):
 
 def test_failed_recovery_never_starts_worker(store, auth, monkeypatch):
     events = []
+    lock = AgentInstanceLock(store.data_dir)
 
     class Worker:
+        def acquire_instance_lock(self):
+            lock.acquire()
+
         def start(self):
             events.append("start")
 
         def stop(self):
+            lock.release()
             events.append("stop")
 
     def fail():
@@ -862,7 +875,129 @@ def test_failed_recovery_never_starts_worker(store, auth, monkeypatch):
     with pytest.raises(sqlite3.DatabaseError):
         with TestClient(create_agent_app(store=store, auth=auth, worker=Worker())):
             pytest.fail("startup must fail")
-    assert events == []
+    assert events == ["stop"]
+    assert lock.stream is None
+
+
+@pytest.mark.parametrize("mode", ["direct", "env-0", "env-false", "stub"])
+def test_unlocked_app_never_recovers_another_instances_running_job(store, monkeypatch, mode):
+    job = store.submit_job(QUERY, owner_key_id="team-a", model_signature="offline").job
+    store.claim_next()
+    events = []
+
+    class UnlockedWorker:
+        def start(self):
+            events.append("start")
+
+        def stop(self):
+            events.append("stop")
+
+    with AgentInstanceLock(store.data_dir):
+        if mode.startswith("env-"):
+            monkeypatch.setenv("AGENT_RESEARCH_DATA_DIR", str(store.data_dir))
+            monkeypatch.setenv("AGENT_RESEARCH_START_WORKER", mode.removeprefix("env-"))
+            app = create_app_from_env()
+        elif mode == "stub":
+            app = create_agent_app(store=store, worker=UnlockedWorker())
+        else:
+            app = create_agent_app(store=store)
+        with TestClient(app) as client:
+            assert client.get("/healthz").status_code == 200
+            assert store.get_job(job["id"], owner_key_id="team-a")["status"] == "running"
+        assert store.get_job(job["id"], owner_key_id="team-a")["status"] == "running"
+        with pytest.raises(RuntimeError, match="already in use"):
+            AgentInstanceLock(store.data_dir).acquire()
+    assert events == (["start", "stop"] if mode == "stub" else [])
+
+
+def test_real_worker_recovers_orphans_only_after_acquiring_instance_lock(store, monkeypatch):
+    job = store.submit_job(QUERY, owner_key_id="team-a", model_signature="offline").job
+    store.claim_next()
+    executor = AgentResearchWorker(store)
+    recover = store.recover_orphaned_running
+    recoveries = []
+
+    def recovery():
+        assert executor.instance_lock.stream is not None
+        assert executor.thread is None
+        with pytest.raises(RuntimeError, match="already in use"):
+            AgentInstanceLock(store.data_dir).acquire()
+        recoveries.append(recover())
+
+    monkeypatch.setattr(store, "recover_orphaned_running", recovery)
+    with TestClient(create_agent_app(store=store, worker=executor)):
+        saved = store.get_job(job["id"], owner_key_id="team-a")
+        assert saved["status"] == "failed"
+        assert saved["errorCode"] == "worker_interrupted"
+        assert executor.thread.is_alive()
+    assert recoveries == [1]
+    with AgentInstanceLock(store.data_dir):
+        pass
+
+
+@pytest.mark.parametrize(
+    "limit",
+    [True, False, None, "600", 0, -1, float("nan"), float("inf"), -float("inf"), 721, 720.01],
+)
+def test_direct_factory_rejects_invalid_execution_limits(store, limit):
+    with pytest.raises(ValueError, match="Invalid Agent execution limit"):
+        create_agent_app(store=store, max_seconds=limit)
+
+
+@pytest.mark.parametrize("limit", [0.5, 600, 720])
+def test_factory_and_real_worker_accept_the_same_execution_limit(store, auth, limit):
+    executor = AgentResearchWorker(store, max_seconds=limit)
+    # Without the lifespan context, exercise HTTP limits without launching research.
+    client = TestClient(
+        create_agent_app(store=store, auth=auth, worker=executor, max_seconds=limit)
+    )
+    try:
+        response = submit(client).json()
+        assert response["limits"]["maxSeconds"] == executor.max_seconds == limit
+        assert executor.thread is None
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize("limit", [True, float("nan"), float("inf"), 0, 721, 599])
+def test_factory_rejects_invalid_or_mismatched_injected_worker_limits(store, limit):
+    class Worker:
+        max_seconds = limit
+
+    with pytest.raises(ValueError, match="Agent.*execution limit"):
+        create_agent_app(store=store, worker=Worker())
+
+
+def test_environment_factory_rejects_injected_worker_deadline_mismatch(store, monkeypatch):
+    monkeypatch.setenv("AGENT_RESEARCH_DATA_DIR", str(store.data_dir))
+    monkeypatch.setenv("AGENT_RESEARCH_MAX_SECONDS", "720")
+    with pytest.raises(ValueError, match="must match max_seconds"):
+        create_app_from_env(worker=AgentResearchWorker(store, max_seconds=600))
+
+
+@pytest.mark.parametrize("fmt", ["json", "md"])
+@pytest.mark.parametrize("attack", ["database", "symlink"])
+def test_unsafe_report_artifact_paths_return_a_fixed_error(client, store, tmp_path, fmt, attack):
+    job = submit(client).json()
+    complete(store)
+    outside = tmp_path / "private-external-report"
+    outside.mkdir()
+    secret = outside / f"report.{fmt}"
+    secret.write_bytes(b"external report secret")
+    if attack == "database":
+        with store._connection() as connection:
+            connection.execute(
+                "UPDATE jobs SET artifact_dir=? WHERE id=?", (str(outside), job["id"])
+            )
+    else:
+        path = next(store.artifacts_dir.iterdir()) / f"report.{fmt}"
+        path.unlink()
+        path.symlink_to(secret)
+    response = client.get(f"{job['statusUrl']}/report.{fmt}", headers=headers())
+    assert response.status_code == 409
+    assert response.json() == {"detail": "Conflict"}
+    assert str(outside) not in response.text
+    assert "external report secret" not in response.text
 
 
 def test_environment_factory_defaults_and_explicit_configuration(tmp_path, monkeypatch):

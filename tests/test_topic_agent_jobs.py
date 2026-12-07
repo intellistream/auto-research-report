@@ -2,16 +2,18 @@
 
 import json
 import os
+import stat
 import subprocess
 import sys
 import time
 from pathlib import Path
 from threading import Event
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
-from sage_vllm_daily.topics import agent_jobs
+from sage_vllm_daily.topics import agent_jobs, agent_storage
 from sage_vllm_daily.topics.agent_app import JOBS_URL, create_agent_app
 from sage_vllm_daily.topics.agent_auth import AgentKeyRegistry
 from sage_vllm_daily.topics.agent_jobs import (
@@ -427,7 +429,9 @@ def test_second_worker_is_rejected_without_releasing_first_lock(store, stub):
 def test_second_app_in_real_process_cannot_recover_first_running_job(store, stub):
     job = submit(store, "hang first application")
     executor = worker(store, stub, max_seconds=15)
-    app = create_agent_app(store=store, auth=AgentKeyRegistry({OWNER: TOKEN}), worker=executor)
+    app = create_agent_app(
+        store=store, auth=AgentKeyRegistry({OWNER: TOKEN}), worker=executor, max_seconds=15
+    )
     code = """
 from fastapi.testclient import TestClient
 from sage_vllm_daily.topics.agent_app import create_app_from_env
@@ -666,3 +670,196 @@ def test_watchdog_start_failure_reaps_real_child_and_queue_continues(
         assert "reaped" in spawned[0].events
     finally:
         executor.stop()
+
+
+@pytest.mark.parametrize("limit", [4096, 16_000_000])
+def test_ipc_json_preserves_exact_size_limits_and_duplicate_key_rejection(tmp_path, limit):
+    path = tmp_path / "message.json"
+    path.write_bytes(b'{"value":"' + b"x" * (limit - 12) + b'"}')
+    assert len(path.read_bytes()) == limit
+    assert len(agent_jobs._read_json(path, limit=limit, directory=tmp_path)["value"]) == limit - 12
+    path.write_bytes(path.read_bytes() + b" ")
+    with pytest.raises(ValueError, match="Invalid Agent child message"):
+        agent_jobs._read_json(path, limit=limit, directory=tmp_path)
+    path.write_bytes(b'{"value":1,"value":2}')
+    with pytest.raises(ValueError, match="Invalid Agent child message"):
+        agent_jobs._read_json(path, limit=limit, directory=tmp_path)
+
+
+@pytest.mark.parametrize("message", [b"[]", b"true", b"null", b"1"])
+def test_ipc_json_requires_an_object(tmp_path, message):
+    path = tmp_path / "message.json"
+    path.write_bytes(message)
+    with pytest.raises(ValueError, match="Invalid Agent child message"):
+        agent_jobs._read_json(path, directory=tmp_path)
+
+
+@pytest.mark.parametrize("traversal", [False, True])
+def test_ipc_json_rejects_paths_outside_expected_job_directory(tmp_path, traversal):
+    directory = tmp_path / "job"
+    directory.mkdir()
+    outside = tmp_path / "outside.json"
+    outside.write_text('{"secret":"outside"}', encoding="utf-8")
+    path = directory / ".." / outside.name if traversal else outside
+    with pytest.raises(ValueError, match="Invalid Agent private file"):
+        agent_jobs._read_json(path, directory=directory)
+
+
+@pytest.mark.parametrize("outside", [False, True])
+@pytest.mark.parametrize("link_directory", [False, True])
+def test_ipc_json_rejects_real_symlinks(tmp_path, outside, link_directory):
+    directory = tmp_path / "job"
+    directory.mkdir()
+    target = (tmp_path if outside else directory) / "target"
+    target.mkdir()
+    (target / "message.json").write_text('{"secret":"linked"}', encoding="utf-8")
+    link = directory / "link"
+    link.symlink_to(target if link_directory else target / "message.json", link_directory)
+    path = link / "message.json" if link_directory else link
+    with pytest.raises(ValueError, match="Invalid Agent private file"):
+        agent_jobs._read_json(path, directory=directory)
+
+
+def test_ipc_json_rejects_a_directory_instead_of_a_file(tmp_path):
+    path = tmp_path / "message.json"
+    path.mkdir()
+    with pytest.raises(ValueError, match="Invalid Agent private file"):
+        agent_jobs._read_json(path, directory=tmp_path)
+
+
+def test_ipc_json_rejects_junctions_or_directory_links(tmp_path):
+    directory = tmp_path / "job"
+    directory.mkdir()
+    target = directory / "target"
+    target.mkdir()
+    (target / "message.json").write_text("{}", encoding="utf-8")
+    link = directory / "link"
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+        assert not link.is_symlink()
+    else:
+        link.symlink_to(target, target_is_directory=True)
+    with pytest.raises(ValueError, match="Invalid Agent private file"):
+        agent_jobs._read_json(link / "message.json", directory=directory)
+
+
+def test_ipc_json_rejects_a_file_replaced_with_a_link_during_open(tmp_path, monkeypatch):
+    directory = tmp_path / "job"
+    directory.mkdir()
+    path = directory / "message.json"
+    path.write_text("{}", encoding="utf-8")
+    outside = tmp_path / "secret.json"
+    outside.write_text('{"secret":"external contents"}', encoding="utf-8")
+    original = os.open
+
+    def open_file(name, flags, *, dir_fd=None):
+        if Path(name).name == path.name:
+            path.unlink()
+            path.symlink_to(outside)
+        return original(name, flags, dir_fd=dir_fd)
+
+    monkeypatch.setattr(agent_storage.os, "open", open_file)
+    with pytest.raises((ValueError, OSError)):
+        agent_jobs._read_json(path, directory=directory)
+
+
+@pytest.mark.parametrize("kind", ["fifo", "socket", "device", "symlink", "reparse"])
+def test_ipc_json_rejects_lstat_special_files_before_opening(tmp_path, monkeypatch, kind):
+    path = tmp_path / "message.json"
+    path.write_text("{}", encoding="utf-8")
+    original = Path.lstat
+    modes = {
+        "fifo": stat.S_IFIFO,
+        "socket": stat.S_IFSOCK,
+        "device": stat.S_IFCHR,
+        "symlink": stat.S_IFLNK,
+        "reparse": stat.S_IFREG,
+    }
+
+    def lstat(candidate, *args, **kwargs):
+        if candidate == path:
+            return SimpleNamespace(
+                st_mode=modes[kind], st_file_attributes=0x400 if kind == "reparse" else 0
+            )
+        return original(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    # Cover the independent lstat check even if is_symlink cannot identify it.
+    monkeypatch.setattr(Path, "is_symlink", lambda _: False)
+    with pytest.raises(ValueError, match="Invalid Agent private file"):
+        agent_jobs._read_json(path, directory=tmp_path)
+
+
+@pytest.mark.parametrize("change", ["identity", "type", "reparse"])
+def test_ipc_json_rejects_changed_or_special_open_descriptors(tmp_path, monkeypatch, change):
+    path = tmp_path / "message.json"
+    path.write_text("{}", encoding="utf-8")
+    original = os.fstat
+    descriptors = []
+
+    def fstat(descriptor):
+        info = original(descriptor)
+        if not stat.S_ISREG(info.st_mode):
+            return info
+        descriptors.append(descriptor)
+        return SimpleNamespace(
+            st_mode=stat.S_IFIFO if change == "type" else info.st_mode,
+            st_dev=info.st_dev,
+            st_ino=info.st_ino + (change == "identity"),
+            st_file_attributes=0x400 if change == "reparse" else 0,
+        )
+
+    monkeypatch.setattr(agent_storage.os, "fstat", fstat)
+    with pytest.raises(ValueError, match="Invalid Agent private file"):
+        agent_jobs._read_json(path, directory=tmp_path)
+    assert descriptors
+    with pytest.raises(OSError):
+        original(descriptors[-1])  # Rejected descriptors are closed too.
+
+
+def test_ipc_json_posix_open_pins_directories_and_uses_nofollow(tmp_path, monkeypatch):
+    directory = tmp_path / "nested"
+    directory.mkdir()
+    path = directory / "message.json"
+    path.write_text("{}", encoding="utf-8")
+    directory_flag, nofollow_flag = 0x10000000, 0x20000000
+    handles, calls, closed = {}, [], []
+
+    def open_file(name, flags, *, dir_fd=None):
+        assert flags & nofollow_flag
+        candidate = Path(name) if dir_fd is None else handles[dir_fd] / name
+        calls.append((candidate, dir_fd))
+        if flags & directory_flag:
+            descriptor = -len(handles) - 1
+            handles[descriptor] = candidate
+            return descriptor
+        return os.open(candidate, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+
+    def close(descriptor):
+        closed.append(descriptor)
+        if descriptor not in handles:
+            os.close(descriptor)
+
+    # An OS adapter exercises the POSIX branch even on Windows, where the
+    # native os.open API lacks O_NOFOLLOW and directory descriptor support.
+    monkeypatch.setattr(
+        agent_storage,
+        "os",
+        SimpleNamespace(
+            name="posix",
+            path=os.path,
+            O_RDONLY=os.O_RDONLY,
+            O_DIRECTORY=directory_flag,
+            O_NOFOLLOW=nofollow_flag,
+            open=open_file,
+            close=close,
+            fstat=lambda fd: handles[fd].lstat() if fd in handles else os.fstat(fd),
+            fdopen=os.fdopen,
+        ),
+    )
+    assert agent_jobs._read_json(path, directory=tmp_path) == {}
+    assert calls == [(tmp_path, None), (directory, -1), (path, -2)]
+    assert set(handles).issubset(closed)
+    assert len(closed) == 3

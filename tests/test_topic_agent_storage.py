@@ -888,3 +888,91 @@ def test_storage_accepts_existing_query_contract_and_day_boundaries(store, query
 def test_report_artifact_format_is_a_closed_set(store, fmt):
     with pytest.raises(ValueError, match="format"):
         store.read_report_artifact("any-id", owner_key_id="team-a", fmt=fmt)
+
+
+@pytest.mark.parametrize("fmt", ["json", "md"])
+@pytest.mark.parametrize("traversal", [False, True])
+def test_report_artifact_rejects_database_paths_outside_private_root(
+    store, tmp_path, fmt, traversal
+):
+    job = submit(store).job
+    finish(store)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / f"report.{fmt}").write_bytes(b"private external contents")
+    directory = "../outside" if traversal else str(outside)
+    with store._connection() as connection:
+        connection.execute("UPDATE jobs SET artifact_dir=? WHERE id=?", (directory, job["id"]))
+    with pytest.raises(AgentReportNotReady) as error:
+        store.read_report_artifact(job["id"], owner_key_id="team-a", fmt=fmt)
+    assert str(error.value) == "Agent report is not ready"
+    assert "outside" not in str(error.value)
+
+
+@pytest.mark.parametrize("fmt", ["json", "md"])
+@pytest.mark.parametrize("link_kind", ["file", "directory", "root"])
+@pytest.mark.parametrize("outside", [False, True])
+def test_report_artifact_rejects_real_symlinks_in_every_path_component(
+    store, tmp_path, fmt, link_kind, outside
+):
+    job = submit(store).job
+    finish(store)
+    directory = next(store.artifacts_dir.iterdir())
+    target = (tmp_path if outside else store.artifacts_dir) / "linked-target"
+    if link_kind == "root":
+        target = tmp_path / "linked-root"
+        store.artifacts_dir.rename(target)
+        store.artifacts_dir.symlink_to(target, target_is_directory=True)
+    elif link_kind == "directory":
+        directory.rename(target)
+        directory.symlink_to(target, target_is_directory=True)
+    else:
+        target.mkdir()
+        (target / f"report.{fmt}").write_bytes(b"private linked contents")
+        path = directory / f"report.{fmt}"
+        path.unlink()
+        path.symlink_to(target / f"report.{fmt}")
+    with pytest.raises(AgentReportNotReady) as error:
+        store.read_report_artifact(job["id"], owner_key_id="team-a", fmt=fmt)
+    assert str(error.value) == "Agent report is not ready"
+
+
+@pytest.mark.parametrize("fmt", ["json", "md"])
+def test_report_artifact_rejects_non_regular_files(store, fmt):
+    job = submit(store).job
+    finish(store)
+    path = next(store.artifacts_dir.iterdir()) / f"report.{fmt}"
+    path.unlink()
+    path.mkdir()
+    with pytest.raises(AgentReportNotReady, match="^Agent report is not ready$"):
+        store.read_report_artifact(job["id"], owner_key_id="team-a", fmt=fmt)
+
+
+def test_report_artifact_rejects_traversal_that_resolves_back_inside_root(store):
+    job = submit(store).job
+    finish(store)
+    directory = next(store.artifacts_dir.iterdir())
+    with store._connection() as connection:
+        connection.execute(
+            "UPDATE jobs SET artifact_dir=? WHERE id=?",
+            ("../agent-reports/" + directory.name, job["id"]),
+        )
+    with pytest.raises(AgentReportNotReady, match="^Agent report is not ready$"):
+        store.read_report_artifact(job["id"], owner_key_id="team-a", fmt="json")
+
+
+def test_report_artifact_rejects_junctions_or_directory_links(store, tmp_path):
+    job = submit(store).job
+    finish(store)
+    directory = next(store.artifacts_dir.iterdir())
+    target = tmp_path / "junction-target"
+    directory.rename(target)
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(directory))
+        assert not directory.is_symlink()
+    else:
+        directory.symlink_to(target, target_is_directory=True)
+    with pytest.raises(AgentReportNotReady, match="^Agent report is not ready$"):
+        store.read_report_artifact(job["id"], owner_key_id="team-a", fmt="json")
