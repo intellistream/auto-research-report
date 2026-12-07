@@ -183,15 +183,20 @@ def test_query_keeps_evidence_and_validates_gap_citations(monkeypatch, gap_citat
         (pr["id"], pr["event"], pr["state"], pr["eventAt"]) for pr in result["pullRequests"]
     ] == [(PR_ID, "merged", "merged", "2026-11-16T17:30:00Z")]
     if gap_citation == PAPER_ID:
-        assert result["synthesisStatus"] == "generated"
-        assert result["review"]["status"] == "approved"
+        # The current PR writer does not produce a research body. Its approval
+        # stays available as a receipt but cannot approve the overall research.
+        assert result["synthesisStatus"] == "unavailable"
+        assert result["review"]["status"] == "unavailable"
+        assert result["review"]["evidenceReviewStatus"] == "approved"
+        assert result["quality"]["bodyProduced"] is False
         assert result["review"]["reviewedGapCount"] == 1
         assert result["review"]["gapAssessments"][0]["verdict"] == "supported"
         assert result["gaps"][0]["status"] == "待验证假设"
         assert {ref["id"] for ref in result["references"]} == {PR_ID, PAPER_ID}
     else:
         assert result["synthesisStatus"] == "unavailable"
-        assert result["review"]["status"] == "needs_review"
+        assert result["review"]["status"] == "unavailable"
+        assert result["review"]["evidenceReviewStatus"] == "needs_review"
         assert result["researchProcess"]["stopReason"] == "citation_error"
         assert result["gaps"] == result["references"] == []
 
@@ -202,10 +207,7 @@ def test_query_keeps_evidence_and_validates_gap_citations(monkeypatch, gap_citat
     assert "2026-11-17 合入 · 当前状态 已合入" in document
     assert 'href="https://arxiv.org/abs/2611.12345v2"' in document
     assert "fake-github-token" not in document
-    if gap_citation == PAPER_ID:
-        assert 'href="https://arxiv.org/abs/2611.12345v2"' in document.split('id="gaps"', 1)[1]
-    else:
-        assert "本次研究缺口的依据仍需核查" in document
+    assert "本次研究缺口的证据审查尚未完成" in document
 
     result["papers"][0]["url"] = "javascript:alert(1)"
     with pytest.raises(ValueError, match="public HTTP"):
@@ -235,7 +237,8 @@ def test_search_qualifiers_cannot_escape_the_topic_phrase(monkeypatch):
         github_token="",
         transport=httpx.MockTransport(no_results),
     )
-    assert result["synthesisStatus"] == "insufficient_evidence"
+    assert result["synthesisStatus"] == "unavailable"
+    assert result["quality"]["status"] == "unavailable"
     assert result["coverage"]["sources"][0]["status"] == "unavailable"
     assert not (result["papers"] or result["pullRequests"] or result["gaps"])
 

@@ -468,7 +468,9 @@ def test_dated_pr_evidence_can_proceed_without_automatic_paper_supplements(monke
     report = run_offline_query(progress=stages.append)
     assert attempts == [["KV cache"]]
     assert stages == ["searching", "synthesizing", "reviewing"]
-    assert report["review"]["status"] == "approved"
+    assert report["review"]["status"] == "insufficient_evidence"
+    assert report["review"]["evidenceReviewStatus"] == "approved"
+    assert "no_papers" in report["quality"]["reasonCodes"]
     assert report["review"]["roundsUsed"] == 0
     assert report["researchProcess"]["supplementRounds"] == []
 
@@ -525,9 +527,12 @@ def test_review_requests_one_revision_and_rechecks_its_evidence(
     assert report["review"]["revisionUsed"] is True
     assert len(report["review"]["checks"]) == 2
     if second_approved:
-        assert report["review"]["status"] == "approved" and report["gaps"]
+        assert report["review"]["status"] == "needs_revision" and report["gaps"]
+        assert report["quality"]["status"] == "limited"
+        assert report["review"]["evidenceReviewStatus"] == "approved"
     else:
-        assert report["review"]["status"] == "needs_review"
+        assert report["review"]["status"] == "insufficient_evidence"
+        assert report["quality"]["bodyProduced"] is False
         assert report["researchProcess"]["stopReason"] == "review_rejected"
         assert report["gaps"] == report["sections"] == []
 

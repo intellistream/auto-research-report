@@ -170,7 +170,9 @@ def test_all_fetched_prs_receive_explicit_classification_or_pending_status(
             "pending": 0,
             "summarized": 12,
         }
-        assert report["review"]["status"] == "approved"
+        assert report["review"]["status"] == "unavailable"
+        assert report["review"]["evidenceReviewStatus"] == "approved"
+        assert report["quality"]["bodyProduced"] is False
         assert len(reviews) == 3
         assert all(
             len(review["requiredPRIds"]) <= verification.PR_REVIEW_BATCH_SIZE for review in reviews
@@ -183,7 +185,8 @@ def test_all_fetched_prs_receive_explicit_classification_or_pending_status(
         assert not reviews
     else:
         assert coverage["pending"] == query.PR_BATCH_SIZE
-        assert report["review"]["status"] == "needs_review"
+        assert report["review"]["status"] == "unavailable"
+        assert report["review"]["evidenceReviewStatus"] == "needs_review"
         assert coverage["summarized"] == coverage["direct"] > 0
     for row in report["prProgress"]:
         assert row["relevanceReason"]

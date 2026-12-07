@@ -24,6 +24,7 @@ from sage_vllm_daily.retrieval.arxiv_http import API_URL, MINIMUM_INTERVAL_SECON
 from sage_vllm_daily.retrieval.search_query import build_query
 
 from .pr_evidence import pr_excerpt
+from .quality import apply_research_quality
 from .reports import digest
 from .verification import (
     MAX_SUPPLEMENT_ROUNDS,
@@ -1204,8 +1205,8 @@ def run_query(
             workflow.pull_requests,
             synthesis,
             pr_decisions=workflow.pr_decisions,
+            receipts=workflow.receipts(),
         )
-        report.update(workflow.receipts())
         if report["review"]["status"] != "approved":
             report["limitations"].append(report["review"]["notice"])
         model_config = getattr(model, "config", None)
@@ -1266,7 +1267,9 @@ def _pr_progress(pull_requests, synthesis, decisions=None):
     return result
 
 
-def _assemble_report(query, days, coverage, papers, pull_requests, synthesis, *, pr_decisions=None):
+def _assemble_report(
+    query, days, coverage, papers, pull_requests, synthesis, *, pr_decisions=None, receipts=None
+):
     as_of = coverage["endDate"]
     limitations = [
         "论文范围限于 arXiv 在时间窗口内首次提交且命中关键词的预印本，依据为摘要。",
@@ -1340,5 +1343,7 @@ def _assemble_report(query, days, coverage, papers, pull_requests, synthesis, *,
             row["relevance"] == "direct" and row["status"] == "reviewed" for row in progress
         ),
     }
+    report.update(receipts or {})
+    apply_research_quality(report)
     report["version"] = digest(report)
     return report
