@@ -805,7 +805,11 @@ def paper_selection_source_replay(generator_src):
         _require(source.is_dir(), "Paper selection replay source is missing")
         require_same_source()
         original_path = sys.path[:]
+        original_bytecode = sys.dont_write_bytecode
         try:
+            # Validation must not add __pycache__ files to a hash-bound release,
+            # including when this gate is embedded by a caller without -B.
+            sys.dont_write_bytecode = True
             sys.path.insert(0, str(source))
             from sage_vllm_daily.operators.search._paper_screen_sources import (
                 make_source_snapshot_replay,
@@ -835,6 +839,7 @@ def paper_selection_source_replay(generator_src):
             return result
         finally:
             sys.path[:] = original_path
+            sys.dont_write_bytecode = original_bytecode
 
     return replay
 
