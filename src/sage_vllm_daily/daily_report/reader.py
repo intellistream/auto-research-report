@@ -200,8 +200,10 @@ _REBASE_NOTICE = re.compile(
     re.I,
 )
 _TIME_UNITS_ZH = {"ns": "纳秒", "us": "微秒", "µs": "微秒", "μs": "微秒", "ms": "毫秒", "s": "秒"}
+# SI seconds use lowercase s; uppercase S can be a model suffix or siemens.
 _TIME_READING = re.compile(
-    r"(?<![A-Za-z0-9_.])(?P<number>\d[\d,.]*[ \t]*)(?P<unit>ns|us|µs|μs|ms|s)(?![A-Za-z0-9_./-])",
+    r"(?<![A-Za-z0-9_.])(?P<number>\d[\d,.]*[ \t]*)"
+    r"(?P<unit>ns|us|µs|μs|ms|(?-i:s))(?![A-Za-z0-9_./-])",
     re.I,
 )
 _EXPERT_PADDING = re.compile(
