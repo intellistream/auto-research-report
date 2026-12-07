@@ -141,4 +141,16 @@ python -m pytest tests/test_daily_report_deployment.py \
 
 ## 论文高价值筛选与已有日报恢复
 
+若待核原因是已归档同版本方法或实验段落未进入筛选材料，可用同一入口补充证据（不是重做来源审核）：
+
+```bash
+python -I -B deploy/scheduler.py --config config/scheduler.json run-once \
+  --date YYYY-MM-DD --retry --reader-checkpoint EXISTING_READER \
+  --paper-screen-only --paper-screen-evidence EVIDENCE_PACKET
+```
+
+补充packet沿用 `paper-screen-evidence/1`：覆盖完整候选集合，仅给确需补证的条目填写 `supplements`，原HTML/PDF与HTTP回执必须在 `data_dir` 内且逐文件SHA绑定。scheduler封存并传递packet路径与SHA，worker启动前和组稿筛选入口再次校验；实际解析仍走原同版补充来源读取器。此参数仅限显式日期重试的 `--paper-screen-only`，不能与 `--source-review` 或 `--paper-selection-checkpoint` 混用。无变化的合法筛选缓存继续复用，单篇补证仅失效该篇，原指纹费用累计保留；不新增采集、INITIAL或来源模型审核。
+
+模型首次请求明确原有8键、3条引文及文本长度限制；原第二次请求只接收有界安全结构诊断，不回显模型输入或任意额外字段。两次调用、原预算、逐字引用和三维门槛保持，格式失败和价值待核仍分别记录，不截断原回复制造通过。
+
 启用 arxiv_inference 的正式调度计划增加 --paper-high-value-screen：正常新日报在 SearchEvents 后、AnalyzeEvents 前筛选；PR 筛选、官方公告日、原模型角色与 Kimi 12/概览2/priority3 上限保持。已有卡片用 run-once --date YYYY-MM-DD --retry --paper-screen-only，在原 worker 内经同一 SAGE 算子封存相邻 .paper-screen/selection.json，状态仍为 review_blocked，原 cards/reader/analysis 续跑指针保留。主会话交付逐篇清单后，再以 --retry --paper-selection-checkpoint PATH 沿原 assemble 继续；选择路径须在 data_dir 内，排队和入口均验证 SHA。筛选待核、版本或源漂移、集合不完整均拒绝发表；新筛选费用追加，不清原缓存/计数，不改变每日07:00调度。原最终正文/Word/图和网站上线验收仍须完成。

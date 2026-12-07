@@ -59,6 +59,12 @@ def add_command(commands):
     )
     parser.add_argument("--paper-selection-sha256", help=argparse.SUPPRESS)
     parser.add_argument(
+        "--paper-screen-evidence",
+        type=Path,
+        help="Version-bound supplemental evidence packet for selection-only recovery",
+    )
+    parser.add_argument("--paper-screen-evidence-sha256", help=argparse.SUPPRESS)
+    parser.add_argument(
         "--select-report-body",
         action="store_true",
         help="Select independent contributions for today's report body",
@@ -134,6 +140,19 @@ def run_command(args):
         paper_checksum = getattr(args, "paper_selection_sha256", None)
         paper_only = getattr(args, "paper_screen_only", False)
         paper_enabled = getattr(args, "paper_high_value_screen", False) or paper_only
+        paper_evidence = getattr(args, "paper_screen_evidence", None)
+        evidence_checksum = getattr(args, "paper_screen_evidence_sha256", None)
+        if (paper_evidence is None) != (evidence_checksum is None):
+            raise ValueError("Paper screening evidence requires its path and checksum")
+        if paper_evidence is not None:
+            if not paper_only or getattr(args, "source_review", None):
+                raise ValueError("Supplemental paper evidence requires selection-only recovery")
+            if (
+                paper_evidence.is_symlink()
+                or not paper_evidence.is_file()
+                or hashlib.sha256(paper_evidence.read_bytes()).hexdigest() != evidence_checksum
+            ):
+                raise ValueError("Paper screening evidence changed after scheduling")
         if paper_only and paper_selection is not None:
             raise ValueError("Selection-only screening and selection replay are mutually exclusive")
         if paper_checksum is not None and paper_selection is None:
@@ -273,6 +292,11 @@ def run_command(args):
             if paper_enabled and paper_selection is None:
                 from sage_vllm_daily.orchestration.paper_screening import screen_cards
 
+                evidence_options = {}
+                if paper_evidence is not None:
+                    if hashlib.sha256(paper_evidence.read_bytes()).hexdigest() != evidence_checksum:
+                        raise ValueError("Paper screening evidence changed before screening")
+                    evidence_options["evidence_packet"] = paper_evidence
                 paper_selection = screen_cards(
                     input_path,
                     day=args.date,
@@ -281,6 +305,7 @@ def run_command(args):
                     state_dir=args.model_state_dir,
                     output_dir=args.output.with_name(args.output.name + ".paper-screen"),
                     config=replace(config, max_tokens=1536),
+                    **evidence_options,
                 )
                 selection = json.loads(paper_selection.read_bytes())
                 if paper_only or selection["status"] != "complete":

@@ -138,6 +138,175 @@ def test_screen_only_queues_original_assemble_without_report_or_resume_changes(
     assert not Path(job["command"][job["command"].index("--output") + 1]).exists()
 
 
+def evidence_packet(instance):
+    source = instance.root / "supplement"
+    source.mkdir(parents=True)
+    for name, raw in (("paper.html", b"synthetic archived HTML"), ("http.json", b"[]")):
+        (source / name).write_bytes(raw)
+    files = {name: scheduler.digest(source / name) for name in ("paper.html", "http.json")}
+    value = {
+        "schema_version": "paper-screen-evidence/1",
+        "source_files": {str(source / name): checksum for name, checksum in files.items()},
+        "candidates": {
+            "synthetic-paper": {
+                "supplements": [
+                    {
+                        "source_root": str(source),
+                        "source_files": files,
+                        "source_spec": {
+                            "body": "paper.html",
+                            "http_receipts": "http.json",
+                            "locators": ["S1"],
+                        },
+                    }
+                ]
+            }
+        },
+    }
+    path = instance.root / "paper-evidence.json"
+    write_json(path, value)
+    return path, source, value
+
+
+def test_screen_only_evidence_is_hash_bound_in_original_command_job_and_attempt(
+    controller, monkeypatch
+):
+    record, _ = retained(controller)
+    original = copy.deepcopy(record["resume"])
+    save_retained(controller, record)
+    path, _, _ = evidence_packet(controller)
+    calls = fake_worker(controller, monkeypatch)
+    result = controller.run_once(
+        date.fromisoformat(DAY),
+        retry=True,
+        paper_screen_only=True,
+        paper_screen_evidence=path,
+        now=NOW,
+    )
+    job = scheduler.read_json(Path(result["job_file"]))
+    assert len(calls) == 1 and result["resume"] == original
+    for owner in (job, result, result["attempts"][-1]):
+        assert owner["paper_screen_evidence"] == str(path)
+        assert owner["paper_screen_evidence_sha256"] == scheduler.digest(path)
+    command = job["command"]
+    assert command[command.index("--paper-screen-evidence") + 1] == str(path)
+    assert command[command.index("--paper-screen-evidence-sha256") + 1] == scheduler.digest(path)
+    assert "--paper-screen-only" in command and "--source-review" not in command
+
+
+@pytest.mark.parametrize(
+    "change", ["not_only", "not_retry", "no_day", "source_review", "selection"]
+)
+def test_evidence_requires_explicit_dated_only_retry_before_state_or_worker(
+    controller, monkeypatch, change
+):
+    options = {"retry": True, "paper_screen_only": True, "paper_screen_evidence": Path("unused")}
+    requested = date.fromisoformat(DAY)
+    if change == "not_only":
+        options["paper_screen_only"] = False
+    elif change == "not_retry":
+        options["retry"] = False
+    elif change == "no_day":
+        requested = None
+    elif change == "source_review":
+        options["source_review"] = Path("unused")
+    else:
+        options["paper_selection_checkpoint"] = Path("unused")
+    monkeypatch.setattr(scheduler.subprocess, "Popen", no_call)
+    with pytest.raises(ValueError, match="explicit|screening-only|source-review|mutually"):
+        controller.run_once(requested, now=NOW, **options)
+    assert not controller.state_path.exists()
+
+
+@pytest.mark.parametrize(
+    "change", ["packet", "source", "outside", "unbound", "unbound_null", "escape", "wrong_day"]
+)
+def test_evidence_packet_and_all_supplement_files_are_immutable_scoped_inputs(
+    controller, tmp_path, change
+):
+    path, source, value = evidence_packet(controller)
+    checksum = scheduler.digest(path)
+    if change == "packet":
+        path.write_bytes(path.read_bytes() + b" ")
+    elif change == "source":
+        (source / "paper.html").write_bytes(b"changed")
+    elif change == "outside":
+        outside = tmp_path / "outside.html"
+        outside.write_bytes(b"outside")
+        value["source_files"][str(outside)] = scheduler.digest(outside)
+    elif change in {"unbound", "unbound_null"}:
+        value["source_files"].pop(str(source / "paper.html"))
+        if change == "unbound_null":
+            value["candidates"]["synthetic-paper"]["supplements"][0]["source_files"][
+                "paper.html"
+            ] = None
+    elif change == "escape":
+        value["candidates"]["synthetic-paper"]["supplements"][0]["source_files"]["../escape"] = (
+            "0" * 64
+        )
+    else:
+        value["day"] = "2000-01-02"
+    if change not in {"packet", "source"}:
+        write_json(path, value)
+        checksum = scheduler.digest(path)
+    with pytest.raises(ValueError, match="changed|outside|hash-bound|escapes|dated"):
+        scheduler.check_paper_screen_evidence(path, controller.root, DAY, checksum)
+
+
+def test_evidence_plan_requires_queued_checksum_and_rechecks_drift(controller):
+    record, _ = retained(controller)
+    path, _, _ = evidence_packet(controller)
+    options = {"paper_screen_only": True, "paper_screen_evidence": path}
+    with pytest.raises(ValueError, match="scheduled checksum"):
+        controller._plan(DAY, record, controller.root / "attempt", None, **options)
+    options["paper_screen_evidence_sha256"] = scheduler.digest(path)
+    path.write_bytes(path.read_bytes() + b" ")
+    with pytest.raises(ValueError, match="evidence changed"):
+        controller._plan(DAY, record, controller.root / "attempt", None, **options)
+
+
+@pytest.mark.parametrize("change", ["packet", "source", "command", "missing_checksum"])
+def test_worker_rechecks_evidence_before_generator_or_credentials(controller, monkeypatch, change):
+    path, source, _ = evidence_packet(controller)
+    checksum = scheduler.digest(path)
+    command = [
+        "python",
+        "assemble-report",
+        "--paper-screen-only",
+        "--paper-screen-evidence",
+        str(path),
+        "--paper-screen-evidence-sha256",
+        checksum,
+    ]
+    job = controller.root / "attempt/job.json"
+    write_json(
+        job,
+        {
+            "job_id": "synthetic-evidence-worker",
+            "day": DAY,
+            "data_dir": str(controller.root),
+            "command": command,
+            "paper_screen_evidence": str(path),
+            "paper_screen_evidence_sha256": checksum,
+        },
+    )
+    if change == "packet":
+        path.write_bytes(path.read_bytes() + b" ")
+    elif change == "source":
+        (source / "paper.html").write_bytes(b"changed")
+    else:
+        value = scheduler.read_json(job)
+        value["command"][-1] = None if change == "missing_checksum" else "0" * 64
+        if change == "missing_checksum":
+            value["paper_screen_evidence_sha256"] = None
+        write_json(job, value)
+    monkeypatch.setattr(scheduler.subprocess, "Popen", no_call)
+    monkeypatch.setattr(scheduler, "private_environment", no_call)
+    assert scheduler.run_worker(job) == 1
+    result = scheduler.read_json(job.parent / "result.json")
+    assert result["error_type"] == "ValueError"
+
+
 @pytest.mark.parametrize(
     "options",
     [
@@ -413,6 +582,25 @@ def test_scheduler_cli_forwards_explicit_paper_recovery_options(monkeypatch, tmp
         == 1
     )
     assert calls[-1]["paper_selection_checkpoint"] == path
+    evidence = tmp_path / "evidence.json"
+    assert (
+        scheduler.main(
+            [
+                "--config",
+                str(tmp_path / "config"),
+                "run-once",
+                "--date",
+                DAY,
+                "--retry",
+                "--paper-screen-only",
+                "--paper-screen-evidence",
+                str(evidence),
+            ]
+        )
+        == 1
+    )
+    assert calls[-1]["paper_screen_evidence"] == evidence
+    assert calls[-1]["paper_screen_only"] is True
     assert "review_blocked" in capsys.readouterr().out
 
 
