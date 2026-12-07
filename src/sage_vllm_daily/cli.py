@@ -277,7 +277,7 @@ def main() -> int:
     args = parser.parse_args()
     if args.command == "write-entry":
         return run_editorial_command(args)
-    if args.command == "assemble-report":
+    if args.command in {"assemble-report", "validate-reader-once"}:
         return run_report_command(args)
     if args.command == "debug":
         return run_debug_command(args)

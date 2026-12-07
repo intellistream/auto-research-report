@@ -5,6 +5,7 @@ must explicitly reconcile every historical blocking alert against current reader
 evidence. Neither a Card escalation nor a bare reader ``verified`` grants release.
 """
 
+import copy
 import json
 from enum import Enum
 from typing import Literal
@@ -46,6 +47,8 @@ _CATEGORIES = {
     "reader_review_disjoint_display_spans": DiagnosticCategory.BINDING,
     "reader_review_unknown_display_span": DiagnosticCategory.BINDING,
     "reader_review_unknown_span": DiagnosticCategory.BINDING,
+    "reader_review_source_mismatch": DiagnosticCategory.BINDING,
+    "reader_required_facts_mismatch": DiagnosticCategory.BINDING,
     "reader_native_validation_failed": DiagnosticCategory.BINDING,
     "reader_review_headline_actions": DiagnosticCategory.BINDING,
     "reader_review_headline_method_refs": DiagnosticCategory.BINDING,
@@ -359,6 +362,21 @@ def decide_publication(
         if mismatches:
             return result(PublicationStatus.BLOCKED, mismatches, [DiagnosticCategory.BINDING])
 
+    # An interrupted one-shot review makes no factual decision. Keep all old
+    # alerts unresolved and retain their categories, while allowing a later
+    # explicitly authorised attempt. This never grants publication authority.
+    if (
+        failure is not None
+        and map_diagnostic(failure).category == DiagnosticCategory.RUNTIME_BUDGET
+        and (receipt is None or receipt.status == "unverified")
+    ):
+        return result(
+            PublicationStatus.RETRYABLE,
+            [failure, "reader_not_verified"],
+            [row.category for row in diagnostics],
+            [a.alert_id for a in alerts],
+        )
+
     if receipt is None:
         categories = [row.category for row in diagnostics]
         status = (
@@ -403,6 +421,26 @@ def decide_publication(
             block("claim_evidence_invalid:" + check.check_id, DiagnosticCategory.EVIDENCE_GAP)
         elif not check.display or not all(ref.matches(fields) for ref in check.display):
             block("claim_display_invalid:" + check.check_id, DiagnosticCategory.BINDING)
+        elif len(set((ref.field, ref.start, ref.end) for ref in check.display)) != len(
+            check.display
+        ) or (len(check.display) > 1 and len({ref.source_id for ref in check.evidence}) != 1):
+            block("claim_multispan_invalid:" + check.check_id, DiagnosticCategory.BINDING)
+        elif len(check.display) > 1:
+            from sage_vllm_daily.daily_report.reader_delivery import _validate_independent_display
+
+            try:
+                _validate_independent_display(
+                    [
+                        {**ref.model_dump(), "citations": [r.model_dump() for r in check.evidence]}
+                        for ref in check.display
+                    ],
+                    fields,
+                    sources,
+                )
+            except ValueError:
+                block("claim_multispan_invalid:" + check.check_id, DiagnosticCategory.BINDING)
+            else:
+                supported[check.check_id] = check
         else:
             supported[check.check_id] = check
     covered = {
@@ -477,11 +515,34 @@ def receipt_from_native(native, fields, sources, *, upstream_card=None) -> Reade
     """Adapt a native validator result without editing it or inventing resolutions.
 
     Old receipts remain readable; a missing version is deliberately not release
-    authority. C2 can supply ``upstream_resolutions`` on its new validator result.
+    authority. New reviews supply explicit ``upstream_resolutions`` bound to the
+    current history hash. Missing evidence offsets can be uniquely re-anchored.
     """
-    from sage_vllm_daily.daily_report.reader_delivery import replay_reader_review
+    from sage_vllm_daily.daily_report.reader_delivery import (
+        ReaderReviewProtocol,
+        reanchor_evidence,
+        replay_reader_review,
+    )
 
     diagnostics = []
+    # Rebind only absent locators on a copy. Existing offsets are checked by the
+    # native replay and contract guards; they are never silently relocated.
+    native = copy.deepcopy(native)
+    rows = [*native.get("fields", {}).values(), *native.get("key_facts", ())]
+    rows += [
+        anchor for row in native.get("key_facts", ()) for anchor in row.get("display_anchors", ())
+    ]
+    for row in rows:
+        bound = []
+        for ref in row.get("citations", ()):
+            if "start" in ref and "end" in ref:
+                bound.append(ref)
+                continue
+            try:
+                bound.append(reanchor_evidence(ref, sources))
+            except ReaderReviewProtocol as error:
+                diagnostics.append(map_diagnostic(str(error)))
+        row["citations"] = bound
     if native.get("status") == "verified":
         try:
             replay_reader_review(native, fields, sources, current_provenance_check=True)
@@ -501,6 +562,8 @@ def receipt_from_native(native, fields, sources, *, upstream_card=None) -> Reade
     checks = []
     for field in FIELDS:
         row = native.get("fields", {}).get(field, {})
+        if row.get("ok") is True and row.get("diagnostic_code"):
+            diagnostics.append(map_diagnostic(row["diagnostic_code"]))
         if row.get("ok") is not True and "diagnostic_code" in row:
             diagnostic = map_diagnostic(row["diagnostic_code"])
             if not diagnostic.recognized:
@@ -530,7 +593,20 @@ def receipt_from_native(native, fields, sources, *, upstream_card=None) -> Reade
         field, quote = row.get("display_field"), row.get("display_quote")
         text = fields.get(field) or ""
         start = text.find(quote) if quote else -1
-        present = row.get("present") is True and start >= 0
+        anchors = row.get("display_anchors")
+        display = (
+            tuple(
+                DisplayAnchor.model_validate({k: v for k, v in a.items() if k != "citations"})
+                for a in anchors
+            )
+            if anchors is not None
+            else (DisplayAnchor(field=field, quote=quote, start=start, end=start + len(quote)),)
+            if start >= 0
+            else ()
+        )
+        present = (
+            row.get("present") is True and bool(display) and all(a.matches(fields) for a in display)
+        )
         checks.append(
             ClaimCheck(
                 check_id=f"fact:{index}",
@@ -541,11 +617,7 @@ def receipt_from_native(native, fields, sources, *, upstream_card=None) -> Reade
                 evidence=tuple(
                     EvidenceAnchor.model_validate(ref) for ref in row.get("citations", ())
                 ),
-                display=(
-                    DisplayAnchor(field=field, quote=quote, start=start, end=start + len(quote)),
-                )
-                if present
-                else (),
+                display=display if present else (),
                 resolution=ResolutionStatus.RESOLVED if present else ResolutionStatus.APPLICABLE,
             )
         )

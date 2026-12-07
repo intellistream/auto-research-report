@@ -269,6 +269,24 @@ class FieldReview(Contract):
     ok: StrictBool
     note: str = Field(default="", max_length=400)
     citations: list[NonEmptyText] = Field(default_factory=list, max_length=8)
+    diagnostic_code: (
+        Literal[
+            "format",
+            "binding",
+            "evidence_gap",
+            "fact_conflict",
+            "number_mismatch",
+            "overclaim",
+            "condition_missing",
+            "unsupported",
+        ]
+        | None
+    ) = None
+
+
+class FactDisplayBinding(Contract):
+    display_ref: NonEmptyText
+    citations: list[NonEmptyText] = Field(min_length=1, max_length=8)
 
 
 class KeyFact(Contract):
@@ -278,6 +296,7 @@ class KeyFact(Contract):
     citations: list[NonEmptyText] = Field(min_length=1, max_length=8)
     display_quote: str = Field(default="", max_length=235)
     display_refs: list[NonEmptyText] = Field(default_factory=list, max_length=3)
+    display_bindings: list[FactDisplayBinding] = Field(default_factory=list, max_length=3)
 
 
 class PriorClaimReview(Contract):
@@ -321,6 +340,73 @@ class CitationRepair(Contract):
 
 class ReaderReviewProtocol(ValueError):
     """Stable diagnostic without model response text."""
+
+
+def reanchor_evidence(citation, sources):
+    """Fill absent offsets only for one exact occurrence in the named archive.
+
+    Supplied offsets are authoritative: an invalid or partial locator is never
+    repaired by guessing a different occurrence (including overlapping matches).
+    """
+    from sage_vllm_daily.daily_report.publication import EvidenceAnchor
+
+    row = dict(citation)
+    if "start" not in row and "end" not in row:
+        text = sources.get(row.get("source_id"), "")
+        quote = row.get("quote")
+        if not isinstance(quote, str) or not quote.strip():
+            raise ReaderReviewProtocol("evidence_gap")
+        start = text.find(quote)
+        if start < 0:
+            raise ReaderReviewProtocol("evidence_gap")
+        if text.find(quote, start + 1) >= 0:
+            raise ReaderReviewProtocol("binding")
+        row.update(start=start, end=start + len(quote))
+    try:
+        anchor = EvidenceAnchor.model_validate(row)
+    except ValueError as error:
+        raise ReaderReviewProtocol("binding") from error
+    if not anchor.matches(sources):
+        raise ReaderReviewProtocol("binding")
+    return anchor.model_dump(mode="json")
+
+
+def _validate_independent_display(anchors, fields, sources):
+    """Each independent span carries its own exact, same-source evidence."""
+    from sage_vllm_daily.daily_report.publication import DisplayAnchor
+
+    seen, source_ids = set(), set()
+    for row in anchors:
+        try:
+            anchor = DisplayAnchor.model_validate(
+                {k: v for k, v in row.items() if k != "citations"}
+            )
+        except ValueError as error:
+            raise ReaderReviewProtocol("binding") from error
+        identity = (anchor.field, anchor.start, anchor.end)
+        if not anchor.matches(fields) or identity in seen:
+            raise ReaderReviewProtocol("binding")
+        if any(f == anchor.field and a < anchor.end and anchor.start < b for f, a, b in seen):
+            raise ReaderReviewProtocol("binding")
+        seen.add(identity)
+        refs = row.get("citations", ())
+        if not refs or not all(_source_anchor_is_valid(ref, sources) for ref in refs):
+            raise ReaderReviewProtocol("evidence_gap")
+        source_ids.update(ref["source_id"] for ref in refs)
+        excerpts = "\n".join(ref["quote"] for ref in refs)
+        if not _fact_numbers_anchored(anchor.quote, excerpts):
+            raise ReaderReviewProtocol("number_mismatch")
+        devices = {match[0].casefold() for match in _DEVICE.finditer(excerpts)}
+        if any(match[0].casefold() not in devices for match in _DEVICE.finditer(anchor.quote)):
+            raise ReaderReviewProtocol("fact_conflict")
+    if len(source_ids) != 1:
+        raise ReaderReviewProtocol("reader_review_source_mismatch")
+
+
+def _fact_displays(row):
+    if "display_anchors" in row:
+        return [(a["field"], a["quote"]) for a in row["display_anchors"]]
+    return [(row.get("display_field"), row.get("display_quote"))]
 
 
 def reader_key_facts(receipt):
@@ -1582,9 +1668,16 @@ def _compact_claim(text):
 
 
 def _source_anchor_is_valid(citation, sources):
+    if not isinstance(citation, dict) or not isinstance(citation.get("source_id"), str):
+        return False
     text = sources.get(citation["source_id"], "")
-    start, end = citation["start"], citation["end"]
-    return 0 <= start < end <= len(text) and text[start:end] == citation["quote"]
+    start, end = citation.get("start"), citation.get("end")
+    return (
+        type(start) is int
+        and type(end) is int
+        and 0 <= start < end <= len(text)
+        and text[start:end] == citation.get("quote")
+    )
 
 
 def reader_method_reference(receipt, fields, sources):
@@ -1654,6 +1747,7 @@ def bind_reader_review(
 ):
     """Validate complete review coverage and persist locators in original source IDs."""
     review = ReaderReview.model_validate(reply)
+    catalog = {ref: reanchor_evidence(row, sources) for ref, row in catalog.items()}
     if review.fields.keys() != set(FIELDS):
         raise ReaderReviewProtocol("reader_review_fields")
     if not any(f.kind == "result" for f in review.key_facts):
@@ -1661,12 +1755,15 @@ def bind_reader_review(
     checks = {}
     groups = _single_passage_groups(sources, catalog)
     for field, check in review.fields.items():
+        if check.ok and check.diagnostic_code is not None:
+            raise ReaderReviewProtocol("reader_review_fields")
         if (check.ok and not check.citations) or (not check.ok and not check.note.strip()):
             raise ReaderReviewProtocol("reader_review_unanchored_field")
         checks[field] = {
             "ok": check.ok,
             "note": check.note,
             "citations": _bind_citations(check.citations, catalog, groups),
+            **({"diagnostic_code": check.diagnostic_code} if check.diagnostic_code else {}),
         }
     missing_method_proof, merged_evidence, retired_method = method_proof_issues(
         checks, sources, catalog
@@ -1789,24 +1886,90 @@ def bind_reader_review(
             preserve=(fact.kind, fact.fact) in required_facts,
         )
         quote = fact.display_quote
-        if fact.display_refs:
-            if len(set(fact.display_refs)) != len(fact.display_refs) or any(
-                ref not in display_catalog for ref in fact.display_refs
-            ):
+        refs = fact.display_refs
+        if fact.display_bindings:
+            binding_refs = [row.display_ref for row in fact.display_bindings]
+            if refs and refs != binding_refs:
+                raise ReaderReviewProtocol("binding")
+            refs = binding_refs
+        anchors = []
+        independent = False
+        if refs:
+            if len(set(refs)) != len(refs) or any(ref not in display_catalog for ref in refs):
                 raise ReaderReviewProtocol("reader_review_unknown_display_span")
-            selected = [display_catalog[ref] for ref in fact.display_refs]
+            selected = [display_catalog[ref] for ref in refs]
             field = selected[0]["field"]
-            if any(row["field"] != field for row in selected) or any(
-                left["end"] > right["start"] or fields[field][left["end"] : right["start"]].strip()
+            if any(
+                (FIELDS.index(left["field"]), left["start"])
+                >= (FIELDS.index(right["field"]), right["start"])
+                or (left["field"] == right["field"] and left["end"] > right["start"])
                 for left, right in zip(selected, selected[1:])
+            ) or (
+                fact.kind == "result"
+                and len(selected) > 1
+                and any(row["field"] != "effects_and_limits" for row in selected)
             ):
                 raise _disjoint_display_error(
-                    fields, display_catalog, fact.display_refs, kind=fact.kind, index=fact_index
+                    fields, display_catalog, refs, kind=fact.kind, index=fact_index
                 )
-            quote = fields[field][selected[0]["start"] : selected[-1]["end"]]
-        display = _supported_display(fact.kind, fact_text, quote, fields) if fact.present else None
-        if display:
-            field, displayed = display
+            independent = (
+                any(row["field"] != field for row in selected)
+                or any(
+                    fields[field][left["end"] : right["start"]].strip()
+                    for left, right in zip(selected, selected[1:])
+                    if left["field"] == right["field"] == field
+                )
+                or bool(fact.display_bindings)
+            )
+            if independent:
+                for index, row in enumerate(selected):
+                    span_citations = (
+                        _bind_citations(fact.display_bindings[index].citations, catalog, groups)
+                        if fact.display_bindings
+                        else citations
+                    )
+                    anchors.append(
+                        {
+                            **row,
+                            "quote": fields[row["field"]][row["start"] : row["end"]],
+                            "citations": span_citations,
+                        }
+                    )
+                _validate_independent_display(anchors, fields, sources)
+                if {ref["source_id"] for ref in citations} != {
+                    ref["source_id"] for a in anchors for ref in a["citations"]
+                }:
+                    raise ReaderReviewProtocol("reader_review_source_mismatch")
+                citations = list(
+                    {
+                        (r["source_id"], r["start"], r["end"]): r
+                        for a in anchors
+                        for r in a["citations"]
+                    }.values()
+                )
+                if not _fact_numbers_anchored(fact_text, "\n".join(r["quote"] for r in citations)):
+                    raise ReaderReviewProtocol("number_mismatch")
+                quote = "\n".join(row["quote"] for row in anchors)
+            else:
+                quote = fields[field][selected[0]["start"] : selected[-1]["end"]]
+        display = (
+            _supported_display(
+                fact.kind,
+                fact_text,
+                quote,
+                {**fields, "effects_and_limits": quote} if independent else fields,
+            )
+            if fact.present
+            else None
+        )
+        displays = (
+            [(a["field"], a["quote"]) for a in anchors]
+            if independent and display
+            else [display]
+            if display
+            else []
+        )
+        for field, displayed in displays:
             scoped = (
                 _display_with_experiment_scope(displayed, fields[field])
                 if field == "effects_and_limits"
@@ -1858,8 +2021,9 @@ def bind_reader_review(
                 "present": display is not None,
                 "fact": fact_text,
                 "citations": citations,
-                "display_field": display[0] if display else None,
-                "display_quote": display[1] if display else None,
+                "display_field": display[0] if display and not independent else None,
+                "display_quote": display[1] if display and not independent else None,
+                **({"display_anchors": anchors} if independent else {}),
             }
         )
     if context := unreported_comparison_context(
@@ -1973,7 +2137,7 @@ def bind_reader_review(
         *(
             ref
             for fact in key_facts
-            if fact["display_field"] == "effects_and_limits"
+            if any(field == "effects_and_limits" for field, _ in _fact_displays(fact))
             for ref in fact["citations"]
         ),
     ]
@@ -2130,10 +2294,46 @@ def replay_reader_review(
             if not _source_anchor_is_valid(citation, sources):
                 raise ValueError("Reader review replay has an invalid source anchor")
         if row.get("present"):
-            display = row.get("display_field"), row.get("display_quote")
-            if _supported_display(row["kind"], row["fact"], display[1] or "", fields) != display:
-                raise ValueError("Reader review replay has an invalid display anchor")
-            if current_provenance_check:
+            if "display_anchors" in row:
+                anchors = row["display_anchors"]
+                if not anchors:
+                    raise ReaderReviewProtocol("binding")
+                _validate_independent_display(anchors, fields, sources)
+                if row["kind"] == "result" and any(
+                    a["field"] != "effects_and_limits" for a in anchors
+                ):
+                    raise ReaderReviewProtocol("binding")
+                refs = {
+                    (r["source_id"], r["start"], r["end"], r["quote"]) for r in row["citations"]
+                }
+                if refs != {
+                    (r["source_id"], r["start"], r["end"], r["quote"])
+                    for a in anchors
+                    for r in a["citations"]
+                }:
+                    raise ReaderReviewProtocol("binding")
+                combined = "\n".join(a["quote"] for a in anchors)
+                if (
+                    not _fact_numbers_anchored(
+                        row["fact"], "\n".join(r["quote"] for r in row["citations"])
+                    )
+                    or _supported_display(
+                        row["kind"],
+                        row["fact"],
+                        combined,
+                        {**fields, "effects_and_limits": combined},
+                    )
+                    is None
+                ):
+                    raise ReaderReviewProtocol("binding")
+            else:
+                display = row.get("display_field"), row.get("display_quote")
+                if (
+                    _supported_display(row["kind"], row["fact"], display[1] or "", fields)
+                    != display
+                ):
+                    raise ValueError("Reader review replay has an invalid display anchor")
+            for display in _fact_displays(row) if current_provenance_check else ():
                 scoped = (
                     _display_with_experiment_scope(display[1], fields[display[0]])
                     if display[0] == "effects_and_limits"
@@ -2209,7 +2409,7 @@ def replay_reader_review(
             *(
                 fact
                 for fact in receipt["key_facts"]
-                if fact["display_field"] == "effects_and_limits"
+                if any(field == "effects_and_limits" for field, _ in _fact_displays(fact))
             ),
         ]
         if retired_method and any(

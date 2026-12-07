@@ -16,7 +16,98 @@ from sage_vllm_daily.daily_report.model_setup import MODEL_POLICIES, report_gene
 from sage_vllm_daily.orchestration.daily_report import DailyReportFailed, run_daily_report
 
 
+def add_validate_reader_once_command(commands):
+    parser = commands.add_parser(
+        "validate-reader-once",
+        help="Patch explicit PR targets and review each once; no report assembly",
+    )
+    parser.add_argument("--input", type=Path, required=True, help="Original cards.jsonl")
+    parser.add_argument("--reader-checkpoint", type=Path, required=True)
+    parser.add_argument("--targets", nargs="+", required=True, help="Unique full card IDs")
+    parser.add_argument(
+        "--corrections",
+        type=Path,
+        required=True,
+        help="Target -> old hashes and minimal fields JSON",
+    )
+    parser.add_argument(
+        "--output", type=Path, required=True, help="New, separate checkpoint directory"
+    )
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--source-collection", type=Path, help="Hash-verified native collection")
+    source.add_argument(
+        "--sources", type=Path, help="Frozen card_id -> source_id -> exact archive text JSON"
+    )
+    parser.add_argument("--date", type=date.fromisoformat, help="Required with --source-collection")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument(
+        "--responses", type=Path, help="Hash-bound validate-reader-once frozen responses"
+    )
+    mode.add_argument("--model", action="store_true")
+    parser.add_argument("--backend", choices=REPORT_BACKENDS)
+    parser.add_argument("--model-proxy")
+    parser.add_argument(
+        "--max-tokens", type=int, default=16384, help="Per-target total token budget"
+    )
+    parser.add_argument(
+        "--max-seconds", type=float, default=120, help="Per-target review time budget"
+    )
+    parser.add_argument(
+        "--no-limit-context",
+        action="store_true",
+        help="Match archives from older reader checkpoints",
+    )
+
+
+def run_validate_reader_once_command(args):
+    from sage_vllm_daily.daily_report.reader_once import _read_json, validate_reader_once
+
+    try:
+        config = None
+        if args.responses and (args.backend or args.model_proxy):
+            raise ValueError("Model parameters require --model and cannot be used with --responses")
+        if args.source_collection and args.date is None:
+            raise ValueError("--source-collection requires --date")
+        if args.model:
+            config = replace(ModelConfig.for_report(args.backend), max_tokens=4096)
+            if args.model_proxy:
+                proxy = urlsplit(args.model_proxy)
+                if (
+                    proxy.scheme not in {"http", "https"}
+                    or not proxy.hostname
+                    or proxy.username
+                    or proxy.password
+                    or proxy.query
+                    or proxy.fragment
+                    or proxy.path not in {"", "/"}
+                ):
+                    raise ValueError("invalid proxy URL")
+                proxy.port
+                config = replace(config, proxy=args.model_proxy)
+        result = validate_reader_once(
+            args.input,
+            args.output,
+            reader_checkpoint=args.reader_checkpoint,
+            targets=args.targets,
+            corrections=args.corrections,
+            sources_by_id=_read_json(args.sources) if args.sources else None,
+            source_collection=args.source_collection,
+            day=args.date,
+            responses=args.responses,
+            config=config,
+            max_tokens=args.max_tokens,
+            max_seconds=args.max_seconds,
+            keep_limit_context=not args.no_limit_context,
+        )
+    except (OSError, ValueError, TypeError) as error:
+        print(str(error), file=sys.stderr)
+        return 2
+    print(json.dumps(result, ensure_ascii=False))
+    return 0 if result["publication"]["status"] == "ready" else 2
+
+
 def add_command(commands):
+    add_validate_reader_once_command(commands)
     parser = commands.add_parser(
         "assemble-report", help="Group delivered Cards and assemble the eleven-chapter daily report"
     )
@@ -135,6 +226,8 @@ def add_command(commands):
 
 
 def run_command(args):
+    if args.command == "validate-reader-once":
+        return run_validate_reader_once_command(args)
     try:
         paper_selection = getattr(args, "paper_selection_checkpoint", None)
         paper_checksum = getattr(args, "paper_selection_sha256", None)

@@ -16,7 +16,7 @@
 
 先根据原文独立选一项最应入稿的结果或具体行为，再核对稿件。比较同一改动的局部测量与服务实测，若量级或方向不同，检查是否交代了这项取舍。服务对照包含收益与退化时，只写有利的几行会让读者误判，优先核对一项有代表性的反例。至多选两项会改变结论的边界或负面结果，省去同方向的重复读数。若有直接上一版的增量、明显失败或测量来自其他版本，也优先检查。无需复述全部日志、命令、读数或实验步骤。
 
-display_passages 给出了实际稿件各句的 d 编号。结果选择 effects_and_limits 中表达该结果的句子，边界可选择写明该条件的任一正文栏。把编号填入 display_refs，只有选中句子确实表达该事实才标 present=true。可以引用同一栏相邻的两三句，不能拼接不相邻或不同栏的句子。相邻句子出现了另一项实验或数字不能算覆盖。同一服务与同一台机器是两件事，分开跑的配置不能写成同一服务的实测。技术细节少但事实足够的稿件可以通过。
+display_passages 给出了实际稿件各句的 d 编号。结果选择 effects_and_limits 中表达该结果的句子，边界可选择写明该条件的任一正文栏。把编号填入 display_refs，只有选中句子确实表达该事实才标 present=true。允许同一事实跨字段或在同字段中选择不连续的独立片段，按稿件顺序填编号；每个片段必须有同一 source_id 归档内的证据，不得把不同实验或不同源拼成一项事实。需要逐段引用时使用 display_bindings，例如 [{"display_ref":"d5","citations":["p2"]},{"display_ref":"d7","citations":["p3"]}]，其编号须与 display_refs 一致。相邻句子出现了另一项实验或数字不能算覆盖。同一服务与同一台机器是两件事，分开跑的配置不能写成同一服务的实测。技术细节少但事实足够的稿件可以通过。
 
 返回一个 JSON 对象，fields 下恰好有 title_zh、problem、optimization、effects_and_limits。每栏值的格式是 {"ok":true,"note":"","citations":["p1"]}。citations 只填 sources 中的段落编号，程序回填原文。通过须引用支撑动作或结果的段落。拒绝时 note 用一两句话说明具体修法，有修订依据时也给编号。key_facts 是 1 到 3 项，每项形如 {"kind":"result","present":true,"fact":"中文概括该结果和条件","display_refs":["d5"],"citations":["p2"]}。恰好一项 result，其余为 boundary。缺漏或错归因时 present=false，display_refs 为空数组。note 和 fact 分别至多 400 和 300 字。只输出 JSON。
 
