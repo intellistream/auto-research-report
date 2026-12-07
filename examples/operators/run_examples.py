@@ -613,15 +613,23 @@ def paper_high_value_screen():
                 decision = (
                     "keep" if status in {"protocol_retry", "citation_reference_retry"} else status
                 )
+                if status == "insufficient_validation":
+                    decision = "exclude"
                 answer = {
                     "status": decision,
                     "impact": "unclear"
                     if decision == "pending"
                     else "material"
-                    if decision == "keep"
+                    if decision == "keep" or status == "insufficient_validation"
                     else "local",
-                    "support": "partial" if decision == "pending" else "direct",
-                    "novelty": "unclear" if decision == "pending" else "independent",
+                    "support": "insufficient"
+                    if status == "insufficient_validation"
+                    else "partial"
+                    if decision == "pending"
+                    else "direct",
+                    "novelty": "unclear"
+                    if decision == "pending" or status == "insufficient_validation"
+                    else "independent",
                     "reason": "合成固定回复，用于展示接口和真实来源绑定。",
                     "mechanism": "调度器在分派前发出建议请求，提前搬运缓存。",
                     "boundary": "仅验证合成回放及指定硬件，不表示生产价值审核结论。",
@@ -629,6 +637,13 @@ def paper_high_value_screen():
                     if decision == "pending"
                     else [{"source_ref": ref, "quote": wire["sources"][ref]["text"]}],
                 }
+                if status == "insufficient_validation":
+                    answer["reason"] = (
+                        "合成固定回复：材料足以判断研究缺少核心机制收益归因验证，按高价值不足排除。"
+                    )
+                    answer["boundary"] = (
+                        "只验证协议；来源缺失或判断未知仍待核，理论或仿真自身不构成排除依据。"
+                    )
                 if status == "protocol_retry":
                     if call_number == 1:
                         answer["citations"] *= 4
@@ -645,6 +660,10 @@ def paper_high_value_screen():
                         message = body["messages"][0]["content"]
                         assert call_number == 2 and "citation_literal_source_mismatch" in message
                         assert ref in message
+                        context = wire["retry_citations"][0]
+                        assert context["citation_index"] == 0
+                        assert context["quote"] == answer["citations"][0]["quote"]
+                        assert context["quote"] not in message
                 return httpx.Response(
                     200,
                     json={
@@ -664,7 +683,13 @@ def paper_high_value_screen():
 
         try:
             with patch.object(arxiv.ArxivClient, "__init__", offline_arxiv):
-                for status in ("keep", "exclude", "protocol_retry", "citation_reference_retry"):
+                for status in (
+                    "keep",
+                    "exclude",
+                    "insufficient_validation",
+                    "protocol_retry",
+                    "citation_reference_retry",
+                ):
                     env, results = LocalEnvironment("operator-paper-screen-" + status), []
                     try:
                         with (
@@ -695,7 +720,9 @@ def paper_high_value_screen():
                     paper_ids = {
                         s.subject_id for s in prepared.subjects if isinstance(s, PaperSubject)
                     }
-                    assert paper_ids == ({paper_id} if status != "exclude" else set())
+                    assert paper_ids == (
+                        set() if status in {"exclude", "insufficient_validation"} else {paper_id}
+                    )
                     if status == "keep":
                         kept_inputs = prepared.analysis_inputs()
                     audit = validate_selection(
@@ -708,6 +735,10 @@ def paper_high_value_screen():
                     assert audit["usage"]["attempt"]["requests"] == (
                         2 if status in {"protocol_retry", "citation_reference_retry"} else 1
                     )
+                    if status == "insufficient_validation":
+                        assert audit["excluded_card_ids"] == [paper_id]
+                        assert audit["pending_card_ids"] == []
+                        assert audit["decisions"][0]["support"] == "insufficient"
                     if status == "protocol_retry":
                         journal = json.loads(
                             Path(

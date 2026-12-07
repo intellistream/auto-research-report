@@ -12,6 +12,7 @@ from sage_vllm_daily.agents.harness import Budget, HarnessError, LLMClient, Role
 from sage_vllm_daily.agents.tools import untrusted_source
 from sage_vllm_daily.contracts.base import Contract, NonEmptyText
 from sage_vllm_daily.contracts.paper_screening import (
+    LEGACY_KEEP_POLICY_SHA256,
     POLICY,
     POLICY_SHA256,
     POLICY_VERSION,
@@ -44,7 +45,7 @@ class Citation(Contract):
 class Judgment(Contract):
     status: Literal["keep", "exclude", "pending"]
     impact: Literal["material", "local", "unclear"]
-    support: Literal["direct", "partial"]
+    support: Literal["direct", "partial", "insufficient"]
     novelty: Literal["independent", "repeated", "unclear"]
     reason: NonEmptyText = Field(max_length=600)
     mechanism: NonEmptyText = Field(max_length=600)
@@ -53,7 +54,7 @@ class Judgment(Contract):
 
 
 OUTPUT_PROTOCOL = """只返回一个JSON对象，恰好8个键：status、impact、support、novelty、reason、mechanism、boundary、citations；不要代码块、前后说明或额外键。
-status仅keep/exclude/pending；impact仅material/local/unclear；support仅direct/partial；novelty仅independent/repeated/unclear。
+status仅keep/exclude/pending；impact仅material/local/unclear；support仅direct/partial/insufficient；novelty仅independent/repeated/unclear。
 reason、mechanism、boundary均为字符串，各自最多600个字符；reason和mechanism必须非空，明确结论的reason含中文且boundary非空。
 citations为数组，最多3项，不要求覆盖每一段来源；每项恰好source_ref、quote两个键。source_ref为给定的s编号且最多16字符；quote为8至1200字符的该段内连续原句。
 从最能支撑判断的方法、验证或边界原文中选择必要证据。引用保留原字符，不拼接、重排、添加省略号或改写空格、标点和TeX；不要添加citations_note等说明键。
@@ -156,6 +157,7 @@ def _judge(cid, candidate, config, history, directory):
     }
     prompt = POLICY + "\n" + OUTPUT_PROTOCOL
     calls, latest, last_error, feedback = [], None, None, []
+    retry_citations = []
     for attempt in range(1, 3):
         config = replace(config, max_tokens=min(config.max_tokens, 1536))
         with LLMClient(
@@ -163,6 +165,7 @@ def _judge(cid, candidate, config, history, directory):
         ) as client:
             raw = None
             literal_feedback = []
+            literal_context = []
             try:
                 response = client.complete(
                     "research",
@@ -184,7 +187,15 @@ def _judge(cid, candidate, config, history, directory):
                         },
                         {
                             "role": "user",
-                            "content": untrusted_source(json.dumps(wire, ensure_ascii=False), cid),
+                            "content": untrusted_source(
+                                json.dumps(
+                                    {**wire, "retry_citations": retry_citations}
+                                    if retry_citations
+                                    else wire,
+                                    ensure_ascii=False,
+                                ),
+                                cid,
+                            ),
                         },
                     ],
                     Budget(
@@ -207,6 +218,22 @@ def _judge(cid, candidate, config, history, directory):
                         literal_feedback = _literal_citation_feedback(
                             index, citation.source_ref, citation.quote, candidate
                         )
+                        if (
+                            literal_feedback
+                            and literal_feedback[0]["matched_source_count"]
+                            and not client.trace.contains_secret(citation.quote)
+                        ):
+                            detail = literal_feedback[0]
+                            literal_context = [
+                                {
+                                    "citation_index": index,
+                                    "selected_source_ref": detail["selected_source_ref"],
+                                    "quote": citation.quote,
+                                    "matched_source_refs": detail["matched_source_refs"],
+                                    "matched_source_count": detail["matched_source_count"],
+                                    "matches_truncated": detail["matches_truncated"],
+                                }
+                            ]
                         raise ValueError("paper_selection_citation_literal")
                     row["citations"].append(
                         {
@@ -223,6 +250,7 @@ def _judge(cid, candidate, config, history, directory):
             except ValidationError as error:
                 last_error = "ValidationError"
                 feedback = _validation_feedback(error)
+                retry_citations = []
             except (ValueError, HarnessError) as error:
                 last_error = (
                     str(error)
@@ -230,6 +258,7 @@ def _judge(cid, candidate, config, history, directory):
                     else type(error).__name__
                 )
                 feedback = literal_feedback
+                retry_citations = literal_context
             record = {
                 "attempt": attempt,
                 "trace": client.trace.records,
@@ -246,6 +275,30 @@ def _judge(cid, candidate, config, history, directory):
         if latest is not None:
             break
     return latest or _pending(cid, "模型回复或逐字来源绑定未通过，保留原失败记录待核。"), calls
+
+
+def _cache_location(state, cid, candidate, history_sha256, model_fingerprint):
+    """Prefer the current final, otherwise retain only a valid legacy keep."""
+    fingerprint = candidate_fingerprint(cid, candidate, history_sha256, model_fingerprint)
+    directory = state / fingerprint
+    if not (directory / "final.json").exists():
+        legacy = candidate_fingerprint(
+            cid,
+            candidate,
+            history_sha256,
+            model_fingerprint,
+            policy_sha256=LEGACY_KEEP_POLICY_SHA256,
+        )
+        legacy_directory = state / legacy
+        final_path = legacy_directory / "final.json"
+        if final_path.exists():
+            saved = json.loads(final_path.read_bytes())
+            if saved["decision"]["status"] == "keep":
+                if saved["fingerprint"] != legacy:
+                    raise ValueError("paper_screen_cache_fingerprint")
+                validate_decision(saved["decision"], candidate)
+                return legacy, legacy_directory, LEGACY_KEEP_POLICY_SHA256
+    return fingerprint, directory, POLICY_SHA256
 
 
 def _screen(
@@ -339,8 +392,9 @@ def _screen(
     input_ref = write(output / "inputs.json", inputs)
     decisions, journal_refs = [], []
     for cid, candidate in material.items():
-        fingerprint = candidate_fingerprint(cid, candidate, digest(prior), model_fp)
-        directory = state / fingerprint
+        fingerprint, directory, decision_policy = _cache_location(
+            state, cid, candidate, digest(prior), model_fp
+        )
         final_path = directory / "final.json"
         cached = False
         prior_usage = {"tokens": 0, "requests": 0, "seconds": 0}
@@ -401,6 +455,7 @@ def _screen(
         decisions.append(
             {
                 **row,
+                "decision_policy_sha256": decision_policy,
                 "input_fingerprint": fingerprint,
                 "source_sha256": candidate["source_sha256"],
                 "cache_hit": cached,
