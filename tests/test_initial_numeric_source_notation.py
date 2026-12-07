@@ -73,3 +73,90 @@ def test_quadratic_program_is_not_a_repeated_execution_count():
 def test_actual_execution_counts_remain_checked_even_next_to_quadratic_programming(claim):
     assert "2" in _numbers(claim)
     assert not _numbers(claim) <= _numbers("A bound-constrained quadratic program.")
+
+
+@pytest.mark.parametrize(
+    ("source", "claim"),
+    [
+        ("A block handles tens to hundreds of items.", "块处理数百个元素。"),
+        ("A step requires several hundred kernel launches.", "步骤需要数百次内核启动。"),
+        ("A batch contains hundreds of requests.", "批次包含几百个请求。"),
+        ("A batch contains a few hundred requests.", "批次包含上百个请求。"),
+        ("The change is -several hundred launches.", "变化为负数百次。"),
+        ("The change is - a few hundred launches.", "变化为负数百次。"),
+        ("The change is negative a few hundred launches.", "变化为负数百次。"),
+        ("The change is minus a few hundred launches.", "变化为负数百次。"),
+        ("The change is -several hundred launches.", "变化为负" + " " * 64 + "数百次。"),
+    ],
+)
+def test_approximate_hundreds_translation_keeps_the_same_quantity(source, claim):
+    assert _numbers(claim) <= _numbers(source)
+
+
+@pytest.mark.parametrize(
+    ("source", "claim"),
+    [
+        ("A step requires repeated kernel launches.", "步骤需要数百次内核启动。"),
+        ("A step requires one hundred kernel launches.", "步骤需要数百次内核启动。"),
+        ("A step requires two hundred kernel launches.", "步骤需要数百次内核启动。"),
+        ("The count is two hundreds.", "计数为数百个。"),
+        ("The count is 200 hundreds.", "计数为数百个。"),
+        ("A step requires hundreds of launches.", "步骤需要100次启动。"),
+        ("A step requires hundreds of launches.", "步骤需要1000次启动。"),
+        ("A step requires hundreds of launches.", "步骤需要百次启动。"),
+        ("A step requires hundreds of launches.", "步骤需要一百次启动。"),
+        ("A step requires hundreds of launches.", "步骤需要数千次启动。"),
+        ("A step requires hundreds of launches.", "变化为负数百次。"),
+        ("A step requires hundreds of launches.", "变化为负几百次。"),
+        ("A step requires hundreds of launches.", "变化为-数百次。"),
+        ("A step requires hundreds of launches.", "变化为- several hundred launches."),
+        ("The change is -several hundred launches.", "变化为数百次。"),
+        ("A step requires hundreds of thousands of launches.", "步骤需要数百次启动。"),
+        ("A step requires several hundred thousand launches.", "步骤需要数百次启动。"),
+        ("A step requires hundreds-of-thousands of launches.", "步骤需要数百次启动。"),
+        ("A step requires hundreds of launches.", "步骤需要数百万次启动。"),
+        ("The change is - a few hundred launches.", "变化为数百次。"),
+        ("The change is negative a few hundred launches.", "变化为数百次。"),
+        ("The change is minus a few hundred launches.", "变化为数百次。"),
+        ("The change is a few hundred launches.", "变化为负数百次。"),
+        ("The change is negative" + " " * 64 + "several hundred.", "变化为数百次。"),
+        ("The change is -" + " " * 64 + "a few hundred.", "变化为数百次。"),
+        ("The change is hundreds of launches.", "变化为负" + " " * 64 + "数百次。"),
+    ],
+)
+def test_approximate_hundreds_do_not_supply_missing_exact_signed_or_other_counts(source, claim):
+    assert not _numbers(claim) <= _numbers(source)
+
+
+@pytest.mark.parametrize("supported", [True, False])
+def test_initial_analysis_uses_the_same_hundreds_guard_and_bounded_repair(
+    snapshot, annotation, supported
+):
+    from test_research_agent import agent_for
+
+    from sage_vllm_daily.agents.research import InitialNumericError
+
+    source = (
+        "A step needs several hundred kernel launches. The change fuses operations."
+        if supported
+        else "A step needs repeated kernel launches. The change fuses operations."
+    )
+    event = snapshot.events[0].model_copy(update={"body": source})
+    annotation.update(
+        problem="步骤需要数百次内核启动。",
+        mechanism="融合计算操作。",
+        evidence_level="none",
+        performance_summary=None,
+        limitations=[],
+        evidence_quotes=[source],
+    )
+    repair = {"problem": annotation["problem"]}
+    agent, requests = agent_for(None, sequence=[annotation, repair, repair])
+    if supported:
+        assert agent.analyze(event).analysis.problem == annotation["problem"]
+        assert len(requests) == 1
+    else:
+        with pytest.raises(InitialNumericError):
+            agent.analyze(event)
+        assert len(requests) == 3
+        assert agent.trace.records[-1]["status"] == "rejected"
