@@ -14,7 +14,7 @@
 | --- | --- | --- | --- |
 | `RenderDraft` | 组稿 | `CollectCards` | `ReportReviewLoopOperator` |
 
-启用 `--daily-report` 时，上游为 [WriteReportCards](write-report-cards.md)，根报告继续按审查状态组织。最终十一章日报在 SaveRun 后另行组装，需要核查的条目按所属栏目排入正文并在条目末尾标注。
+启用 `--daily-report` 时，上游为 [WriteReportCards](write-report-cards.md)，根报告继续按审查状态组织。最终十一章日报在 SaveRun 后另行组装。2026-12-07 对照 PR #118：该独立阶段按 [Reader 回执与发布决定](../../contracts/daily-report.md#reader-回执与独立发布决定)守住实际入稿；显式启用 `isolate_reader_failures` 时只展示 ready 项并保留缺项。独立单次复审见 [validate-reader-once](../../daily-report-assembly.md#单次-pr-reader-复审)。这些不改变本算子的接口、草稿投影、接线或负责人。
 
 ## 职责与流程位置
 

@@ -127,7 +127,9 @@ INITIAL 恢复仍使用原 SAGE 图、缺失项分析和有效终态/reader 检�
 
 论文选证或关系引用绑定失败时，可查看 `reader-binding-failures.json` 的有界候选字段、原回复 SHA256 与长度、截断标记及所引来源定位摘要。该文件用于定位真实绑定失败，不是审核回执；原稿、失败状态及重试上限保持。
 
-若正文审稿仍报 `reader_review_disjoint_display_spans`，查看 `reader-delivery.json` 中相应初审及协议重试回执的 `display_span_diagnostics`，以及 Trace 中同阶段的 `reader_display_span_binding`。诊断仅记录可信目录的片段编号、字段、偏移和跨栏、逆序、重叠或跳过正文等失配类型；不记录正文或模型解释，不改变原审核和调用上限。尚未通过的回执仍须沿原 reader 检查点真实复审，不为增加诊断而改写正确稿件或补造错误标记。
+2026-12-07 对照 PR #118：当前 main 允许关键事实通过 `display_refs / display_bindings` 绑定多个独立 `DisplayAnchor`；合法跨栏边界或不相邻片段不再一律拒绝，具体顺序、结果字段、同来源及数值/设备约束见 [Reader 合同](../../docs/contracts/daily-report.md#展示多-span-与原文重绑)。非法选择仍可报 `reader_review_disjoint_display_spans`，可查看 `reader-delivery.json` 中的有界 `display_span_diagnostics` 和 Trace 的 `reader_display_span_binding`。诊断不记录正文或模型解释，不构成通过凭据，也不增加重试预算。
+
+指定 PR 的最小补丁及一次原 Reader 复审可用 [validate-reader-once CLI/API](../../docs/daily-report-assembly.md#单次-pr-reader-复审)，直接产生新检查点、`validate-reader-once.json`、`reader-receipts.json` 和 `publication-decisions.json` 等审计，不必为核实阻塞项重跑完整 `assemble-report`。该 CLI 只接受明确 PR Card 白名单，不处理论文或位置重判，不自动导出或发布。正式 release 须包含 PR #118 并先以服务用户检查命令可用；本文同步不表示服务器已升级，旧 release 能力以其实际源码和回执为准。
 
 正文已正确、但同来源的缓存位置需要重新核实时，可单独提交 `{"retry_placement_sha256": "<当前 placement 的 canonical JSON SHA256>"}`。摘要使用 UTF-8、`ensure_ascii=False`、排序键及紧凑分隔符计算；旧 placement 必须通过同来源摘要与位置字段完整性检查，引用仍由原 runtime 重放核验。该请求不能与 `fields`（含空值或无变化正文）或 `retry_error_code` 混用，只从新检查点移除匹配的位置缓存，保留原正文、正文审核和 draft SHA；纯位置批次还保留 `reader-entries.json` 原字节。未知卡片、错误摘要、无效或跨来源位置在写输出前拒绝。它不写入目标栏目或位置批准；后续仍由原 guidance 和 Flash 独立确认。已经 unconfirmed 的位置沿原恢复自然重试，不需要此请求。
 

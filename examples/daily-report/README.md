@@ -37,3 +37,54 @@ sage-daily assemble-report --input examples/daily-report/pending-input.json --re
 ```
 
 四项分别为一项普通工程、一项按标题暂列启动章的待核查工程、一项缺少分类与标题线索而暂列调度章的待核查工程，以及一项待核查论文。三个工程编号全部恰好填图一次，论文 P1 不填图；三项待核查正文均保留末尾核查标记。图下明确说明两项临时位置，不把填图当作分类确认或审查放行。正文不再追加环节定位第四行。冻结响应只验证程序交接及排版，不验证语义质量。
+
+## 单次 Reader 复审的完整离线样例
+
+2026-12-07 对照 PR #118 / `7633398`。`reader-once/` 是独立的合成 PR 检查点，不与上方组稿 `input.json / responses.json` 混用。Card 保留合成上游分析及 `escalated` 历史；冻结审核仅演示来源绑定、最小问题字段修订、逐告警解决及独立发表决定，不代表真实 PR 或模型语义质量。完整输入如下：
+
+| 文件 | 内容 |
+| --- | --- |
+| [cards.jsonl](reader-once/cards.jsonl) | 一张完整合成 Card，ID 为 `github:pull:vllm-project/vllm:67000` |
+| [checkpoint/reader-entries.json](reader-once/checkpoint/reader-entries.json) | 原始 draft 及 source hash |
+| [checkpoint/reader-delivery.json](reader-once/checkpoint/reader-delivery.json) | 先前 final、needs_revision 原生回执；final 优先于 draft |
+| [sources.json](reader-once/sources.json) | Card ID → source ID → 精确合成原文；离线模式无需采集包 |
+| [corrections.json](reader-once/corrections.json) | 该目标的旧 source/fields hash 及仅修改 problem 的补丁 |
+| [responses.json](reader-once/responses.json) | `validate-reader-once-responses/1` 回复，绑定原 cards 字节、来源及修订后四字段 |
+| [responses-budget.json](reader-once/responses-budget.json) | 同输入的冻结预算耗尽，演示不放行与退出码 2 |
+
+先创建 `outputs` 父目录；各输出目录必须不存在。在仓库根目录运行：
+
+```bash
+sage-daily validate-reader-once --input examples/daily-report/reader-once/cards.jsonl --reader-checkpoint examples/daily-report/reader-once/checkpoint --targets github:pull:vllm-project/vllm:67000 --corrections examples/daily-report/reader-once/corrections.json --sources examples/daily-report/reader-once/sources.json --responses examples/daily-report/reader-once/responses.json --output outputs/reader-once-ready
+sage-daily validate-reader-once --input examples/daily-report/reader-once/cards.jsonl --reader-checkpoint examples/daily-report/reader-once/checkpoint --targets github:pull:vllm-project/vllm:67000 --corrections examples/daily-report/reader-once/corrections.json --sources examples/daily-report/reader-once/sources.json --responses examples/daily-report/reader-once/responses-budget.json --output outputs/reader-once-budget
+```
+
+第一条期望退出码 **0**，单项从 `expert_required` 到 `ready`、Reader 从 `needs_revision` 到 `verified`，`patch_count=1`、`validation_calls=1`、`model_calls=0`、`replay_calls=1`。第二条期望退出码 **2**，单项 `retryable`、整批 `blocked`，`exit_reason=budget_exhausted`，历史告警仍未解决。两条均无网络/模型调用，原 Card 的 escalated 状态保持。每条成功落档都恰有 8 个文件：
+
+- `cards.jsonl`：输入原字节；`reader-entries.json`、`reader-delivery.json`：新检查点。
+- `reader-receipts.json`：`reader-receipt/1` 独立不可变回执；`publication-decisions.json`：`publication-decision/1` 整批和单项决定。
+- `source-review-corrections.json`：本次补丁；`validate-reader-once.json`：`validate-reader-once/1` 次数/哈希/状态审计；`responses.json`：该工具专用冻结回复。
+
+Python API 使用另一个新输出目录，直接返回上述审计：
+
+```python
+import json
+from pathlib import Path
+from sage_vllm_daily.daily_report.reader_once import validate_reader_once
+
+fixture = Path("examples/daily-report/reader-once")
+result = validate_reader_once(
+    fixture / "cards.jsonl", Path("outputs/reader-once-api"),
+    reader_checkpoint=fixture / "checkpoint",
+    targets=["github:pull:vllm-project/vllm:67000"],
+    corrections=fixture / "corrections.json",
+    sources_by_id=json.loads((fixture / "sources.json").read_text(encoding="utf-8")),
+    responses=fixture / "responses.json",
+)
+assert result["publication"]["status"] == "ready"
+assert result["items"]["github:pull:vllm-project/vllm:67000"]["model_calls"] == 0
+```
+
+空补丁 `fields={}` 可显式只复审；完整字段名、实时归档/模型模式、预算和输入互斥规则见[调用指南](../../docs/daily-report-assembly.md#单次-pr-reader-复审)。CLI 只有整批 ready 返回 0，其余决定和输入错误均返回 2；预检错误可能没有输出。非目标缺 delivery/receipt 且无独立回执时按缺记录阻止放行，不新增调用；现有回归见 `tests/test_validate_reader_once.py`，覆盖 missing/blocked 与输入原字节保留。此工具不生成 Word、概览或图，不加入 `examples/operators/run_examples.py` 的 `CASES`，也不增加 SAGE 节点。
+
+复核这些示例可运行 `python -m pytest tests/test_validate_reader_once.py tests/test_reader_publication.py tests/test_reader_multispan.py`；上述 CLI/API 也须实际执行，不能用测试通过替代示例验证。

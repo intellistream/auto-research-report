@@ -71,6 +71,8 @@ CLI 读取参数，调用 [orchestration/daily_report.py](../src/sage_vllm_daily
 
 论文直接写作在原有稿件审查通过后，额外请求一次独立关系核对，分别检查方法步骤、效果归属、比较双方。模型指定完整栏位，程序绑定该栏全部文字、原文精确引文及两侧哈希；三个维度均支持才能继续。矛盾或证据不足保留 `paper_relations` 回执并停止导出，manifest 的下一动作为 `review_paper_relations`。旧检查点缺少关系回执时保留合格草稿并重新核对；显式冻结响应重放不能跳过该要求。回执有效时可直接复用，不重复请求。该检查使用 review 角色的独立请求，不保证与写作模型相互独立，仍需人工发布审核。
 
+2026-12-07（PR #118）核对：直接写作在既有组稿阶段新增独立 Reader 放行守卫，最终按真实展示字段、来源、版本及上游历史计算 `PublicationDecision`，不是仅凭 Card 或 Reader 的状态放行。Python API `run_daily_report(..., direct_reader_writing=True, isolate_reader_failures=True)` 可只将 ready 项用于正文、概览和图，并明示其他缺项；隔离默认关闭，只是 API 参数，没有对应 CLI 开关。候选台账仍保留 pending，原 Card/历史/费用不变；部分就绪不代表整期可发布。单段和独立多段共用数值、设备对源核验，详见[Reader 合同](contracts/daily-report.md#展示多-span-与原文重绑)。新增的是组稿内部守卫与独立工具，不新增 SAGE 节点或连接，职责沿用[原登记](contributing/ownership.md)。
+
 证据计划若仅缺数字条件引用，第二次请求改为只选择缺口事实的引用补丁；事实、scope、原有引文和未报错项保留。程序只合并模型明确选择的引文并重新校验全部事实，每项仍限八条。模型不能删掉硬件条件来使检查通过。一次补引后仍缺证据、补丁越界或引用超限，保留 `needs_review` 和 `repair_evidence_plan`，不重跑整条写作流程。
 
 数字缺口的候选提示优先覆盖不同缺失值，再参考硬件等英文名称的重合，避免前五段都命中同一个常见数字。提示仍至多五段；未覆盖数字列入 `unhinted_numbers`，不自动选择引用或放宽绑定。`scripts/check_paper_citations.py --case fa3|mooncake` 可以用归档的固定版本HTML复跑两种受控漏引场景，仍属于开发检查。
@@ -83,6 +85,53 @@ CLI 读取参数，调用 [orchestration/daily_report.py](../src/sage_vllm_daily
 
 默认后端与 `--backend opencode-go` 均固定请求 OpenCode Go 的付费 `deepseek-v4.1-flash`，发送关闭思考的请求参数，凭据为 `OPENCODE_GO_API_KEY`。需要保留旧模型对照时显式选择 `--backend longcat`。若工作区限制了 DeepSeek，在 OpenCode Console 的 Settings › Privacy 中检查 Regions 是否允许 Global。若希望只消耗 Go 套餐额度，在 Go 页面关闭 Extra Usage。参见 [OpenCode Go 文档](https://opencode.ai/docs/console/go/)。
 
+## 单次 PR Reader 复审
+
+本节针对包含 PR #118 的当前 main，历史发布标签不因此增加此命令。`validate-reader-once` 对每个显式 PR Card 最多应用一次字段补丁、执行一次原 Reader 审核；不调用 writer、位置重判、章节分组、概览或 Word/图导出，也不自动循环修复。每目标默认总 token 预算 16384、时间预算 120 秒、工具调用为 0；模型请求禁用 rate-limit 自动重试。
+
+下面命令在仓库根目录执行，完整合成 fixture 位于 [examples/daily-report/reader-once](../examples/daily-report/README.md#单次-reader-复审的完整离线样例)，全程离线：
+
+```bash
+sage-daily validate-reader-once --input examples/daily-report/reader-once/cards.jsonl --reader-checkpoint examples/daily-report/reader-once/checkpoint --targets github:pull:vllm-project/vllm:67000 --corrections examples/daily-report/reader-once/corrections.json --sources examples/daily-report/reader-once/sources.json --responses examples/daily-report/reader-once/responses.json --output outputs/reader-once-ready
+```
+
+先创建 `outputs` 父目录，输出目录本身必须不存在且与所有输入目录分离。`--targets` 是非空、唯一的**完整 Card ID**列表，只接受 PR，不是裸 PR 编号或论文 ID。`corrections.json` 恰好覆盖这些目标，每项只能有 `source_hash`、`fields_hash`、`fields`：前者绑定当前完整来源包，后者绑定检查点 `final`（没有时取 draft）四字段；`fields` 只列实际变化的合法字段，空对象表示只复审。示例里的哈希均为真实 fixture 计算值，不能手填占位哈希用于生产。
+
+Python API 等价调用（返回审计 manifest，不返回报告路径）：
+
+```python
+import json
+from pathlib import Path
+from sage_vllm_daily.daily_report.reader_once import validate_reader_once
+
+fixture = Path("examples/daily-report/reader-once")
+manifest = validate_reader_once(
+    fixture / "cards.jsonl",
+    Path("outputs/reader-once-api"),
+    reader_checkpoint=fixture / "checkpoint",
+    targets=["github:pull:vllm-project/vllm:67000"],
+    corrections=fixture / "corrections.json",
+    sources_by_id=json.loads((fixture / "sources.json").read_text(encoding="utf-8")),
+    responses=fixture / "responses.json",
+)
+assert manifest["publication"]["status"] == "ready"
+assert manifest["model_calls"] == 0  # 冻结回复重放；每目标 replay_calls=1
+```
+
+真实归档模式用 `--source-collection COLLECTION --date YYYY-MM-DD` 替换 `--sources FILE`，用 `--model` 替换 `--responses FILE`，按需显式 `--backend opencode-go`，仍须沿用同批次 source hash。API 对应用 `source_collection=Path(...), day=date(...)` 代替 `sources_by_id`；`responses / client / config` 必须三选一，实时模式提供已有 `LLMClient` 或 `ModelConfig.for_report("opencode-go")`。来源集合与预冻结 sources 也必须二选一。旧检查点若按无限制上下文生成，才显式使用 `--no-limit-context` / `keep_limit_context=False` 匹配原来源，不借此掩盖哈希失配。模型参数不能与冻结响应混用。
+
+| 最小输入 | 要求 |
+| --- | --- |
+| `cards.jsonl` | 原始完整 v1/v2 Card，每张唯一；按原字节 SHA 绑定并复制到新档 |
+| `reader-entries.json`、`reader-delivery.json` | 检查点目录中的 JSON 对象；draft 带 `source_sha256` 与完整四字段，已有 final 优先；`reader-receipts.json` 可选 |
+| `corrections.json`、`--targets` | 明确的目标白名单、旧来源/字段哈希及最小补丁 |
+| 来源 | 完整、哈希验证的采集包及日期，或全部 checkpoint 条目的 `card_id → source_id → 原文` JSON |
+| 审核方式 | 实时模型，或独立 `validate-reader-once-responses/1` 冻结回复；不是组稿的 responses 格式 |
+
+成功写出新目录时固定有 8 个文件：`cards.jsonl`、`reader-entries.json`、`reader-delivery.json`、`reader-receipts.json`、`publication-decisions.json`、`source-review-corrections.json`、`validate-reader-once.json`、`responses.json`。其中审计为 `validate-reader-once/1`，记录每项旧/新 Reader 与发布状态、补丁数、审核/模型/重放次数、耗时和退出原因；发布决定与不可变回执另存。旧输入和检查点不覆盖；非目标保留，不新增审核调用，旧回执仍按当前来源和最终文字重新判定可否放行。
+
+CLI 在**整批** publication 为 `ready` 时返回 **0**；`partial / blocked` 返回 **2**，仍会保存上述完整审计。配置、输入、哈希或路径预检失败也返回 **2**，但不保证有输出目录，需同时查看 stderr 和产物是否存在。API 对运行后未就绪返回 manifest，对输入/路径错误抛 `ValueError / OSError` 等异常。缺记录的非目标项不会自动通过：审计可为 `old_reader_status=missing`、`new_reader_status=unverified`、`new_status=blocked`；详见[缺记录合同](contracts/daily-report.md#单次复审与缺记录)。取得 ready 只更新检查点，之后确需最终排版时再显式组稿；该命令不发布日报。
+
 ## 输出、失败与检查边界
 
 | 文件 | 用途 |
@@ -94,6 +143,8 @@ CLI 读取参数，调用 [orchestration/daily_report.py](../src/sage_vllm_daily
 | flow.svg / flow.png | 固定母版填号，2200×2100；全部展示工程条目唯一位置，待审核工程条目同样有唯一图号，论文无图号，空位置清空 |
 | model.trace.jsonl | 仅真实/注入模型模式产生的安全调用元数据和用量，无凭据或模型正文 |
 | reader-binding-failures.json | 仅选证或论文关系绑定失败时保存的有界结构化候选、原回复 SHA256/长度、截断标记与所选来源定位摘要；不是审核回执，不含完整模型回复、提示或 HTTP 内容 |
+| reader-receipts.json / publication-decisions.json | 启用 Reader 交付核对的组稿保存独立证据回执与单项/整批放行决定；不能用诊断替代 |
+| validate-reader-once.json | 仅单次复审工具产生的审计；该工具的 8 文件清单见上节，不产生 report.docx 或 flow |
 | titles.json | 每项原题、最终中文标题、完成状态与安全失败代码 |
 | manifest.json | 终态、执行阶段、检查结果、耗时、输入及产物哈希 |
 

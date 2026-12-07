@@ -1,0 +1,11 @@
+{
+  "github:pull:vllm-project/vllm:67000": {
+    "source_sha256": "8ea26df59aa4770a8b9f27167a0e679add3d251eae3c312895234b91c538e730",
+    "fields": {
+      "title_zh": "只传输缺失的缓存块",
+      "problem": "旧草稿问题仍待修复。",
+      "optimization": "发送端只传输接收端缺失的缓存块。",
+      "effects_and_limits": "接收端可以直接复用已有缓存块。"
+    }
+  }
+}
