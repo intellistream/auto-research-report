@@ -236,7 +236,6 @@ def pending_decision(cid, *, no_material=False):
 _LEGACY_PENDING_REASONS = frozenset(
     {
         "只有摘要或同版方法与验证材料不可用，不能按宣传判定价值。",
-        "模型回复或逐字来源绑定未通过，保留原失败记录待核。",
     }
 )
 
@@ -333,6 +332,9 @@ def _validate_journal(reference, fingerprint, base, bound=None, *, candidate=Non
     if (
         "reply_context" not in journal
         and not rebuilt_from_reply
+        and not calls
+        and expected_decision["reason"]
+        == pending_decision(recorded["card_id"], no_material=True)["reason"]
         and recorded["status"] == expected_decision["status"] == "pending"
         and isinstance(recorded.get("reason"), str)
         and recorded.get("reason") in _LEGACY_PENDING_REASONS

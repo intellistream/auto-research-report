@@ -140,6 +140,36 @@ def test_legacy_pending_journal_tampering_rejected(tmp_path, monkeypatch, change
         _validate_journal(ref, None, None, candidate=next(iter(inputs["candidates"].values())))
 
 
+@pytest.mark.parametrize(
+    ("no_material", "wrong_reason"),
+    [(True, LEGACY_FAILED_REASON), (False, LEGACY_NO_MATERIAL_REASON)],
+    ids=["no-material-with-failed-reason", "failed-with-no-material-reason"],
+)
+def test_legacy_pending_journal_crossed_reasons_rejected(
+    tmp_path, monkeypatch, no_material, wrong_reason
+):
+    path, audit, inputs, ref, journal = legacy_pending_journal(
+        tmp_path, monkeypatch, no_material=no_material
+    )
+    candidate = next(iter(inputs["candidates"].values()))
+    assert candidate["substantive_sources"] == (not no_material)
+    assert bool(journal["calls"]) == (not no_material)
+    validate(path)
+    audit["decisions"][0]["reason"] = journal["decision"]["reason"] = wrong_reason
+    journal_path = Path(ref["path"])
+    journal_path.write_bytes(canonical(journal))
+    ref["sha256"] = sha(journal_path.read_bytes())
+    for entry in audit["journal_refs"]:
+        if entry["path"] == ref["path"]:
+            entry["sha256"] = ref["sha256"]
+    audit["files_sha256"][ref["path"]] = ref["sha256"]
+    path.write_bytes(canonical(audit))
+    with pytest.raises(ValueError, match="^paper_selection_journal_reply_decision$"):
+        _validate_journal(ref, None, None, candidate=candidate)
+    with pytest.raises(ValueError, match="^paper_selection_journal_reply_decision$"):
+        validate(path)
+
+
 def test_new_pending_journal_reason_stays_strict(tmp_path, monkeypatch):
     path = original(tmp_path, monkeypatch, missing=(0,))
     audit, inputs = validate(path)
