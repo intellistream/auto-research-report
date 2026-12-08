@@ -314,6 +314,77 @@ def test_retained_normal_binding_rejects_tampering_in_scheduler_and_cli(
     assert run.state_path.read_bytes() == before and not generator.client.calls
 
 
+@pytest.mark.parametrize("with_unrelated_reader", [False, True])
+def test_cli_missing_retained_manifest_rejected_before_priority_recovery(
+    tmp_path, monkeypatch, with_unrelated_reader
+):
+    from sage_vllm_daily.contracts.paper_screening import reader_checkpoint_valid
+    from sage_vllm_daily.daily_report import cli as report_cli
+
+    run = retained_run(tmp_path, monkeypatch, count=1, prs=1)
+    before = run.state_path.read_bytes()
+    state = json.loads(before)
+    assert state["priority_plan"]["status"] == "selection_failed"
+    recovery, checksum, _ = recovery_file(
+        tmp_path / "approved-priority.json", run.state_path, state, selected=[]
+    )
+    (run.root / "manifest.json").unlink()
+    output = tmp_path / "rejected-cli"
+    command = [
+        "python",
+        "entrypoint.py",
+        "assemble-report",
+        "--date",
+        str(DAY),
+        "--input",
+        str(run.path),
+        "--source-collection",
+        str(run.archive),
+        "--output",
+        str(output),
+        "--model",
+        "--backend",
+        "opencode-go",
+        "--direct-reader-writing",
+        "--paper-selection-checkpoint",
+        str(run.selection),
+        "--paper-selection-sha256",
+        sha(run.selection.read_bytes()),
+        "--priority-plan-recovery",
+        str(recovery),
+        "--priority-plan-recovery-sha256",
+        checksum,
+        "--model-state-dir",
+        str(run.state_dir),
+    ]
+    if with_unrelated_reader:
+        reader = tmp_path / "foreign-reader"
+        fields = {
+            key: "Synthetic text"
+            for key in ("title_zh", "problem", "optimization", "effects_and_limits")
+        }
+        write(
+            reader / "reader-entries.json",
+            {"not-an-active-card": {"fields": fields, "source_sha256": "a" * 64}},
+        )
+        write(
+            reader / "reader-delivery.json",
+            {"not-an-active-card": {"receipt": {"source_sha256": "a" * 64}}},
+        )
+        assert reader_checkpoint_valid(reader)
+        command += ["--reader-checkpoint", str(reader)]
+    generator = OfflineHybrid(run.state_dir)
+    monkeypatch.setattr(report_cli, "personal_api_key", lambda config: "offline-test")
+    monkeypatch.setattr(report_cli, "report_generator", lambda *args, **kwargs: generator)
+
+    assert invoke(monkeypatch, command) == 2
+    manifest = json.loads((output / "manifest.json").read_bytes())
+    assert manifest["status"] == "failed" and manifest["stage"] == "input"
+    assert run.state_path.read_bytes() == before
+    assert json.loads(run.state_path.read_bytes())["priority_plan"]["status"] == "selection_failed"
+    assert not generator.client.calls and not generator.deep_client.calls
+
+
 @pytest.mark.parametrize("products", ["missing", "empty", "invalid", "valid"])
 def test_scheduler_only_forwards_real_reader_products(tmp_path, monkeypatch, products):
     run = retained_run(tmp_path, monkeypatch)

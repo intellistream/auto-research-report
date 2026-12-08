@@ -487,7 +487,6 @@ def run_command(args):
                     paper_selection_sha256=paper_checksum,
                     retained_cards_recovery=(
                         paper_selection is not None
-                        and args.reader_checkpoint is None
                         and json.loads(paper_selection.read_bytes()).get("mode") == "normal"
                     ),
                     priority_plan_recovery=priority_recovery,
