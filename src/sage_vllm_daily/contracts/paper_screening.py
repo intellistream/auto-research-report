@@ -4,6 +4,8 @@ import hashlib
 import json
 import math
 import re
+import stat
+from datetime import datetime
 from pathlib import Path
 from typing import Literal, TypedDict
 from urllib.parse import unquote, urlsplit
@@ -182,6 +184,17 @@ def _validate_journal(reference, fingerprint, base, bound=None):
     calls, billing = [], []
     for call in journal["calls"]:
         records = call["trace"]
+        _require(
+            all(
+                type(record.get("tokens", 0)) is int
+                and record.get("tokens", 0) >= 0
+                and type(record.get("elapsed_seconds", 0)) in (float, int)
+                and math.isfinite(record.get("elapsed_seconds", 0))
+                and record.get("elapsed_seconds", 0) >= 0
+                for record in records
+            ),
+            "usage_values",
+        )
         expected = {
             "tokens": sum(r.get("tokens", 0) for r in records),
             "requests": sum(r.get("kind") == "llm" for r in records),
@@ -264,11 +277,18 @@ def _read_ref(reference, base=None, *, bound=None):
         _require(base is not None, "relative_reference")
         path = (base / path).resolve()
         _require(path.is_relative_to(base.resolve()), "reference_escape")
+    _require(
+        not any(
+            part.is_symlink() or (hasattr(part, "is_junction") and part.is_junction())
+            for part in (path, *path.parents)
+        ),
+        "reference_symlink",
+    )
     if bound is not None:
         key = str(path.resolve())
         _require(bound[0].get(key) == reference["sha256"], "file_manifest_reference_missing")
         bound[1].add(key)
-    _require(not path.is_symlink() and path.is_file(), "reference_file")
+    _require(path.is_file() and stat.S_ISREG(path.stat().st_mode), "reference_file")
     raw = path.read_bytes()
     _require(sha(raw) == reference["sha256"], "reference_changed")
     return path, raw
@@ -311,6 +331,9 @@ def _verified_source_snapshot(
 ):
     _, raw = _read_ref(reference, base, bound=bound)
     snapshot = json.loads(raw)
+    _require(snapshot.get("schema_version") == "paper-screen-source-snapshot/1", "snapshot_schema")
+    if "source_version" in snapshot:
+        _require(snapshot["source_version"] == candidate["version"], "snapshot_version")
     _require(
         snapshot["card_id"] == f"arxiv:{candidate['arxiv_id']}@{candidate['version']}",
         "snapshot_identity",
@@ -367,6 +390,68 @@ def _verified_source_snapshot(
         result[sid] = item["text"]
         kinds[sid] = item["source_type"].removeprefix("arxiv_")
     return result, kinds
+
+
+def validate_material_usage(usage, candidate, base=None, *, bound=None):
+    """Check actual acquisition receipts, including unsuccessful response bodies."""
+    _require(
+        type(usage.get("http_requests", 0)) is int and usage.get("http_requests", 0) >= 0,
+        "acquisition_request_count",
+    )
+    if "acquisition_ref" not in usage:
+        return
+    _, raw = _read_ref(usage["acquisition_ref"], base, bound=bound)
+    receipts = json.loads(raw)
+    documents = usage.get("acquisition_documents", [])
+    _require(
+        isinstance(receipts, list) and len(receipts) == len(documents) == usage["http_requests"],
+        "acquisition_inventory",
+    )
+    for receipt, document in zip(receipts, documents, strict=True):
+        _, body = _read_ref(document["raw_ref"], base, bound=bound)
+        expected = (
+            f"https://arxiv.org/{document['format']}/{candidate['arxiv_id']}{candidate['version']}"
+        )
+        _require(
+            document["format"] in {"html", "pdf"}
+            and receipt == document["acquisition"]
+            and receipt["requested_url"] == expected
+            and receipt["final_url"] in {None, expected}
+            and receipt["versioned_id"] == candidate["arxiv_id"] + candidate["version"]
+            and receipt["source_version"] == candidate["version"]
+            and receipt["body_sha256"] == sha(body)
+            and receipt["body_bytes"] == len(body)
+            and receipt["redirects"] == [],
+            "acquisition_binding",
+        )
+        started, finished = (
+            datetime.fromisoformat(receipt[key]) for key in ("started_at_utc", "finished_at_utc")
+        )
+        _require(
+            started.utcoffset() is not None
+            and finished.utcoffset() is not None
+            and started <= finished,
+            "acquisition_time",
+        )
+        _require(
+            (receipt["http_status"] == 200 and receipt["error"] is None)
+            or isinstance(receipt["error"], str),
+            "acquisition_status",
+        )
+
+
+def supplement_omissions(snapshot):
+    proof = snapshot.get("original_supplement_proof", {})
+    omitted = set(proof.get("omitted_source_selections", []))
+    if "physical_page_count" in proof:
+        url = proof["acquisition"]["requested_url"]
+        selected = set(proof["selected_physical_pages"])
+        omitted.update(
+            url + f"#page={n}"
+            for n in range(1, proof["physical_page_count"] + 1)
+            if n not in selected
+        )
+    return omitted
 
 
 def validate_decision(decision, candidate):
@@ -509,6 +594,7 @@ def validate_selection(
         for name, checksum in reader_ref["files_sha256"].items():
             _read_ref({"path": str(root / name), "sha256": checksum}, bound=bound)
     for cid, candidate in candidates.items():
+        validate_material_usage(candidate.get("material_usage", {}), candidate, base, bound=bound)
         match = _PAPER.fullmatch(cid)
         _require(
             match
@@ -546,6 +632,31 @@ def validate_selection(
             )
             allowed.update(extra)
             kinds.update(extra_kinds)
+        supplement_omitted = set()
+        for ref in candidate.get("source_proof_refs", []):
+            _, snapshot_raw = _read_ref(ref, base, bound=bound)
+            snapshot = json.loads(snapshot_raw)
+            supplement_omitted.update(supplement_omissions(snapshot))
+        _require(
+            candidate.get("omitted_source_ids")
+            == sorted(
+                (
+                    {
+                        sid
+                        for sid in allowed
+                        if audit["mode"] == "normal" or kinds[sid] != "abstract"
+                    }
+                    - set(candidate["sources"])
+                )
+                | supplement_omitted
+            ),
+            "source_inventory_omitted",
+        )
+        _require(
+            candidate.get("substantive_sources")
+            == any(kinds.get(sid) != "abstract" for sid in candidate["sources"]),
+            "source_inventory_substantive",
+        )
         _require(
             all(
                 sid in allowed and allowed[sid] == text
@@ -634,6 +745,9 @@ def validate_selection(
             )
         if row["status"] != "pending":
             _require(expected_usage["cumulative"]["requests"] > 0, "judgment_never_ran")
+            _require(
+                (current[-1] if current else old[-1])["usage"]["requests"] > 0, "judgment_never_ran"
+            )
             _, final_raw = _read_ref(row["final_ref"], base, bound=bound)
             final = json.loads(final_raw)
             _require(

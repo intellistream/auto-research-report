@@ -1,6 +1,7 @@
 """Real SAGE paper-value MapFunction and its shared, source-bound decision engine."""
 
 import json
+import time
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Literal
@@ -59,6 +60,7 @@ reason、mechanism、boundary均为字符串，各自最多600个字符；reason
 citations为数组，最多3项，不要求覆盖每一段来源；每项恰好source_ref、quote两个键。source_ref为给定的s编号且最多16字符；quote为8至1200字符的该段内连续原句。
 从最能支撑判断的方法、验证或边界原文中选择必要证据。引用保留原字符，不拼接、重排、添加省略号或改写空格、标点和TeX；不要添加citations_note等说明键。
 这些只是既有输出格式限制，不改变三维标准；证据不足或结论不确定时仍保持pending，不为凑格式伪造证据或强行保留。"""
+OUTPUT_PROTOCOL += "\n当omitted_source_count>0时，存在未展示材料，严禁选择support=insufficient；pending是合法且允许的输出。"
 
 
 def _validation_feedback(error):
@@ -142,7 +144,17 @@ def _pending(cid, reason):
     }
 
 
-def _judge(cid, candidate, config, history, directory):
+def _judge(
+    cid,
+    candidate,
+    config,
+    history,
+    directory,
+    *,
+    max_attempts=2,
+    deadline=None,
+    previous_error=None,
+):
     refs = {f"s{i}": sid for i, sid in enumerate(candidate["source_order"], 1)}
     wire = {
         "paper_id": cid,
@@ -156,9 +168,25 @@ def _judge(cid, candidate, config, history, directory):
         "history": history,
     }
     prompt = POLICY + "\n" + OUTPUT_PROTOCOL
-    calls, latest, last_error, feedback = [], None, None, []
+    safe_errors = {
+        "paper_selection_insufficient_omitted_material",
+        "paper_selection_citation_literal",
+        "paper_selection_citation_source",
+        "ValidationError",
+        "_InvalidFinalJSON",
+    }
+    calls, latest, last_error, feedback = (
+        [],
+        None,
+        previous_error if previous_error in safe_errors else None,
+        [],
+    )
+    wire["verified_source_refs"] = list(refs)
     retry_citations = []
-    for attempt in range(1, 3):
+    for attempt in range(1, max_attempts + 1):
+        remaining = min(120, deadline - time.monotonic()) if deadline is not None else 120
+        if remaining < 0.05:
+            break
         config = replace(config, max_tokens=min(config.max_tokens, 1536))
         with LLMClient(
             config, roles={"research": RoleConfig(temperature=0, json_object=True)}
@@ -202,9 +230,10 @@ def _judge(cid, candidate, config, history, directory):
                         "paper-high-value:" + cid,
                         max_tokens=30000,
                         max_tool_calls=0,
-                        max_seconds=120,
+                        max_seconds=remaining,
                     ),
                     require_json=True,
+                    **({"retry_rate_limit": False} if max_attempts == 1 else {}),
                 )
                 raw = response.message["content"]
                 answer = Judgment.model_validate_json(raw)
@@ -301,6 +330,102 @@ def _cache_location(state, cid, candidate, history_sha256, model_fingerprint):
     return fingerprint, directory, POLICY_SHA256
 
 
+def screen_one_candidate(
+    cid,
+    candidate,
+    *,
+    fingerprint,
+    directory,
+    config,
+    history,
+    prior_refs=(),
+    superseded_refs=(),
+    decision_policy=POLICY_SHA256,
+    max_attempts=2,
+    deadline=None,
+    recover=False,
+    previous_error=None,
+):
+    """Shared single-paper judgment, immediate journal seal and historical ledger."""
+    from sage_vllm_daily.contracts.paper_screening import _usage_sum, _validate_journal
+
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    prior_refs, superseded_refs = list(prior_refs), list(superseded_refs)
+    paths = [ref["path"] for ref in [*prior_refs, *superseded_refs]]
+    if len(paths) != len(set(paths)):
+        raise ValueError("paper_selection_duplicate_usage_journal")
+    prior = [_validate_journal(ref, fingerprint, None) for ref in prior_refs]
+    prior += [_validate_journal(ref, None, None) for ref in superseded_refs]
+    final_path = directory / "final.json"
+    current_path = directory / f"attempt-{len(prior_refs) + 1:04}.json"
+    cached = final_path.exists() and not recover
+    current_ref, final_ref = None, None
+    if recover and current_path.exists():
+        current_ref = {"path": str(current_path), "sha256": sha(current_path.read_bytes())}
+        journal = _validate_journal(current_ref, fingerprint, None)
+        row = validate_decision(journal["decision"], candidate)
+        calls = journal["calls"]
+    elif cached:
+        saved = json.loads(final_path.read_bytes())
+        if saved["fingerprint"] != fingerprint:
+            raise ValueError("paper_screen_cache_fingerprint")
+        row, calls = validate_decision(saved["decision"], candidate), []
+    else:
+        if not candidate["substantive_sources"]:
+            row, calls = _pending(cid, "只有摘要或同版方法与验证材料不可用，保持待核。"), []
+        else:
+            row, calls = _judge(
+                cid,
+                candidate,
+                config,
+                history,
+                directory,
+                max_attempts=max_attempts,
+                deadline=deadline,
+                previous_error=previous_error,
+            )
+        current_ref = write(
+            current_path,
+            {
+                "fingerprint": fingerprint,
+                "decision": row,
+                "calls": calls,
+                "usage": _usage_sum([call["usage"] for call in calls]),
+                "billing": billing_sum([call["billing"] for call in calls]),
+            },
+        )
+    if row["status"] != "pending":
+        final_ref = (
+            {"path": str(final_path), "sha256": sha(final_path.read_bytes())}
+            if cached
+            else write(final_path, {"fingerprint": fingerprint, "decision": row})
+        )
+    usage = {
+        "prior": _usage_sum([j["usage"] for j in prior]),
+        "attempt": _usage_sum([call["usage"] for call in calls]),
+    }
+    billing = {
+        "prior": billing_sum([j["billing"] for j in prior]),
+        "attempt": billing_sum([call["billing"] for call in calls]),
+    }
+    for ledger, total in ((usage, _usage_sum), (billing, billing_sum)):
+        ledger["cumulative"] = total(list(ledger.values()))
+    return {
+        **row,
+        "decision_policy_sha256": decision_policy,
+        "input_fingerprint": fingerprint,
+        "source_sha256": candidate["source_sha256"],
+        "cache_hit": cached,
+        "attempt_journal_refs": [current_ref] if current_ref else [],
+        "final_ref": final_ref,
+        "usage": usage,
+        "billing": billing,
+        "cache_lineage": prior_refs,
+        "superseded_usage_refs": superseded_refs,
+    }
+
+
 def _screen(
     items,
     *,
@@ -395,9 +520,6 @@ def _screen(
         fingerprint, directory, decision_policy = _cache_location(
             state, cid, candidate, digest(prior), model_fp
         )
-        final_path = directory / "final.json"
-        cached = False
-        prior_usage = {"tokens": 0, "requests": 0, "seconds": 0}
         directory.mkdir(parents=True, exist_ok=True)
         old = sorted(directory.glob("attempt-*.json"))
         superseded = []
@@ -406,71 +528,21 @@ def _screen(
                 previous = json.loads(path.read_bytes())
                 if previous["decision"]["card_id"] == cid:
                     superseded.append(path)
-        prior_billing = []
-        for path in [*old, *superseded]:
-            previous = json.loads(path.read_bytes())
-            prior_billing.append(previous["billing"])
-            for key in prior_usage:
-                prior_usage[key] += previous["usage"][key]
-        if final_path.exists():
-            saved = json.loads(final_path.read_bytes())
-            if saved["fingerprint"] != fingerprint:
-                raise ValueError("paper_screen_cache_fingerprint")
-            row = validate_decision(saved["decision"], candidate)
-            calls, cached = [], True
-        elif not candidate["substantive_sources"]:
-            row, calls = (
-                _pending(cid, "只有摘要或同版方法与验证材料不可用，不能按宣传判定价值。"),
-                [],
-            )
-        else:
-            row, calls = _judge(cid, candidate, config, prior, directory)
-        attempt_usage = {key: sum(call["usage"][key] for call in calls) for key in prior_usage}
-        billing = {
-            "prior": billing_sum(prior_billing),
-            "attempt": billing_sum([call["billing"] for call in calls]),
-        }
-        billing["cumulative"] = billing_sum(list(billing.values()))
-        attempt_refs = []
-        final_ref = None
-        if not cached:
-            log_ref = write(
-                directory / f"attempt-{len(old) + 1:04}.json",
-                {
-                    "fingerprint": fingerprint,
-                    "decision": row,
-                    "calls": calls,
-                    "usage": attempt_usage,
-                    "billing": billing["attempt"],
-                },
-            )
-            journal_refs.append(log_ref)
-            attempt_refs.append(log_ref)
-            if row["status"] != "pending":
-                final_ref = write(final_path, {"fingerprint": fingerprint, "decision": row})
-        else:
-            final_ref = {"path": str(final_path), "sha256": sha(final_path.read_bytes())}
-            journal_refs.append(final_ref)
-        cumulative = {key: prior_usage[key] + attempt_usage[key] for key in prior_usage}
-        decisions.append(
-            {
-                **row,
-                "decision_policy_sha256": decision_policy,
-                "input_fingerprint": fingerprint,
-                "source_sha256": candidate["source_sha256"],
-                "cache_hit": cached,
-                "attempt_journal_refs": attempt_refs,
-                "final_ref": final_ref,
-                "usage": {"prior": prior_usage, "attempt": attempt_usage, "cumulative": cumulative},
-                "billing": billing,
-                "superseded_usage_refs": [
-                    {"path": str(path), "sha256": sha(path.read_bytes())} for path in superseded
-                ],
-                "cache_lineage": [
-                    {"path": str(path), "sha256": sha(path.read_bytes())} for path in old
-                ],
-            }
+        row = screen_one_candidate(
+            cid,
+            candidate,
+            fingerprint=fingerprint,
+            directory=directory,
+            config=config,
+            history=prior,
+            decision_policy=decision_policy,
+            prior_refs=[{"path": str(path), "sha256": sha(path.read_bytes())} for path in old],
+            superseded_refs=[
+                {"path": str(path), "sha256": sha(path.read_bytes())} for path in superseded
+            ],
         )
+        journal_refs.extend(row["attempt_journal_refs"] or [row["final_ref"]])
+        decisions.append(row)
     selected = sorted(row["card_id"] for row in decisions if row["status"] == "keep")
     pending = sorted(row["card_id"] for row in decisions if row["status"] == "pending")
     audit = {

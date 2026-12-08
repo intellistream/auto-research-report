@@ -2,6 +2,18 @@
 
 执行定义在 `contracts/paper_screening.py`，纯标准库校验器供原生成器和隔离部署验收共用。选择记录是独立发表取材凭据，原 Card、相关性和事实审核凭据继续保留。
 
+## 单次增量补筛（仍为 `/1`）
+
+`resolve-paper-screen-once` 接收旧 `selection.json` 及精确 SHA，仅处理原 pending 的唯一子集。未传 `--card-id` 时按 ID 排序处理全部 pending；已裁决候选和未点名 pending 的 candidate、decision、历史费用及引用逐字段保留。输出必须是 data root 内的新目录，所有输入引用及父路径均禁止符号链接，并使用原 scheduler 的 `data-root/generator.lock` 锁域。
+
+每篇最多一个模型请求，显式关闭 429 重试，来源、PDF 子进程和模型共用有限正数的总预算（默认 300 秒，上限 600 秒）。每篇先原子封存 journal，再发布汇总。中断操作的 journal 从同日操作状态恢复，不再次付费；正常完成后再次补筛须显式指定新输出目录。来源未变时旧 journal 进入 `cache_lineage`；补抓改变指纹时进入 `superseded_usage_refs`，引用不得重复。
+
+`selection.json` 继续保存整份档案的历史总账；不能把继承行的 attempt 用量清零来表示本轮费用。独立 `resolve-paper-screen-once.json` 绑定旧/新 selection SHA、目标及实际处理集合、保留行摘要、deadline、`new_request_count`、`new_billing` 和 `new_http_requests`。`validate_resolve_receipt` 检查继承零漂移及新增账本。剩余 pending 合法封存但 CLI 返回 2；只有 pending 为空才 complete 并返回 0。此命令不会生成 Reader 或日报。
+
+显式 `--refresh-sources missing` 只补缺实质正文的目标：先精确版本 HTML，缺失或无正文再取同版 PDF；每篇最多 6 次来源请求、至少 3 秒节流和 8 MB 总字节上限。PDF 用现有 `arxiv_pdf.read_pages` 在受限子进程解析全部物理页（最多 200 页、最多 20 秒且不超过剩余预算），超时杀死并回收子进程。URL、重定向、版本戳、标题、正文、receipt 和 parser 均核验；来源错误版本、跳转或标题不符硬拒绝。
+
+新快照显式记录任意 `source_version=vN`，验证只重放已封存字节。相同正文/parser/选择库存复用零 HTTP；相同版本 URL 的正文漂移保留两代快照并硬报 source drift。全部可读节、表或页构成库存，预算只选择整段；未展示库存及旧 supplement 的未选节/物理页必须保留在 omitted 中。`omitted_source_count>0` 时禁止 insufficient，仍允许 pending；逐字引文、8 键 schema 及原 v1 source-review 规则均保持。
+
 ## 集合与版本
 
 记录保存 `day`、`mode`、`status`，以及 `eligible_card_ids`、`archive_paper_ids`、`required_native_ids`、`selected_card_ids`、`excluded_card_ids` 和 `pending_card_ids`。候选必须逐篇覆盖、互斥、无重复，入选/排除/待核三集合恰好覆盖候选。版本、归档证据、策略、模型和历史上下文均参与指纹绑定。

@@ -6,10 +6,10 @@ import io
 import re
 
 
-def read_pages(body: bytes, fragments: list[str]):
+def read_pages(body: bytes, fragments: list[str] | None, *, max_pages: int | None = None):
     if not body.startswith(b"%PDF-"):
         raise ValueError("Source PDF has no PDF header")
-    if (
+    if fragments is not None and (
         not isinstance(fragments, list)
         or not fragments
         or any(
@@ -27,6 +27,10 @@ def read_pages(body: bytes, fragments: list[str]):
     reader = pypdf.PdfReader(io.BytesIO(body))
     if reader.is_encrypted or not reader.pages:
         raise ValueError("PDF source is encrypted or has no pages")
+    if max_pages is not None and len(reader.pages) > max_pages:
+        raise ValueError("PDF physical page budget exceeded")
+    if fragments is None:
+        fragments = [f"page={number}" for number in range(1, len(reader.pages) + 1)]
     numbers = [int(fragment.removeprefix("page=")) for fragment in fragments]
     if any(number > len(reader.pages) for number in numbers):
         raise ValueError("Selected physical PDF page is missing")
@@ -50,3 +54,28 @@ def read_pages(body: bytes, fragments: list[str]):
             "metadata_title": metadata_title or "",
         },
     )
+
+
+def _worker():
+    """Private bounded subprocess entry point; the parent enforces wall time."""
+    import json
+    import os
+    import sys
+    from pathlib import Path
+
+    if os.name != "nt":
+        import resource
+
+        resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
+        resource.setrlimit(resource.RLIMIT_AS, (768 * 1024**2, 768 * 1024**2))
+    try:
+        result = {
+            "result": read_pages(Path(sys.argv[1]).read_bytes(), None, max_pages=int(sys.argv[3]))
+        }
+    except Exception as error:
+        result = {"error": type(error).__name__}
+    Path(sys.argv[2]).write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    _worker()

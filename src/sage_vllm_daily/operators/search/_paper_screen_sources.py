@@ -1,6 +1,10 @@
 """Independent version-pinned paper material, without modifying INITIAL evidence."""
 
+import copy
 import json
+import os
+import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -13,6 +17,7 @@ from sage_vllm_daily.contracts.paper_screening import (
     paper_identity,
     sha,
     source_digest,
+    supplement_omissions,
 )
 
 
@@ -23,8 +28,16 @@ def write(path, value):
         if path.read_bytes() != raw:
             raise ValueError("paper_screen_immutable_artifact_changed")
     else:
-        with path.open("xb") as stream:
-            stream.write(raw)
+        descriptor, temporary = tempfile.mkstemp(prefix=".seal-", dir=path.parent)
+        try:
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+            # Publish without replacing an existing immutable artifact.
+            os.link(temporary, path)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
     return {"path": str(path.resolve()), "sha256": sha(raw)}
 
 
@@ -249,6 +262,11 @@ def candidates(
             if used + len(sid) + len(text) <= 48000:
                 selected[sid] = text
                 used += len(sid) + len(text)
+        supplement_omitted = {
+            locator
+            for ref in proofs
+            for locator in supplement_omissions(json.loads(Path(ref["path"]).read_bytes()))
+        }
         result[cid] = {
             "arxiv_id": event["arxiv_id"],
             "version": event["version"],
@@ -261,7 +279,7 @@ def candidates(
             "candidate_sha256": digest(row),
             "source_proof_refs": proofs,
             "substantive_sources": any(kinds[sid] != "abstract" for sid in selected),
-            "omitted_source_ids": sorted(set(source) - set(selected)),
+            "omitted_source_ids": sorted((set(source) - set(selected)) | supplement_omitted),
             "material_usage": material_usage,
             "material_error": material_error,
         }
@@ -276,6 +294,234 @@ def arxiv_error_types():
     return (ArxivError, ValueError, OSError, httpx.HTTPError)
 
 
+def refresh_fixed_version_sources(
+    candidate,
+    *,
+    directory,
+    deadline,
+    max_source_requests=6,
+    force=False,
+    source_snapshot_replay=None,
+):
+    """Return a new candidate; immutable source generations are reusable offline."""
+    from sage_vllm_daily.lookup import arxiv
+
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    if list(directory.glob("source-drift-*.json")):
+        raise ValueError("paper_screen_source_drift: source drift requires review")
+    cid = paper_identity(candidate)
+    replay = source_snapshot_replay or make_source_snapshot_replay(deadline=deadline)
+    existing = sorted(directory.glob("fixed-source-*.json"))
+    references = []
+    for path in existing:
+        ref = {"path": str(path.resolve()), "sha256": sha(path.read_bytes())}
+        _verified_source_snapshot(ref, candidate, None, source_snapshot_replay=replay)
+        references.append(ref)
+    requests = 0
+    if references and not force:
+        proof = references[-1]
+    else:
+        integrity_error = None
+        try:
+            acquired = arxiv.fetch_fixed_version_sources(
+                candidate["arxiv_id"],
+                candidate["version"],
+                candidate["title"],
+                deadline=deadline,
+                max_requests=max_source_requests,
+            )
+        except arxiv.ArxivSourceIntegrityError as error:
+            if not hasattr(error, "acquired"):
+                raise
+            acquired, integrity_error = error.acquired, error
+        requests = acquired["http_requests"]
+        # Every response, including failures, has its own body and acquisition receipt.
+        receipt_generation = digest(acquired["receipts"])
+        receipts = write(directory / f"acquisition-{receipt_generation}.json", acquired["receipts"])
+        documents, acquisition_documents = [], []
+        for document in acquired["documents"]:
+            acquisition = document["acquisition"]
+            path = directory / (acquisition["body_sha256"] + "." + document["format"])
+            if path.exists() and path.read_bytes() != document["body"]:
+                raise ValueError("paper_screen_snapshot_body_changed")
+            if not path.exists():
+                with path.open("xb") as stream:
+                    stream.write(document["body"])
+            acquisition_documents.append(
+                {
+                    "format": document["format"],
+                    "acquisition": acquisition,
+                    "raw_ref": {"path": str(path.resolve()), "sha256": sha(document["body"])},
+                }
+            )
+            if acquisition["error"] is None:
+                documents.append(
+                    {
+                        "format": document["format"],
+                        "acquisition": acquisition,
+                        "raw_ref": {"path": str(path.resolve()), "sha256": sha(document["body"])},
+                        "http_receipts_ref": receipts,
+                        "parser": document["parser"],
+                    }
+                )
+        if integrity_error is not None:
+            raise integrity_error
+        material_usage = {
+            "http_requests": requests,
+            "acquisition_ref": receipts,
+            "acquisition_documents": acquisition_documents,
+        }
+        if not acquired["items"]:
+            result = copy.deepcopy(candidate)
+            result["material_usage"] = material_usage
+            return result, {"new_http_requests": requests, "source_unavailable": True}
+        snapshot = {
+            "schema_version": "paper-screen-source-snapshot/1",
+            "source_version": candidate["version"],
+            "card_id": cid,
+            "title": candidate["title"],
+            "runtime_extraction_verified": True,
+            "parser": "fixed-version-full-inventory/1",
+            "documents": documents,
+            "items": [item.model_dump(mode="json") for item in acquired["items"]],
+        }
+        generation = digest(snapshot)
+        proof = write(directory / f"fixed-source-{generation}.json", snapshot)
+        _verified_source_snapshot(proof, candidate, None, source_snapshot_replay=replay)
+        old_bodies = {
+            d["acquisition"]["requested_url"]: d["acquisition"]["body_sha256"]
+            for ref in references
+            for d in json.loads(Path(ref["path"]).read_bytes())["documents"]
+        }
+        if any(
+            d["acquisition"]["requested_url"] in old_bodies
+            and old_bodies[d["acquisition"]["requested_url"]] != d["acquisition"]["body_sha256"]
+            for d in documents
+        ):
+            write(directory / f"source-drift-{generation}.json", {"old": references, "new": proof})
+            raise ValueError("paper_screen_source_drift: source drift")
+    if requests == 0:
+        material_usage = {"http_requests": 0, "cached_source": True}
+    more, kinds = _verified_source_snapshot(proof, candidate, None, source_snapshot_replay=replay)
+    result = copy.deepcopy(candidate)
+    # Preserve the original abstract and previously bound units in their original order.
+    sources = {sid: candidate["sources"][sid] for sid in candidate["source_order"]}
+    all_kinds = dict(candidate["source_kinds"])
+    sources.update(more)
+    all_kinds.update(kinds)
+    selected, used = {}, 0
+    for sid, text in sources.items():
+        if all_kinds[sid] == "abstract" or used + len(sid) + len(text) <= 48000:
+            selected[sid] = text
+            used += len(sid) + len(text)
+    omitted = (set(candidate["omitted_source_ids"]) | (set(sources) - set(selected))) - set(
+        selected
+    )
+    result.update(
+        sources=selected,
+        source_order=list(selected),
+        source_kinds={sid: all_kinds[sid] for sid in selected},
+        source_sha256=source_digest(selected),
+        source_proof_refs=list(
+            {ref["path"]: ref for ref in [*candidate["source_proof_refs"], proof]}.values()
+        ),
+        substantive_sources=any(all_kinds[sid] != "abstract" for sid in selected),
+        omitted_source_ids=sorted(omitted),
+        material_error=None,
+        material_usage=material_usage,
+    )
+    return result, {"new_http_requests": requests, "cached_source": requests == 0}
+
+
+def validate_refreshed_candidate(original, candidate, *, data_root=None, deadline=None):
+    """Revalidate interrupted staging before any model sees its source text."""
+    mutable = {
+        "sources",
+        "source_order",
+        "source_kinds",
+        "source_sha256",
+        "source_proof_refs",
+        "substantive_sources",
+        "omitted_source_ids",
+        "material_usage",
+        "material_error",
+    }
+    if set(original) != set(candidate) or any(
+        original[k] != candidate[k] for k in set(original) - mutable
+    ):
+        raise ValueError("paper_screen_resolve_candidate_identity")
+    original_proofs = {ref["path"]: ref for ref in original["source_proof_refs"]}
+    candidate_proofs = {ref["path"]: ref for ref in candidate["source_proof_refs"]}
+    if len(candidate_proofs) != len(candidate["source_proof_refs"]) or any(
+        candidate_proofs.get(k) != v for k, v in original_proofs.items()
+    ):
+        raise ValueError("paper_screen_resolve_candidate_proofs")
+    allowed = {sid: original["sources"][sid] for sid in original["source_order"]}
+    kinds = dict(original["source_kinds"])
+    from sage_vllm_daily.orchestration.source_review import _fulltext_title, read_source_supplement
+
+    for ref in candidate["source_proof_refs"]:
+        if data_root is not None:
+            if not Path(ref["path"]).resolve().is_relative_to(data_root):
+                raise ValueError("paper_screen_path_outside_data_root")
+        snapshot = json.loads(Path(ref["path"]).read_bytes())
+        if data_root is not None:
+            for reference in [
+                ref,
+                *[
+                    d[key]
+                    for d in snapshot["documents"]
+                    for key in ("raw_ref", "http_receipts_ref")
+                    if key in d
+                ],
+            ]:
+                if not Path(reference["path"]).resolve().is_relative_to(data_root):
+                    raise ValueError("paper_screen_path_outside_data_root")
+        extra, extra_kinds = _verified_source_snapshot(
+            ref,
+            candidate,
+            None,
+            source_snapshot_replay=make_source_snapshot_replay(
+                deadline=deadline,
+                source_supplement_reader=read_source_supplement,
+                title_normalizer=_fulltext_title,
+            ),
+        )
+        if ref["path"] not in original_proofs:
+            allowed.update(extra)
+            kinds.update(extra_kinds)
+    selected, used = {}, 0
+    for sid, text in allowed.items():
+        if kinds[sid] == "abstract" or used + len(sid) + len(text) <= 48000:
+            selected[sid] = text
+            used += len(sid) + len(text)
+    omitted = sorted(
+        (set(original["omitted_source_ids"]) | (set(allowed) - set(selected))) - set(selected)
+    )
+    if (
+        candidate["sources"] != selected
+        or candidate["source_order"] != list(selected)
+        or candidate["source_kinds"] != {sid: kinds[sid] for sid in selected}
+        or candidate["omitted_source_ids"] != omitted
+        or candidate["source_sha256"] != source_digest(selected)
+        or candidate["substantive_sources"] != any(kinds[sid] != "abstract" for sid in selected)
+    ):
+        raise ValueError("paper_screen_resolve_candidate_material")
+    from sage_vllm_daily.contracts.paper_screening import validate_material_usage
+
+    usage = candidate.get("material_usage", {})
+    if data_root is not None and "acquisition_ref" in usage:
+        for ref in [
+            usage["acquisition_ref"],
+            *[d["raw_ref"] for d in usage["acquisition_documents"]],
+        ]:
+            if not Path(ref["path"]).resolve().is_relative_to(data_root):
+                raise ValueError("paper_screen_path_outside_data_root")
+    validate_material_usage(usage, candidate)
+    return candidate
+
+
 def _source_identity(row):
     """Only the real archived event is needed by the existing source parser."""
     from types import SimpleNamespace
@@ -287,13 +533,56 @@ def _source_identity(row):
     return SimpleNamespace(event=subject, card_id=paper_identity(event))
 
 
-def make_source_snapshot_replay(*, source_supplement_reader=None, title_normalizer=None):
+def make_source_snapshot_replay(
+    *, source_supplement_reader=None, title_normalizer=None, deadline=None
+):
     """Replay immutable bytes through the released parser; never perform HTTP."""
+    verified = {}
 
     def replay(snapshot, candidate, documents):
         from sage_vllm_daily.lookup import arxiv
 
-        if "original_supplement_proof" in snapshot:
+        key = digest(
+            [
+                snapshot,
+                {k: candidate[k] for k in ("arxiv_id", "version", "title")},
+                [(sha(d["body"]), sha(d.get("http_receipts", b""))) for d in documents],
+            ]
+        )
+        if key in verified:
+            return copy.deepcopy(verified[key])
+
+        if snapshot.get("parser") == "fixed-version-full-inventory/1":
+            if snapshot.get("source_version") != candidate["version"] or len(documents) != 1:
+                raise ValueError("paper_screen_snapshot_version")
+            document = documents[0]
+            receipts = json.loads(document["http_receipts"])
+            if not isinstance(receipts, list) or receipts.count(document["acquisition"]) != 1:
+                raise ValueError("paper_screen_snapshot_receipt_changed")
+            acquired = document["acquisition"]
+            if (
+                acquired.get("source_version") != candidate["version"]
+                or acquired.get("body_complete") is not True
+                or acquired.get("received_bytes") != acquired["body_bytes"]
+                or datetime.fromisoformat(acquired["started_at_utc"]).utcoffset() is None
+                or datetime.fromisoformat(acquired["started_at_utc"])
+                > datetime.fromisoformat(acquired["finished_at_utc"])
+            ):
+                raise ValueError("paper_screen_snapshot_acquisition")
+            items, parser = arxiv.parse_fixed_version_source(
+                document["body"],
+                arxiv_id=candidate["arxiv_id"],
+                version=candidate["version"],
+                title=candidate["title"],
+                format=document["format"],
+                deadline=deadline if deadline is not None else time.monotonic() + 25,
+            )
+            if (
+                parser != document["parser"]
+                or acquired.get("parser_version") != parser["parser_version"]
+            ):
+                raise ValueError("paper_screen_snapshot_parser_changed")
+        elif "original_supplement_proof" in snapshot:
             if source_supplement_reader is None:
                 raise ValueError("paper_screen_source_reader_required")
             identity = _source_identity(snapshot["subject"])
@@ -316,7 +605,63 @@ def make_source_snapshot_replay(*, source_supplement_reader=None, title_normaliz
                 if not path.is_relative_to(root) or path != Path(ref["path"]).resolve():
                     raise ValueError("paper_screen_supplement_reference")
                 files[spec[field]] = sha(body)
-            items, _ = source_supplement_reader(identity, root, files, spec)
+            if document["format"] == "pdf":
+                # Preserve the old v1 supplement contract, but never run its
+                # synchronous PDF parser on the operator's main thread.
+                if candidate["version"] != "v1" or set(spec) != {
+                    "body",
+                    "http_receipts",
+                    "locators",
+                }:
+                    raise ValueError("paper_screen_supplement_version")
+                all_items, parser = arxiv.parse_fixed_version_source(
+                    document["body"],
+                    arxiv_id=candidate["arxiv_id"],
+                    version=candidate["version"],
+                    title=candidate["title"],
+                    format="pdf",
+                    deadline=deadline if deadline is not None else time.monotonic() + 25,
+                )
+                acquired = document["acquisition"]
+                receipts = json.loads(document["http_receipts"])
+                matching = [
+                    r for r in receipts if r.get("requested_url") == acquired["requested_url"]
+                ]
+                if matching != [acquired] or acquired["body_file"] != spec["body"]:
+                    raise ValueError("paper_screen_supplement_receipt")
+                fragments = spec["locators"]
+                if not fragments or len(fragments) != len(set(fragments)):
+                    raise ValueError("paper_screen_supplement_selections")
+                available = {item.locator.rsplit("#", 1)[-1]: item for item in all_items}
+                if any(fragment not in available for fragment in fragments):
+                    raise ValueError("paper_screen_supplement_selections")
+                captured = datetime.fromisoformat(acquired["finished_at_utc"])
+                items = [
+                    available[fragment].model_copy(update={"retrieved_at": captured})
+                    for fragment in fragments
+                ]
+                if sum(len(item.text) for item in items) > 16000:
+                    raise ValueError("paper_screen_supplement_context_limit")
+                parser["selected_physical_pages"] = [
+                    int(fragment.removeprefix("page=")) for fragment in fragments
+                ]
+                proof = {
+                    "schema_version": "source-review-supplement/1",
+                    "card_id": identity.card_id,
+                    "raw_source_path": spec["body"],
+                    "raw_source_sha256": sha(document["body"]),
+                    "http_receipt_path": spec["http_receipts"],
+                    "http_receipt_sha256": sha(document["http_receipts"]),
+                    "acquisition": acquired,
+                    **parser,
+                    "items": [item.model_dump(mode="json") for item in items],
+                    "omitted_source_selections": [],
+                    "new_http_requests": 0,
+                }
+            else:
+                items, proof = source_supplement_reader(identity, root, files, spec)
+            if proof != snapshot["original_supplement_proof"]:
+                raise ValueError("paper_screen_supplement_proof_changed")
         else:
             if title_normalizer is None:
                 raise ValueError("paper_screen_title_normalizer_required")
@@ -335,6 +680,8 @@ def make_source_snapshot_replay(*, source_supplement_reader=None, title_normaliz
                 )
                 if title_normalizer(candidate["title"]) not in title_normalizer(visible):
                     raise ValueError("paper_screen_fulltext_title_mismatch")
-        return [item.model_dump(mode="json") for item in items]
+        result = [item.model_dump(mode="json") for item in items]
+        verified[key] = result
+        return copy.deepcopy(result)
 
     return replay

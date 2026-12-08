@@ -15,6 +15,7 @@ from sage_vllm_daily.eval.runner import add_eval_command, run_eval_command
 from sage_vllm_daily.evidence_io import read_evidence_cards
 from sage_vllm_daily.operators.search.planning import INPUT_POLICIES
 from sage_vllm_daily.orchestration.daily import run_pipeline
+from sage_vllm_daily.orchestration.paper_screening import add_resolve_command, run_resolve_command
 from sage_vllm_daily.retrieval.cli import (
     COMMANDS,
     add_commands,
@@ -105,6 +106,7 @@ def main() -> int:
     add_eval_command(commands)
     add_debug_command(commands)
     add_editorial_command(commands)
+    add_resolve_command(commands)
     demo = commands.add_parser("demo", help="Run explicitly synthetic examples from a checkout")
     demo.add_argument("--examples", type=Path, default=Path("examples"))
     demo.add_argument("--analyzer", choices=["fixture", "llm"], default="fixture")
@@ -275,6 +277,8 @@ def main() -> int:
             help="Skip automatic review; relevant cards remain pending verification",
         )
     args = parser.parse_args()
+    if args.command == "resolve-paper-screen-once":
+        return run_resolve_command(args)
     if args.command == "write-entry":
         return run_editorial_command(args)
     if args.command in {"assemble-report", "validate-reader-once"}:

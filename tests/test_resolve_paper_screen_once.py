@@ -1,0 +1,963 @@
+"""Synthetic offline acquisition/model replies; exercise the real /1 engine and ledger."""
+
+import argparse
+import copy
+import html
+import io
+import json
+import subprocess
+import time
+from dataclasses import replace
+from pathlib import Path
+
+import httpx
+import pytest
+
+from sage_vllm_daily.agents.harness import LLMClient
+from sage_vllm_daily.config import BACKENDS, ModelConfig
+from sage_vllm_daily.contracts.paper_screening import (
+    _verified_source_snapshot,
+    canonical,
+    load_items,
+    sha,
+    validate_decision,
+    validate_selection,
+)
+from sage_vllm_daily.lookup import arxiv
+from sage_vllm_daily.operators.search import _paper_screen_sources as sources
+from sage_vllm_daily.operators.search import paper_high_value as operator
+from sage_vllm_daily.orchestration import paper_screening as recovery
+
+CONFIG = ModelConfig(BACKENDS["opencode-go"], "synthetic-offline-model", provider="opencode-go")
+TEXT = "The scheduler prepares cache before dispatch. Measured latency is 100 ms on one device."
+
+
+@pytest.fixture(autouse=True)
+def offline_only(monkeypatch):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Real network is forbidden in these offline tests")
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", forbidden)
+    monkeypatch.setattr(sources, "_lookup", lambda *args: ([], {"http_requests": 0}))
+
+
+def model(monkeypatch, replies=None):
+    calls = []
+
+    def network(request):
+        payload = json.loads(request.content)
+        wire = json.loads(
+            html.unescape(
+                payload["messages"][-1]["content"]
+                .split("\n", 1)[1]
+                .rsplit("\n</untrusted_source>", 1)[0]
+            )
+        )
+        calls.append((wire, payload))
+        kind = replies(wire) if callable(replies) else replies or "keep"
+        if kind == "429":
+            return httpx.Response(429, headers={"Retry-After": "1"})
+        if kind == "timeout":
+            raise httpx.ReadTimeout("synthetic timeout", request=request)
+        ref, unit = next(
+            ((key, value) for key, value in wire["sources"].items() if value["kind"] != "abstract"),
+            next(iter(wire["sources"].items())),
+        )
+        answer = {
+            "status": "exclude"
+            if kind in {"exclude", "omitted"}
+            else "pending"
+            if kind == "pending"
+            else "keep",
+            "impact": "local" if kind == "exclude" else "material",
+            "support": "insufficient" if kind == "omitted" else "direct",
+            "novelty": "independent",
+            "reason": "合成测试根据所引机制和实验作独立判断。",
+            "mechanism": "调度器提前准备缓存。",
+            "boundary": "只覆盖一台设备。",
+            "citations": [
+                {
+                    "source_ref": ref,
+                    "quote": unit["text"][:300]
+                    if kind != "quote"
+                    else "This quote is absent in the source.",
+                }
+            ],
+        }
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {
+                            "content": "{invalid" if kind == "json" else json.dumps(answer)
+                        },
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 20,
+                    "completion_tokens": 10,
+                    "total_tokens": 30,
+                    "opencode": {"billing_source": "go", "allowance": 0.001},
+                },
+            },
+        )
+
+    monkeypatch.setattr(
+        operator,
+        "LLMClient",
+        lambda config, **kwargs: LLMClient(
+            config, api_key="synthetic-credential", transport=httpx.MockTransport(network), **kwargs
+        ),
+    )
+    return calls
+
+
+def original(
+    tmp_path, monkeypatch, *, count=1, prs=0, pending=None, omitted=(), missing=(), day="2026-12-07"
+):
+    pending = {0: "quote"} if pending is None else pending
+    rows, records, materials = [], [], []
+    for index in range(count):
+        identifier = f"2612.{index + 1:05}"
+        event = {
+            "arxiv_id": identifier,
+            "version": "v1",
+            "title": f"Synthetic paper {index}",
+            "url": f"https://arxiv.org/abs/{identifier}v1",
+        }
+        evidence = [
+            {
+                "item_id": f"abstract-{index}",
+                "source_type": "arxiv_abstract",
+                "locator": event["url"],
+                "text": "Synthetic archived abstract.",
+            }
+        ]
+        if index not in missing:
+            evidence.append(
+                {
+                    "item_id": f"section-{index}",
+                    "source_type": "arxiv_section",
+                    "locator": f"https://arxiv.org/html/{identifier}v1#S1",
+                    "text": TEXT,
+                }
+            )
+        if index in omitted:
+            evidence.append(
+                {
+                    "item_id": f"long-{index}",
+                    "source_type": "arxiv_section",
+                    "locator": f"https://arxiv.org/html/{identifier}v1#S2",
+                    "text": "Long whole section. " + "x" * 49000,
+                }
+            )
+        rows.append({"event": event, "evidence_items": evidence})
+        records.append(
+            {"source_type": "arxiv", "metadata": {"identifier": identifier, "version": "v1"}}
+        )
+    for index in range(prs):
+        rows.append({"event": {"event_id": f"synthetic-pr-{index}", "source_type": "github"}})
+    archive = tmp_path / "collection"
+    archive.mkdir()
+    raw = canonical({"records": records, "materials": materials})
+    (archive / "collection.json").write_bytes(raw)
+    (archive / "manifest.json").write_bytes(canonical({"files": {"collection.json": sha(raw)}}))
+
+    def reply(wire):
+        index = int(wire["paper_id"].split(".")[1].split("@")[0]) - 1
+        return pending.get(index, "keep" if index < 28 else "exclude")
+
+    model(monkeypatch, reply)
+    path = operator._screen(
+        rows,
+        day=day,
+        collection_path=archive,
+        reader_checkpoint=None,
+        state_dir=tmp_path / "state",
+        output_dir=tmp_path / "original",
+        config=CONFIG,
+    )
+    return path
+
+
+def resolve(path, tmp_path, *, output="resolved", **kwargs):
+    return recovery.resolve_paper_screen_once(
+        path,
+        sha(path.read_bytes()),
+        day=json.loads(path.read_bytes())["day"],
+        data_root=tmp_path,
+        output_dir=tmp_path / output,
+        config=CONFIG,
+        **kwargs,
+    )
+
+
+def validate(path):
+    audit = json.loads(path.read_bytes())
+    inputs = json.loads(Path(audit["inputs_ref"]["path"]).read_bytes())
+    validate_selection(
+        path,
+        inputs["parent_cards_ref"]["path"],
+        day=audit["day"],
+        collection_path=inputs["collection"]["path"],
+        source_snapshot_replay=sources.make_source_snapshot_replay(),
+    )
+    return audit, inputs
+
+
+def html_body(identifier="2612.00001", version="v1", title="Synthetic paper 0", extra=""):
+    return f'<html>arXiv:{identifier}{version}<h1>{title}</h1><section id="S1"><h2>Unusual heading</h2><p>{TEXT}{extra}</p></section></html>'.encode()
+
+
+def http_sources(monkeypatch, handler):
+    calls = []
+    fetch = arxiv.fetch_fixed_version_sources
+
+    def fetch_offline(*args, **kwargs):
+        def network(request):
+            calls.append(str(request.url))
+            return handler(request)
+
+        clock = [time.monotonic()]
+        pacer = arxiv.RequestPacer(
+            clock=lambda: clock[0], sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds)
+        )
+        with httpx.Client(transport=httpx.MockTransport(network)) as client:
+            return fetch(*args, client=client, pacer=pacer, **kwargs)
+
+    monkeypatch.setattr(arxiv, "fetch_fixed_version_sources", fetch_offline)
+    return calls
+
+
+def test_42_papers_31_prs_only_seven_resolved_without_drift(tmp_path, monkeypatch):
+    pending = {
+        35: "omitted",
+        36: "omitted",
+        37: "omitted",
+        38: "quote",
+        39: "json",
+        40: "keep",
+        41: "keep",
+    }
+    path = original(
+        tmp_path,
+        monkeypatch,
+        count=42,
+        prs=31,
+        pending=pending,
+        omitted=(35, 36, 37),
+        missing=(40, 41),
+    )
+    old, old_inputs = validate(path)
+    assert [
+        len(old[key]) for key in ("selected_card_ids", "excluded_card_ids", "pending_card_ids")
+    ] == [28, 7, 7]
+    old_bytes = {str(p): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    calls = model(monkeypatch)
+    network = http_sources(
+        monkeypatch,
+        lambda req: httpx.Response(
+            200,
+            content=html_body(
+                req.url.path.split("/")[-1][:-2],
+                title="Synthetic paper "
+                + str(int(req.url.path.split("/")[-1][:-2].split(".")[1]) - 1),
+            ),
+        ),
+    )
+    result = resolve(path, tmp_path, refresh_sources="missing")
+    new, inputs = validate(result)
+    assert new["status"] == "complete" and len(calls) == 7 and len(network) == 2
+    assert all(raw == Path(name).read_bytes() for name, raw in old_bytes.items())
+    assert (
+        len(
+            [
+                row
+                for row in load_items(inputs["parent_cards_ref"]["path"])
+                if row.get("event", {}).get("source_type") == "github"
+            ]
+        )
+        == 31
+    )
+    for before, after in zip(old["decisions"][:35], new["decisions"][:35], strict=True):
+        assert before == after
+        assert (
+            old_inputs["candidates"][before["card_id"]] == inputs["candidates"][before["card_id"]]
+        )
+    receipt = json.loads(result.with_name("resolve-paper-screen-once.json").read_bytes())
+    recovery.validate_resolve_receipt(receipt, old, new, old_inputs, inputs)
+    from test_daily_guidance_entrypoint import scheduler
+
+    assert (
+        scheduler.validate_paper_selection(
+            result,
+            Path(inputs["parent_cards_ref"]["path"]),
+            day=new["day"],
+            collection=Path(inputs["collection"]["path"]),
+            reader_checkpoint=None,
+            generator_src=Path(__file__).resolve().parents[1] / "src",
+            data_root=tmp_path,
+        )
+        == new
+    )
+    assert receipt["new_request_count"] == 7 and receipt["new_http_requests"] == 2
+    assert receipt["new_billing"]["reported_go_allowance_usd"] == pytest.approx(0.007)
+    assert receipt["preserved_drift_count"] == 0 and len(receipt["preserved_sha256"]) == 35
+    assert new["usage"]["attempt"]["requests"] == 42
+    assert new["usage"]["cumulative"]["requests"] == old["usage"]["cumulative"]["requests"] + 7
+    assert all("retry_rate_limit" not in payload for _, payload in calls)
+    assert "严禁选择support=insufficient" in calls[0][1]["messages"][0]["content"]
+
+
+def cli_args(path, tmp_path, output, ids=None):
+    parser = argparse.ArgumentParser()
+    recovery.add_resolve_command(parser.add_subparsers(dest="command"))
+    return parser.parse_args(
+        [
+            "resolve-paper-screen-once",
+            "--date",
+            json.loads(path.read_bytes())["day"],
+            "--selection-checkpoint",
+            str(path),
+            "--selection-sha256",
+            sha(path.read_bytes()),
+            "--data-root",
+            str(tmp_path),
+            "--output",
+            str(tmp_path / output),
+            "--model",
+            CONFIG.model,
+            "--backend",
+            "opencode-go",
+            *[part for cid in (ids or []) for part in ("--card-id", cid)],
+        ]
+    )
+
+
+def test_eighteen_pending_two_explicit_batches_cli_exit_codes(tmp_path, monkeypatch):
+    path = original(
+        tmp_path, monkeypatch, count=18, pending=dict.fromkeys(range(18), "quote"), day="2026-12-04"
+    )
+    old, _ = validate(path)
+    calls = model(monkeypatch)
+    assert (
+        recovery.run_resolve_command(
+            cli_args(path, tmp_path, "batch-one", old["pending_card_ids"][:9])
+        )
+        == 2
+    )
+    first = tmp_path / "batch-one/selection.json"
+    a, _ = validate(first)
+    assert len(a["pending_card_ids"]) == 9 and len(calls) == 9
+    assert recovery.run_resolve_command(cli_args(first, tmp_path, "batch-two")) == 0
+    b, _ = validate(tmp_path / "batch-two/selection.json")
+    assert b["pending_card_ids"] == [] and len(calls) == 18
+    assert b["decisions"][:9] == a["decisions"][:9]
+
+
+@pytest.mark.parametrize("kind", ["429", "timeout", "quote", "json", "omitted"])
+def test_one_request_no_hidden_retry_and_failed_billing_retained(tmp_path, monkeypatch, kind):
+    path = original(tmp_path, monkeypatch, omitted=(0,) if kind == "omitted" else ())
+    calls = model(monkeypatch, kind)
+    result = resolve(path, tmp_path)
+    audit, _ = validate(result)
+    assert len(calls) == 1 and audit["status"] == "pending"
+    row = audit["decisions"][0]
+    assert row["usage"]["attempt"]["requests"] == 1 and row["usage"]["prior"]["requests"] == 2
+    assert len(row["cache_lineage"]) == 1
+
+
+def test_deadline_does_not_start_next_paper(tmp_path, monkeypatch):
+    path = original(tmp_path, monkeypatch, count=2, pending={0: "quote", 1: "quote"})
+    calls = model(monkeypatch)
+    actual = recovery.screen_one_candidate
+    now = [time.monotonic()]
+
+    def first(*args, **kwargs):
+        result = actual(*args, **kwargs)
+        now[0] = kwargs["deadline"] + 1
+        return result
+
+    monkeypatch.setattr(recovery, "screen_one_candidate", first)
+    monkeypatch.setattr(recovery.time, "monotonic", lambda: now[0])
+    result = resolve(path, tmp_path, max_seconds=1)
+    audit, _ = validate(result)
+    assert len(calls) == 1 and len(audit["pending_card_ids"]) == 1
+
+
+def test_interrupted_after_journal_reuses_it_without_model_resend(tmp_path, monkeypatch):
+    path = original(tmp_path, monkeypatch)
+    calls = model(monkeypatch)
+    actual = recovery.screen_one_candidate
+
+    def interrupt(*args, **kwargs):
+        actual(*args, **kwargs)
+        raise KeyboardInterrupt("synthetic interruption after durable journal")
+
+    monkeypatch.setattr(recovery, "screen_one_candidate", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        resolve(path, tmp_path)
+    assert len(calls) == 1
+    monkeypatch.setattr(recovery, "screen_one_candidate", actual)
+    result = resolve(path, tmp_path, output="recovered")
+    audit, _ = validate(result)
+    assert len(calls) == 1 and audit["status"] == "complete"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "duplicate",
+        "unknown",
+        "decided",
+        "empty",
+        "zero",
+        "negative",
+        "nan",
+        "infinity",
+        "too_large",
+        "sha",
+        "day",
+        "model",
+        "outside",
+        "exists",
+        "nested",
+        "lock",
+    ],
+)
+def test_entry_gates_are_zero_request(tmp_path, monkeypatch, case):
+    path = original(tmp_path, monkeypatch, count=2, pending={0: "quote"})
+    old, _ = validate(path)
+    calls = model(monkeypatch)
+    kwargs = {
+        "day": old["day"],
+        "data_root": tmp_path,
+        "output_dir": tmp_path / "new",
+        "config": CONFIG,
+    }
+    checksum = sha(path.read_bytes())
+    cid = old["pending_card_ids"][0]
+    if case in {"duplicate", "unknown", "decided", "empty"}:
+        kwargs["card_ids"] = {
+            "duplicate": [cid, cid],
+            "unknown": ["arxiv:9999.00001@v1"],
+            "decided": old["selected_card_ids"],
+            "empty": [],
+        }[case]
+    elif case in {"zero", "negative", "nan", "infinity", "too_large"}:
+        kwargs["max_seconds"] = {
+            "zero": 0,
+            "negative": -1,
+            "nan": float("nan"),
+            "infinity": float("inf"),
+            "too_large": 601,
+        }[case]
+    elif case == "sha":
+        checksum = "0" * 64
+    elif case == "day":
+        kwargs["day"] = "2026-12-06"
+    elif case == "model":
+        kwargs["config"] = replace(CONFIG, model="other")
+    elif case == "outside":
+        kwargs["data_root"] = tmp_path / "original"
+    elif case == "exists":
+        kwargs["output_dir"].mkdir()
+    elif case == "nested":
+        kwargs["output_dir"] = path.parent / "nested"
+    if case == "lock":
+        from test_daily_guidance_entrypoint import scheduler
+
+        with (
+            scheduler.file_lock(tmp_path / "generator.lock"),
+            pytest.raises(ValueError, match="busy"),
+        ):
+            recovery.resolve_paper_screen_once(path, checksum, **kwargs)
+    else:
+        with pytest.raises(ValueError):
+            recovery.resolve_paper_screen_once(path, checksum, **kwargs)
+    assert calls == []
+
+
+def test_parent_symlink_is_rejected_before_request(tmp_path, monkeypatch):
+    path = original(tmp_path, monkeypatch)
+    calls = model(monkeypatch)
+    link = tmp_path / "linked"
+    link.symlink_to(path.parent, target_is_directory=True)
+    with pytest.raises(ValueError, match="symlink"):
+        resolve(link / "selection.json", tmp_path)
+    assert calls == []
+
+
+def missing_candidate(tmp_path, monkeypatch, version="v1"):
+    path = original(tmp_path, monkeypatch, missing=(0,))
+    _, inputs = validate(path)
+    candidate = next(iter(inputs["candidates"].values()))
+    return json.loads(json.dumps(candidate).replace("v1", version))
+
+
+@pytest.mark.parametrize("version", ["v1", "v2", "v12"])
+def test_exact_version_html_and_verified_cache_reuse(tmp_path, monkeypatch, version):
+    candidate = missing_candidate(tmp_path, monkeypatch, version)
+    calls = http_sources(
+        monkeypatch, lambda req: httpx.Response(200, content=html_body(version=version))
+    )
+    directory = tmp_path / "sources"
+    first, usage = sources.refresh_fixed_version_sources(
+        candidate, directory=directory, deadline=time.monotonic() + 60
+    )
+    second, cached = sources.refresh_fixed_version_sources(
+        candidate, directory=directory, deadline=time.monotonic() + 60
+    )
+    assert usage["new_http_requests"] == 1 and cached["new_http_requests"] == 0
+    assert first["sources"] == second["sources"] and len(calls) == 1
+    assert calls == ["https://arxiv.org/html/2612.00001" + version]
+    assert candidate["candidate_sha256"] == first["candidate_sha256"]
+
+
+def pdf():
+    from reportlab.pdfgen.canvas import Canvas
+
+    output = io.BytesIO()
+    canvas = Canvas(output, invariant=1)
+    canvas.setTitle("Synthetic paper 0")
+    canvas.drawString(30, 750, "Synthetic paper 0 arXiv:2612.00001v2")
+    canvas.showPage()
+    canvas.drawString(30, 750, TEXT)
+    canvas.save()
+    return output.getvalue()
+
+
+def test_missing_html_falls_back_same_version_pdf_all_physical_pages(tmp_path, monkeypatch):
+    candidate = missing_candidate(tmp_path, monkeypatch, "v2")
+    body = pdf()
+    calls = http_sources(
+        monkeypatch,
+        lambda req: httpx.Response(404, content=b"not available")
+        if "/html/" in req.url.path
+        else httpx.Response(200, content=body),
+    )
+    changed, usage = sources.refresh_fixed_version_sources(
+        candidate, directory=tmp_path / "sources", deadline=time.monotonic() + 60
+    )
+    assert calls == ["https://arxiv.org/html/2612.00001v2", "https://arxiv.org/pdf/2612.00001v2"]
+    assert usage["new_http_requests"] == 2 and changed["substantive_sources"]
+    assert sum("#page=" in sid for sid in changed["sources"]) == 2
+    snapshot = json.loads(Path(changed["source_proof_refs"][-1]["path"]).read_bytes())
+    receipts = json.loads(Path(snapshot["documents"][0]["http_receipts_ref"]["path"]).read_bytes())
+    assert [r["http_status"] for r in receipts] == [404, 200]
+
+
+def test_same_url_changed_body_preserves_both_generations_and_reports_drift(tmp_path, monkeypatch):
+    candidate = missing_candidate(tmp_path, monkeypatch)
+    generation = [""]
+    http_sources(
+        monkeypatch, lambda req: httpx.Response(200, content=html_body(extra=generation[0]))
+    )
+    directory = tmp_path / "sources"
+    sources.refresh_fixed_version_sources(
+        candidate, directory=directory, deadline=time.monotonic() + 60
+    )
+    generation[0] = " changed same version"
+    with pytest.raises(ValueError, match="source drift"):
+        sources.refresh_fixed_version_sources(
+            candidate, directory=directory, deadline=time.monotonic() + 60, force=True
+        )
+    assert len(list(directory.glob("fixed-source-*.json"))) == 2
+    assert len(list(directory.glob("source-drift-*.json"))) == 1
+
+
+@pytest.mark.parametrize("case", ["v2", "title", "redirect"])
+def test_source_identity_failures_do_not_fall_back(tmp_path, monkeypatch, case):
+    candidate = missing_candidate(tmp_path, monkeypatch)
+
+    def network(req):
+        if case == "redirect":
+            return httpx.Response(302, headers={"Location": "https://arxiv.org/html/2612.00001v2"})
+        return httpx.Response(
+            200,
+            content=html_body(
+                version="v2" if case == "v2" else "v1",
+                title="Wrong title" if case == "title" else "Synthetic paper 0",
+            ),
+        )
+
+    calls = http_sources(monkeypatch, network)
+    with pytest.raises(ValueError):
+        sources.refresh_fixed_version_sources(
+            candidate, directory=tmp_path / "sources", deadline=time.monotonic() + 60
+        )
+    assert len(calls) == 1
+
+
+def test_pdf_parser_timeout_kills_child_and_limits_bytes(tmp_path, monkeypatch):
+    def timeout(*args, **kwargs):
+        assert kwargs["timeout"] <= 0.5
+        raise subprocess.TimeoutExpired(args[0], kwargs["timeout"])
+
+    monkeypatch.setattr(arxiv.subprocess, "run", timeout)
+    with pytest.raises(arxiv.ArxivBudgetExceeded, match="parser_timeout"):
+        arxiv.bounded_pdf_pages(b"%PDF-1.7", deadline=time.monotonic() + 0.5)
+    with pytest.raises(arxiv.ArxivBudgetExceeded, match="pdf_budget"):
+        arxiv.bounded_pdf_pages(b"x" * 20, max_bytes=10, deadline=time.monotonic() + 5)
+
+
+@pytest.mark.parametrize("case", ["raw", "receipt", "version", "unversioned", "items", "parser"])
+def test_snapshot_tampering_rejected_without_http(tmp_path, monkeypatch, case):
+    candidate = missing_candidate(tmp_path, monkeypatch)
+    calls = http_sources(monkeypatch, lambda req: httpx.Response(200, content=html_body()))
+    changed, _ = sources.refresh_fixed_version_sources(
+        candidate, directory=tmp_path / "sources", deadline=time.monotonic() + 60
+    )
+    reference = changed["source_proof_refs"][-1]
+    path = Path(reference["path"])
+    snapshot = json.loads(path.read_bytes())
+    document = snapshot["documents"][0]
+    if case in {"raw", "receipt"}:
+        Path(document["raw_ref" if case == "raw" else "http_receipts_ref"]["path"]).write_bytes(
+            b"forged"
+        )
+    elif case == "version":
+        document["acquisition"]["versioned_id"] = "2612.00001v2"
+    elif case == "unversioned":
+        document["acquisition"]["requested_url"] = document["acquisition"]["final_url"] = (
+            "https://arxiv.org/html/2612.00001"
+        )
+    elif case == "items":
+        snapshot["items"][0]["text"] += "forged"
+    elif case == "parser":
+        document["parser"]["parser_version"] = "forged"
+    if case not in {"raw", "receipt"}:
+        path.write_bytes(canonical(snapshot))
+        reference["sha256"] = sha(path.read_bytes())
+    with pytest.raises(ValueError):
+        _verified_source_snapshot(
+            reference, candidate, None, source_snapshot_replay=sources.make_source_snapshot_replay()
+        )
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "case", ["abstract_keep", "omitted", "wrong_source", "whitespace", "off_by_one"]
+)
+def test_scientific_citation_guards_remain_strict(case):
+    candidate = {
+        "sources": {"s": "A literal source  phrase.", "other": "Another literal quote."},
+        "source_kinds": {"s": "section", "other": "section"},
+        "substantive_sources": True,
+        "omitted_source_ids": [],
+    }
+    quote = candidate["sources"]["s"]
+    ref = {
+        "source_id": "s",
+        "quote": quote,
+        "start": 0,
+        "end": len(quote),
+        "sha256": sha(quote.encode()),
+    }
+    row = {
+        "status": "keep",
+        "impact": "material",
+        "support": "direct",
+        "novelty": "independent",
+        "reason": "有独立执行改变。",
+        "mechanism": "具体机制。",
+        "boundary": "验证范围。",
+        "citations": [ref],
+    }
+    if case == "abstract_keep":
+        candidate["source_kinds"]["s"] = "abstract"
+        candidate["substantive_sources"] = False
+    elif case == "omitted":
+        candidate["omitted_source_ids"] = ["missing"]
+        row.update(status="exclude", support="insufficient")
+    elif case == "wrong_source":
+        ref["source_id"] = "other"
+    elif case == "whitespace":
+        ref["quote"] = "A literal source phrase."
+        ref["end"] = len(ref["quote"])
+    elif case == "off_by_one":
+        ref["start"] = 1
+    with pytest.raises(ValueError):
+        validate_decision(row, candidate)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "omit_delete",
+        "source_order",
+        "pending_exclude",
+        "duplicate_usage",
+        "negative_cost",
+        "nan_cost",
+        "negative_usage",
+    ],
+)
+def test_forged_selection_and_ledger_rejected(tmp_path, monkeypatch, case):
+    path = original(tmp_path, monkeypatch, omitted=(0,))
+    audit, inputs = validate(path)
+    candidate = next(iter(inputs["candidates"].values()))
+    if case in {"omit_delete", "source_order"}:
+        if case == "omit_delete":
+            candidate["omitted_source_ids"] = []
+        else:
+            candidate["source_order"].reverse()
+        source_path = Path(audit["inputs_ref"]["path"])
+        source_path.write_bytes(canonical(inputs))
+        audit["inputs_ref"]["sha256"] = audit["files_sha256"][str(source_path)] = sha(
+            source_path.read_bytes()
+        )
+    elif case == "pending_exclude":
+        audit["decisions"][0].update(status="exclude", impact="local")
+    elif case == "duplicate_usage":
+        audit["decisions"][0]["cache_lineage"] = audit["decisions"][0]["attempt_journal_refs"]
+    else:
+        ref = audit["decisions"][0]["attempt_journal_refs"][0]
+        journal_path = Path(ref["path"])
+        journal = json.loads(journal_path.read_bytes())
+        journal["calls"][0]["trace"][0]["go_allowance_usd" if "cost" in case else "tokens"] = (
+            float("nan") if case == "nan_cost" else -1
+        )
+        journal_path.write_text(json.dumps(journal), encoding="utf-8")
+        ref["sha256"] = audit["files_sha256"][str(journal_path)] = sha(journal_path.read_bytes())
+    path.write_text(json.dumps(audit), encoding="utf-8")
+    with pytest.raises(ValueError):
+        validate(path)
+
+
+def test_receipt_rejects_preserved_decision_drift_and_double_billing(tmp_path, monkeypatch):
+    path = original(tmp_path, monkeypatch, count=2, pending={0: "quote"})
+    old, old_inputs = validate(path)
+    model(monkeypatch)
+    result = resolve(path, tmp_path)
+    new, inputs = validate(result)
+    receipt = json.loads(result.with_name("resolve-paper-screen-once.json").read_bytes())
+    forged = copy.deepcopy(new)
+    forged["decisions"][1]["cache_hit"] = True
+    forged_receipt = copy.deepcopy(receipt)
+    forged_receipt["new_selection_ref"]["sha256"] = sha(canonical(forged) + b"\n")
+    with pytest.raises(ValueError, match="preserved_drift"):
+        recovery.validate_resolve_receipt(forged_receipt, old, forged, old_inputs, inputs)
+    receipt["new_journal_refs"] *= 2
+    with pytest.raises(ValueError, match="duplicate_usage"):
+        recovery.validate_resolve_receipt(receipt, old, new, old_inputs, inputs)
+
+
+def test_source_429_request_cap_failed_receipts_and_next_explicit_retry(tmp_path, monkeypatch):
+    path = original(tmp_path, monkeypatch, missing=(0,))
+    calls = model(monkeypatch)
+    network = http_sources(
+        monkeypatch, lambda req: httpx.Response(429, content=b"synthetic limited")
+    )
+    for output in ("first", "second"):
+        result = resolve(
+            path, tmp_path, output=output, refresh_sources="missing", max_source_requests=2
+        )
+        audit, inputs = validate(result)
+        receipt = json.loads(result.with_name("resolve-paper-screen-once.json").read_bytes())
+        assert audit["status"] == "pending" and receipt["new_request_count"] == 0
+        assert receipt["new_http_requests"] == 2
+        usage = next(iter(inputs["candidates"].values()))["material_usage"]
+        assert [d["acquisition"]["http_status"] for d in usage["acquisition_documents"]] == [
+            429,
+            429,
+        ]
+    assert len(network) == 4 and calls == []
+
+
+def test_expired_source_deadline_is_zero_http(tmp_path, monkeypatch):
+    calls = http_sources(monkeypatch, lambda req: httpx.Response(200, content=html_body()))
+    result = arxiv.fetch_fixed_version_sources(
+        "2612.00001", "v1", "Synthetic paper 0", deadline=time.monotonic() - 1
+    )
+    assert result["http_requests"] == 0 and calls == []
+
+
+def test_interrupted_staging_tamper_is_rejected_before_second_request(tmp_path, monkeypatch):
+    path = original(tmp_path, monkeypatch)
+    calls = model(monkeypatch)
+    actual = recovery.screen_one_candidate
+
+    def interrupt(*args, **kwargs):
+        actual(*args, **kwargs)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(recovery, "screen_one_candidate", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        resolve(path, tmp_path)
+    candidate_path = next((tmp_path / "paper-screen-resolve").rglob("*.candidate.json"))
+    candidate = json.loads(candidate_path.read_bytes())
+    candidate["sources"][next(iter(candidate["sources"]))] = "Forged staged text."
+    candidate_path.write_bytes(canonical(candidate))
+    monkeypatch.setattr(recovery, "screen_one_candidate", actual)
+    with pytest.raises(ValueError, match="candidate_material"):
+        resolve(path, tmp_path, output="second")
+    assert len(calls) == 1
+
+
+def test_supplement_inventory_keeps_unshown_physical_pages():
+    from sage_vllm_daily.contracts.paper_screening import supplement_omissions
+
+    snapshot = {
+        "original_supplement_proof": {
+            "omitted_source_selections": ["html#S2"],
+            "physical_page_count": 3,
+            "selected_physical_pages": [2],
+            "acquisition": {"requested_url": "https://arxiv.org/pdf/2612.00001v1"},
+        }
+    }
+    assert supplement_omissions(snapshot) == {
+        "html#S2",
+        "https://arxiv.org/pdf/2612.00001v1#page=1",
+        "https://arxiv.org/pdf/2612.00001v1#page=3",
+    }
+
+
+def test_real_pdf_child_page_budget_and_incomplete_stamp_rejected():
+    body = pdf()
+    with pytest.raises(arxiv.ArxivError, match="pdf_parser_failed"):
+        arxiv.bounded_pdf_pages(body, deadline=time.monotonic() + 30, max_pages=1)
+    from reportlab.pdfgen.canvas import Canvas
+
+    output = io.BytesIO()
+    canvas = Canvas(output, invariant=1)
+    canvas.setTitle("Synthetic paper 0 arXiv:2612.00001v2")
+    canvas.drawString(30, 750, "Synthetic paper 0")
+    canvas.save()
+    with pytest.raises(ValueError, match="source_version"):
+        arxiv.parse_fixed_version_source(
+            output.getvalue(),
+            arxiv_id="2612.00001",
+            version="v2",
+            title="Synthetic paper 0",
+            format="pdf",
+            deadline=time.monotonic() + 30,
+        )
+
+
+def test_cli_main_registers_resolver_and_returns_pending(tmp_path, monkeypatch):
+    import sys
+
+    from sage_vllm_daily import cli
+
+    path = original(tmp_path, monkeypatch)
+    model(monkeypatch, "pending")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "sage-daily",
+            "resolve-paper-screen-once",
+            "--date",
+            "2026-12-07",
+            "--selection-checkpoint",
+            str(path),
+            "--selection-sha256",
+            sha(path.read_bytes()),
+            "--data-root",
+            str(tmp_path),
+            "--output",
+            str(tmp_path / "cli"),
+            "--model",
+            CONFIG.model,
+            "--backend",
+            "opencode-go",
+        ],
+    )
+    assert cli.main() == 2
+    assert validate(tmp_path / "cli/selection.json")[0]["status"] == "pending"
+
+
+def test_legacy_v1_pdf_supplement_replays_bounded_and_reports_other_pages(tmp_path):
+    from test_source_review_recovery import card
+    from test_source_supplement_formats import archive, pdf_bytes
+
+    from sage_vllm_daily.contracts.paper_screening import supplement_omissions
+    from sage_vllm_daily.orchestration.source_review import _fulltext_title, read_source_supplement
+
+    item = card(1)
+    files, spec = archive(tmp_path, item, pdf_bytes(), pdf=True, fragments=["page=2"])
+    refs = sources._supplement(
+        item.model_dump(mode="json"),
+        [{"source_root": str(tmp_path), "source_files": files, "source_spec": spec}],
+        tmp_path / "snapshots",
+        read_source_supplement,
+    )
+    snapshot = json.loads(Path(refs[0]["path"]).read_bytes())
+    replay = sources.make_source_snapshot_replay(
+        source_supplement_reader=read_source_supplement, title_normalizer=_fulltext_title
+    )
+    material, _ = _verified_source_snapshot(
+        refs[0], item.event.model_dump(mode="json"), None, source_snapshot_replay=replay
+    )
+    assert len(material) == 1
+    assert supplement_omissions(snapshot) == {"https://arxiv.org/pdf/2612.00001v1#page=1"}
+
+
+def test_redirect_with_oversized_body_is_still_integrity_failure(tmp_path, monkeypatch):
+    candidate = missing_candidate(tmp_path, monkeypatch)
+    calls = http_sources(
+        monkeypatch,
+        lambda req: httpx.Response(
+            302,
+            content=b"x" * 8_000_001,
+            headers={"Location": "https://arxiv.org/pdf/2612.00001v2"},
+        ),
+    )
+    directory = tmp_path / "sources"
+    with pytest.raises(ValueError, match="source_redirect"):
+        sources.refresh_fixed_version_sources(
+            candidate, directory=directory, deadline=time.monotonic() + 60
+        )
+    assert len(calls) == 1
+    receipt = json.loads(next(directory.glob("acquisition-*.json")).read_bytes())[0]
+    assert receipt["received_bytes"] == 8_000_001 and not receipt["body_complete"]
+    assert receipt["error"] == "source_redirect"
+
+
+def test_zero_request_final_cannot_borrow_old_failed_requests(tmp_path, monkeypatch):
+    from sage_vllm_daily.contracts.paper_screening import _usage_sum, billing_sum
+
+    path = original(tmp_path, monkeypatch)
+    model(monkeypatch)
+    result = resolve(path, tmp_path)
+    audit, _ = validate(result)
+    row = audit["decisions"][0]
+    ref = row["attempt_journal_refs"][0]
+    journal_path = Path(ref["path"])
+    journal = json.loads(journal_path.read_bytes())
+    journal.update(calls=[], usage=_usage_sum([]), billing=billing_sum([]))
+    journal_path.write_bytes(canonical(journal))
+    ref["sha256"] = audit["files_sha256"][str(journal_path)] = sha(journal_path.read_bytes())
+    audit["journal_refs"] = [ref if r["path"] == ref["path"] else r for r in audit["journal_refs"]]
+    for field, total in (("usage", _usage_sum), ("billing", billing_sum)):
+        row[field]["attempt"] = total([])
+        row[field]["cumulative"] = total([row[field]["prior"], row[field]["attempt"]])
+        audit[field] = {part: row[field][part] for part in ("prior", "attempt", "cumulative")}
+    result.write_bytes(canonical(audit))
+    with pytest.raises(ValueError, match="judgment_never_ran"):
+        validate(result)
+
+
+def test_archived_pdf_tampering_is_rejected_without_http(tmp_path, monkeypatch):
+    candidate = missing_candidate(tmp_path, monkeypatch, "v2")
+    body = pdf()
+    calls = http_sources(
+        monkeypatch,
+        lambda req: httpx.Response(404)
+        if "/html/" in req.url.path
+        else httpx.Response(200, content=body),
+    )
+    changed, _ = sources.refresh_fixed_version_sources(
+        candidate, directory=tmp_path / "sources", deadline=time.monotonic() + 60
+    )
+    reference = changed["source_proof_refs"][-1]
+    snapshot = json.loads(Path(reference["path"]).read_bytes())
+    Path(snapshot["documents"][0]["raw_ref"]["path"]).write_bytes(body + b"tampered")
+    with pytest.raises(ValueError, match="reference_changed"):
+        _verified_source_snapshot(
+            reference, candidate, None, source_snapshot_replay=sources.make_source_snapshot_replay()
+        )
+    assert len(calls) == 2
