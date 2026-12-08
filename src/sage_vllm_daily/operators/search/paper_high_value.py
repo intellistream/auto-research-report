@@ -337,7 +337,7 @@ def screen_one_candidate(
     if len(paths) != len(set(paths)):
         raise ValueError("paper_selection_duplicate_usage_journal")
     prior = [_validate_journal(ref, fingerprint, None, candidate=candidate) for ref in prior_refs]
-    prior += [_validate_journal(ref, None, None, candidate=candidate) for ref in superseded_refs]
+    prior += [_validate_journal(ref, None, None) for ref in superseded_refs]
     final_path = directory / "final.json"
     current_path = directory / f"attempt-{len(prior_refs) + 1:04}.json"
     cached = final_path.exists() and not recover

@@ -1,19 +1,172 @@
 """Synchronous HTTP streaming with a monotonic, connection-closing deadline."""
 
+import json
 import socket
+import ssl
+import subprocess
+import sys
+import tempfile
 import threading
 import time
 from contextlib import contextmanager
 
 import httpx
+from httpcore import ConnectError, ConnectTimeout
+from httpcore._backends.sync import SyncBackend, SyncStream
+
+# Isolated stdlib-only resolver: no application import, inherited Python hooks,
+# request body or credentials. Tests replace this program to stall the *child*;
+# monkeypatching the parent's getaddrinfo cannot model this execution boundary.
+_DNS_PROGRAM = """
+import json, socket, sys
+print(json.dumps(socket.getaddrinfo(sys.argv[1], int(sys.argv[2]), 0, socket.SOCK_STREAM)))
+"""
+
+
+def _resolve_addresses(host, port, deadline):
+    if time.monotonic() >= deadline:
+        raise ConnectTimeout("absolute_deadline")
+    # File-backed stdout avoids communicate()'s Windows reader threads. Kill and
+    # wait on every unfinished exit, including cancellation and malformed output.
+    with tempfile.TemporaryFile() as output:
+        process = subprocess.Popen(
+            [sys.executable, "-I", "-S", "-B", "-c", _DNS_PROGRAM, host, str(port)],
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        try:
+            try:
+                process.wait(timeout=max(0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                raise ConnectTimeout("absolute_deadline") from None
+            if time.monotonic() >= deadline:
+                raise ConnectTimeout("absolute_deadline")
+            if process.returncode:
+                raise ConnectError("DNS resolution failed")
+            output.seek(0)
+            addresses = json.load(output)
+            if not addresses:
+                raise ConnectError("DNS returned no addresses")
+            return addresses
+        finally:
+            if process.poll() is None:
+                process.kill()
+            process.wait()
+
+
+class _DeadlineStream(SyncStream):
+    def __init__(self, sock, backend):
+        super().__init__(sock)
+        self.backend = backend
+        backend.register(self)
+
+    def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+        timeout = self.backend.remaining(timeout)
+        if isinstance(self._sock, ssl.SSLSocket):
+            # httpcore's TLS-in-TLS keeps the registered underlying SSL socket.
+            return super().start_tls(ssl_context, server_hostname, timeout)
+        stream = self
+        try:
+            self._sock.settimeout(timeout)
+            sock = ssl_context.wrap_socket(
+                self._sock, server_hostname=server_hostname, do_handshake_on_connect=False
+            )
+            stream = _DeadlineStream(sock, self.backend)
+            sock.settimeout(self.backend.remaining(timeout))
+            sock.do_handshake()
+            return stream
+        except socket.timeout:
+            stream.close()
+            raise ConnectTimeout("absolute_deadline") from None
+        except OSError as error:
+            stream.close()
+            raise ConnectError(str(error)) from error
+        except BaseException:
+            stream.close()
+            raise
+
+
+class _DeadlineBackend(SyncBackend):
+    """Request-local sockets, registered before connect; URL/Host/SNI stay intact."""
+
+    def __init__(self, deadline, register):
+        self.deadline, self.register = deadline, register
+
+    def remaining(self, timeout=None):
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise ConnectTimeout("absolute_deadline")
+        return remaining if timeout is None else min(timeout, remaining)
+
+    def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        connect_deadline = time.monotonic() + self.remaining(timeout)
+        addresses = _resolve_addresses(host, port, connect_deadline)
+        local = _resolve_addresses(local_address, 0, connect_deadline) if local_address else []
+        last_error = None
+        for family, kind, protocol, _, address in addresses:
+            # Recompute for *every* address; never reset the total connect budget.
+            remaining = min(connect_deadline, self.deadline) - time.monotonic()
+            if remaining <= 0:
+                raise ConnectTimeout("absolute_deadline")
+            sock = socket.socket(family, kind, protocol)
+            stream = _DeadlineStream(sock, self)
+            try:
+                sock.settimeout(remaining)
+                if local:
+                    source = next((a[4] for a in local if a[0] == family), None)
+                    if source is None:
+                        stream.close()
+                        continue
+                    sock.bind(tuple(source))
+                for option in socket_options or ():
+                    sock.setsockopt(*option)
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                # A numeric sockaddr bypasses getaddrinfo in the requesting process.
+                sock.connect(tuple(address))
+                self.remaining()
+                return stream
+            except OSError as error:
+                stream.close()
+                last_error = error
+            except BaseException:
+                stream.close()
+                raise
+        if isinstance(last_error, socket.timeout) or time.monotonic() >= connect_deadline:
+            raise ConnectTimeout("absolute_deadline") from last_error
+        raise ConnectError("TCP connection failed") from last_error
+
+    def connect_unix_socket(self, path, timeout=None, socket_options=None):
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        stream = _DeadlineStream(sock, self)
+        try:
+            sock.settimeout(self.remaining(timeout))
+            for option in socket_options or ():
+                sock.setsockopt(*option)
+            sock.connect(path)
+            self.remaining()
+            return stream
+        except OSError as error:
+            stream.close()
+            if isinstance(error, socket.timeout):
+                raise ConnectTimeout("absolute_deadline") from error
+            raise ConnectError(str(error)) from error
+        except BaseException:
+            stream.close()
+            raise
+
+    def sleep(self, seconds):
+        time.sleep(min(seconds, self.remaining()))
+        self.remaining()
 
 
 @contextmanager
 def stream_before(client, request, deadline):
     """Interrupt network waits at the deadline; never retry a possibly billed send.
 
-    httpcore's trace exposes the stream as soon as TCP/TLS connects, before
-    response headers. A watchdog shuts down that socket, also interrupting
+    DNS runs in a killable subprocess, then a request-local httpcore backend
+    registers sockets before TCP/TLS connect. A watchdog shuts them down, interrupting
     a receive that continuously delivers partial headers or body chunks.
     The timer is cancelled and joined on every exit; no request worker remains.
     """
@@ -85,6 +238,28 @@ def stream_before(client, request, deadline):
     # for headers too. HTTPX/httpcore expose no public pre-header stream hook.
     transport = client._transport_for_url(request.url)
     pool = getattr(transport, "_pool", None)
+    bindings = []
+    if isinstance(transport, httpx.HTTPTransport):
+        backend = _DeadlineBackend(deadline, register)
+        # These clients are used serially. Restore the pool and existing wrapper
+        # connections even on failure; preserve proxy routing and SSL contexts.
+        objects = [pool, *getattr(pool, "connections", ())]
+        seen = set()
+        while objects:
+            obj = objects.pop()
+            if obj is None or id(obj) in seen:
+                continue
+            seen.add(id(obj))
+            objects.append(getattr(obj, "_connection", None))
+            if hasattr(obj, "_network_backend"):
+                bindings.append((obj, obj._network_backend))
+                obj._network_backend = backend
+    timeouts = request.extensions.setdefault("timeout", {})
+    for phase in ("connect", "pool", "read", "write"):
+        timeout = timeouts.get(phase)
+        timeouts[phase] = min(
+            deadline - time.monotonic(), timeout if timeout is not None else remaining
+        )
     for connection in getattr(pool, "connections", ()):
         if connection.is_idle():
             while connection is not None:
@@ -118,5 +293,11 @@ def stream_before(client, request, deadline):
     finally:
         timer.cancel()
         timer.join()
-        if response is not None:
-            response.close()
+        try:
+            if response is not None:
+                response.close()
+        finally:
+            for stream in streams:
+                close_stream(stream)
+            for obj, original in reversed(bindings):
+                obj._network_backend = original

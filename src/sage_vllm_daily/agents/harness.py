@@ -459,6 +459,7 @@ class LLMClient:
         if self._opencode_session:
             headers["x-opencode-session"] = self._opencode_session
         invalid_json_error = None
+        reply_sha256 = None
         try:
             request = self._client.build_request(
                 "POST",
@@ -618,6 +619,8 @@ class LLMClient:
             if reasoning_content is not None:
                 message["reasoning_content"] = reasoning_content
             budget.check()
+            if isinstance(message.get("content"), str):
+                reply_sha256 = hashlib.sha256(message["content"].encode()).hexdigest()
             status = "ok"
         except BudgetExceeded:
             status = "budget_exceeded"
@@ -653,6 +656,7 @@ class LLMClient:
                 elapsed_seconds=time.monotonic() - started,
                 model=model,
                 status=status,
+                **({"reply_sha256": reply_sha256} if reply_sha256 is not None else {}),
                 **opencode_usage,
             )
             if invalid_json_error is not None:

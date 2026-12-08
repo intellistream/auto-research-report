@@ -241,6 +241,9 @@ def _references(inputs, decisions):
             *([row["final_ref"]] if row["final_ref"] else []),
         ]:
             refs[ref["path"]] = ref["sha256"]
+            if "candidate_inputs_ref" in ref:
+                historical = ref["candidate_inputs_ref"]
+                refs[historical["path"]] = historical["sha256"]
     return refs
 
 
@@ -527,6 +530,18 @@ def _resolve_locked(
         ]
         for ref in {ref["path"]: ref for ref in previous_refs}.values():
             journal = json.loads(Path(ref["path"]).read_bytes())
+            if (
+                journal["fingerprint"] != fingerprint
+                and journal["fingerprint"] == by_id[cid]["input_fingerprint"]
+            ):
+                # Bind the old journal to its sealed inputs, before replacing the candidate.
+                ref = {
+                    **ref,
+                    "candidate_inputs_ref": old["inputs_ref"],
+                    "candidate_policy_sha256": by_id[cid].get(
+                        "decision_policy_sha256", old["policy_sha256"]
+                    ),
+                }
             (prior if journal["fingerprint"] == fingerprint else superseded).append(ref)
             if journal["calls"]:
                 previous_error = journal["calls"][-1].get("error_code")

@@ -7,7 +7,9 @@ import html
 import io
 import json
 import socket
+import ssl
 import subprocess
+import threading
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -15,6 +17,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from sage_vllm_daily import http_deadline
 from sage_vllm_daily.agents.harness import LLMClient
 from sage_vllm_daily.config import BACKENDS, ModelConfig
 from sage_vllm_daily.contracts.paper_screening import (
@@ -34,6 +37,381 @@ from sage_vllm_daily.orchestration import paper_screening as recovery
 
 CONFIG = ModelConfig(BACKENDS["opencode-go"], "synthetic-offline-model", provider="opencode-go")
 TEXT = "The scheduler prepares cache before dispatch. Measured latency is 100 ms on one device."
+_HTTP_HANDLE_REQUEST = httpx.HTTPTransport.handle_request
+
+
+def test_legacy_no_material_journal_can_refresh(tmp_path, monkeypatch):
+    from test_daily_guidance_entrypoint import scheduler
+
+    path = original(tmp_path, monkeypatch, missing=(0,))
+    audit, _ = validate(path)
+    ref = audit["decisions"][0]["attempt_journal_refs"][0]
+    journal_path = Path(ref["path"])
+    journal = json.loads(journal_path.read_bytes())
+    assert not journal["calls"]
+    del journal["reply_context"]
+    journal_path.write_bytes(canonical(journal))
+    ref["sha256"] = sha(journal_path.read_bytes())
+    for entry in audit["journal_refs"]:
+        if entry["path"] == ref["path"]:
+            entry["sha256"] = ref["sha256"]
+    audit["files_sha256"][ref["path"]] = ref["sha256"]
+    path.write_bytes(canonical(audit))
+    validate(path)
+    calls = model(monkeypatch)
+    requests = http_sources(monkeypatch, lambda req: httpx.Response(200, content=html_body()))
+    result = resolve(path, tmp_path, refresh_sources="missing")
+    new, inputs = validate(result)
+    assert new["status"] == "complete" and len(calls) == len(requests) == 1
+    scheduler.validate_normal_paper_recovery(
+        result,
+        sha(result.read_bytes()),
+        {
+            "path": str(path),
+            "sha256": sha(path.read_bytes()),
+            "mode": "normal",
+            "status": "pending",
+            "pending_card_ids": audit["pending_card_ids"],
+        },
+        day=new["day"],
+        collection=Path(inputs["collection"]["path"]),
+        generator_src=Path(__file__).resolve().parents[1] / "src",
+        data_root=tmp_path,
+    )
+    # Rehashing a modified old decision still cannot make its historical replay valid.
+    historical_ref = new["decisions"][0]["superseded_usage_refs"][0]
+    assert historical_ref["candidate_inputs_ref"] == audit["inputs_ref"]
+    journal["decision"]["reason"] = "篡改历史判断。"
+    journal_path.write_bytes(canonical(journal))
+    historical_ref["sha256"] = sha(journal_path.read_bytes())
+    with pytest.raises(ValueError, match="journal_reply_decision"):
+        _validate_journal(historical_ref, None, None)
+    forged = {**historical_ref, "candidate_inputs_ref": new["inputs_ref"]}
+    with pytest.raises(ValueError, match="journal_candidate_fingerprint"):
+        _validate_journal(forged, None, None)
+
+
+@pytest.mark.parametrize(
+    "change", ["index-only", "context-and-index", "decision-only", "reply-decision-and-index"]
+)
+def test_interrupted_index_context_and_trace_binding(tmp_path, monkeypatch, change):
+    path = original(tmp_path, monkeypatch)
+    calls = model(monkeypatch, "pending")
+    actual = recovery.screen_one_candidate
+
+    def interrupted(*args, **kwargs):
+        actual(*args, **kwargs)
+        raise KeyboardInterrupt("sealed, not published")
+
+    monkeypatch.setattr(recovery, "screen_one_candidate", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        resolve(path, tmp_path)
+    operation = tmp_path / "paper-screen-resolve"
+    journal_path = next(operation.rglob("attempt-*.json"))
+    index_path = next(
+        p for p in operation.rglob("journal-index/*.json") if ".started." not in p.name
+    )
+    started_path = index_path.with_suffix(".started.json")
+    started = started_path.read_bytes()
+    journal = json.loads(journal_path.read_bytes())
+    index = json.loads(index_path.read_bytes())
+    trace = canonical(journal["calls"][0]["trace"])
+    assert journal["calls"][0]["trace"][0]["reply_sha256"] == sha(
+        journal["calls"][0]["reply"].encode()
+    )
+    if change == "index-only":
+        index["sha256"] = "0" * 64
+    else:
+        if change == "context-and-index":
+            journal["reply_context"]["omitted_source_ids"] = ["forged"]
+        elif change == "decision-only":
+            journal["decision"].update(status="exclude", impact="local")
+        else:
+            reply = json.loads(journal["calls"][0]["reply"])
+            reply.update(status="exclude", impact="local")
+            journal["calls"][0]["reply"] = json.dumps(reply)
+            journal["decision"].update(status="exclude", impact="local")
+        journal_path.write_bytes(canonical(journal))
+        index["sha256"] = sha(journal_path.read_bytes())
+    index_path.write_bytes(canonical(index))
+    monkeypatch.setattr(recovery, "screen_one_candidate", actual)
+    errors = {
+        "index-only": "reference_changed",
+        "context-and-index": "journal_reply_context",
+        "decision-only": "journal_reply_decision",
+        "reply-decision-and-index": "journal_reply_trace",
+    }
+    with pytest.raises(ValueError, match=errors[change]):
+        resolve(path, tmp_path, output="tampered")
+    assert canonical(journal["calls"][0]["trace"]) == trace
+    assert started_path.read_bytes() == started and len(calls) == 1
+
+
+def test_absolute_deadline_covers_child_dns_and_reaps_process(monkeypatch):
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", _HTTP_HANDLE_REQUEST)
+    monkeypatch.setattr(http_deadline, "_DNS_PROGRAM", "import time; time.sleep(0.36)")
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: pytest.fail("parent DNS forbidden"))
+    monkeypatch.setattr(
+        socket.socket, "connect", lambda *a: pytest.fail("external connect forbidden")
+    )
+    actual_popen, children = subprocess.Popen, []
+
+    def spawn(*args, **kwargs):
+        child = actual_popen(*args, **kwargs)
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(subprocess, "Popen", spawn)
+    baseline = set(threading.enumerate())
+    with httpx.Client(trust_env=False) as client:
+        backend = client._transport._pool._network_backend
+        request = client.build_request("GET", "http://offline.invalid/", timeout=1)
+        started = time.monotonic()
+        with pytest.raises(httpx.TimeoutException, match="absolute_deadline"):
+            with http_deadline.stream_before(client, request, started + 0.12) as (_, chunks):
+                list(chunks)
+        elapsed = time.monotonic() - started
+        assert client._transport._pool._network_backend is backend
+    assert elapsed < 0.20 and len(children) == 1
+    assert children[0].poll() is not None
+    assert set(threading.enumerate()) == baseline
+
+
+def test_dns_timeout_preserves_unknown_billing_without_resend(tmp_path, monkeypatch):
+    path = original(tmp_path, monkeypatch)
+    _, inputs = validate(path)
+    cid, candidate = next(iter(inputs["candidates"].items()))
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", _HTTP_HANDLE_REQUEST)
+    monkeypatch.setattr(http_deadline, "_DNS_PROGRAM", "import time; time.sleep(0.36)")
+    monkeypatch.setattr(
+        socket.socket, "connect", lambda *a: pytest.fail("external connect forbidden")
+    )
+    monkeypatch.setattr(
+        operator,
+        "LLMClient",
+        lambda config, **kwargs: LLMClient(
+            replace(config, proxy=None), api_key="synthetic-credential", **kwargs
+        ),
+    )
+    baseline = set(threading.enumerate())
+    started = time.monotonic()
+    row, calls = operator._judge(
+        cid, candidate, CONFIG, [], tmp_path, max_attempts=1, deadline=started + 0.12
+    )
+    assert time.monotonic() - started < 0.20
+    assert row["status"] == "pending" and len(calls) == 1
+    assert calls[0]["usage"]["requests"] == 1
+    assert calls[0]["billing"]["missing_request_count"] == 1
+    assert set(threading.enumerate()) == baseline
+
+
+@pytest.mark.parametrize("stage", ["headers", "body", "trickle", "pooled-headers"])
+def test_real_httpcore_socketpair_deadline_and_cleanup(monkeypatch, stage):
+    from httpcore._backends.sync import SyncBackend, SyncStream
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", _HTTP_HANDLE_REQUEST)
+    receiver, sender = socket.socketpair()
+    done = threading.Event()
+    baseline = set(threading.enumerate())
+
+    def connect(*args, **kwargs):
+        return SyncStream(receiver)
+
+    # Same explicit transport injection for an ordinary warm-up and bounded send.
+    monkeypatch.setattr(SyncBackend, "connect_tcp", connect)
+    monkeypatch.setattr(http_deadline._DeadlineBackend, "connect_tcp", connect)
+
+    def serve():
+        try:
+            sender.recv(65536)
+            if stage == "pooled-headers":
+                sender.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK")
+                sender.recv(65536)
+            elif stage in {"body", "trickle"}:
+                sender.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n")
+            if stage == "trickle":
+                for _ in range(10):
+                    if done.wait(0.04):
+                        break
+                    sender.sendall(b"  ")
+            else:
+                done.wait(1)
+        except OSError:
+            pass
+
+    server = threading.Thread(target=serve)
+    server.start()
+    try:
+        with httpx.Client(trust_env=False, timeout=1) as client:
+            if stage == "pooled-headers":
+                assert client.get("http://offline.invalid/").text == "OK"
+            request = client.build_request("GET", "http://offline.invalid/", timeout=1)
+            started = time.monotonic()
+            with pytest.raises(httpx.HTTPError):
+                with http_deadline.stream_before(client, request, started + 0.12) as (_, chunks):
+                    list(chunks)
+            assert time.monotonic() - started < 0.20
+    finally:
+        done.set()
+        sender.close()
+        receiver.close()
+        server.join(1)
+    assert set(threading.enumerate()) == baseline
+
+
+def test_multiple_address_connects_share_deadline(monkeypatch):
+    from httpcore import ConnectTimeout
+
+    addresses = [
+        [socket.AF_INET, socket.SOCK_STREAM, 6, "", ["192.0.2.1", 80]],
+        [socket.AF_INET, socket.SOCK_STREAM, 6, "", ["192.0.2.2", 80]],
+    ]
+    monkeypatch.setattr(http_deadline, "_resolve_addresses", lambda *a: addresses)
+    sockets = []
+
+    class Socket:
+        def __init__(self, *args):
+            self.closed = False
+            sockets.append(self)
+
+        def settimeout(self, timeout):
+            self.timeout = timeout
+
+        def setsockopt(self, *args):
+            pass
+
+        def connect(self, address):
+            time.sleep(min(0.08, self.timeout))
+            raise socket.timeout("offline")
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(socket, "socket", Socket)
+    registered = []
+    started = time.monotonic()
+    backend = http_deadline._DeadlineBackend(started + 0.12, registered.append)
+    with pytest.raises(ConnectTimeout):
+        backend.connect_tcp("offline.invalid", 80, timeout=1)
+    assert time.monotonic() - started < 0.20 and len(sockets) == len(registered) == 2
+    assert 0 < sockets[1].timeout < sockets[0].timeout and all(s.closed for s in sockets)
+
+
+def test_child_dns_success_never_calls_parent_dns(monkeypatch):
+    monkeypatch.setattr(
+        http_deadline, "_DNS_PROGRAM", 'print(\'[[2, 1, 6, "", ["192.0.2.1", 80]]]\')'
+    )
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: pytest.fail("parent DNS forbidden"))
+    baseline = set(threading.enumerate())
+    addresses = http_deadline._resolve_addresses("offline.invalid", 80, time.monotonic() + 1)
+    assert addresses[0][4] == ["192.0.2.1", 80]
+    assert set(threading.enumerate()) == baseline
+
+
+@pytest.mark.parametrize(
+    "proxy,scheme,expected_sni",
+    [
+        (None, "https", ["origin.invalid"]),
+        ("http://proxy.invalid:8080", "http", []),
+        ("http://proxy.invalid:8080", "https", ["origin.invalid"]),
+        ("https://proxy.invalid:8443", "https", ["proxy.invalid", "origin.invalid"]),
+    ],
+)
+def test_deadline_preserves_host_sni_certificate_checks_and_proxy(
+    monkeypatch, proxy, scheme, expected_sni
+):
+    from httpcore import NetworkStream
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", _HTTP_HANDLE_REQUEST)
+    connections, tls, writes = [], [], []
+
+    class Stream(NetworkStream):
+        def read(self, max_bytes, timeout=None):
+            if writes[-1].startswith(b"CONNECT "):
+                return b"HTTP/1.1 200 Connection Established\r\n\r\n"
+            return b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK"
+
+        def write(self, buffer, timeout=None):
+            if buffer:
+                writes.append(buffer)
+
+        def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+            tls.append(server_hostname)
+            assert ssl_context.check_hostname and ssl_context.verify_mode == ssl.CERT_REQUIRED
+            assert 0 < timeout <= 1
+            return self
+
+        def close(self):
+            pass
+
+    def connect(backend, host, port, **kwargs):
+        connections.append((host, port))
+        return Stream()
+
+    monkeypatch.setattr(http_deadline._DeadlineBackend, "connect_tcp", connect)
+    with httpx.Client(proxy=proxy, trust_env=False) as client:
+        pool = client._transport_for_url(httpx.URL(f"{scheme}://origin.invalid/"))._pool
+        original_backend = pool._network_backend
+        request = client.build_request("GET", f"{scheme}://origin.invalid/", timeout=1)
+        with http_deadline.stream_before(client, request, time.monotonic() + 1) as (
+            response,
+            chunks,
+        ):
+            assert response.status_code == 200 and b"".join(chunks) == b"OK"
+        assert pool._network_backend is original_backend
+    assert (
+        connections == [("proxy.invalid", 8443 if proxy.startswith("https") else 8080)]
+        if proxy
+        else connections == [("origin.invalid", 443)]
+    )
+    assert tls == expected_sni
+    assert b"Host: origin.invalid\r\n" in writes[-1]
+    if proxy and scheme == "https":
+        assert writes[0].startswith(b"CONNECT origin.invalid:443 HTTP/1.1\r\n")
+    elif proxy:
+        assert writes[0].startswith(b"GET http://origin.invalid/ HTTP/1.1\r\n")
+
+
+@pytest.mark.parametrize("outcome", ["success", "timeout", "certificate"])
+def test_tls_socket_registered_before_handshake_and_closed_on_error(outcome):
+    from httpcore import ConnectError, ConnectTimeout
+
+    registered = []
+
+    class Socket:
+        closed = False
+
+        def settimeout(self, timeout):
+            assert 0 < timeout <= 1
+
+        def do_handshake(self):
+            assert registered[-1].get_extra_info("socket") is self
+            if outcome == "timeout":
+                raise socket.timeout("offline handshake")
+            if outcome == "certificate":
+                raise ssl.SSLCertVerificationError("hostname mismatch")
+
+        def close(self):
+            self.closed = True
+
+    plain, secured = Socket(), Socket()
+
+    class Context:
+        def wrap_socket(self, sock, *, server_hostname, do_handshake_on_connect):
+            assert sock is plain and server_hostname == "origin.invalid"
+            assert not do_handshake_on_connect
+            return secured
+
+    backend = http_deadline._DeadlineBackend(time.monotonic() + 1, registered.append)
+    stream = http_deadline._DeadlineStream(plain, backend)
+    if outcome == "success":
+        stream = stream.start_tls(Context(), "origin.invalid", 1)
+        assert stream.get_extra_info("socket") is secured
+        stream.close()
+    else:
+        with pytest.raises(ConnectTimeout if outcome == "timeout" else ConnectError):
+            stream.start_tls(Context(), "origin.invalid", 1)
+    assert secured.closed and len(registered) == 2
 
 
 @pytest.fixture(autouse=True)

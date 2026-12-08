@@ -244,6 +244,13 @@ def _validate_journal(reference, fingerprint, base, bound=None, *, candidate=Non
     calls, billing = [], []
     for call in journal["calls"]:
         records = call["trace"]
+        reply_hashes = [r["reply_sha256"] for r in records if "reply_sha256" in r]
+        if reply_hashes:
+            _require(
+                isinstance(call.get("reply"), str)
+                and reply_hashes == [sha(call["reply"].encode())],
+                "journal_reply_trace",
+            )
         _require(
             all(
                 type(record.get("tokens", 0)) is int
@@ -278,9 +285,26 @@ def _validate_journal(reference, fingerprint, base, bound=None, *, candidate=Non
         journal["decision"]["status"] == "pending" or journal["usage"]["requests"] > 0,
         "judgment_never_ran",
     )
+    historical_ref = reference.get("candidate_inputs_ref")
+    if historical_ref is not None:
+        _, historical_raw = _read_ref(historical_ref, base, bound=bound)
+        historical = json.loads(historical_raw)
+        cid = journal["decision"]["card_id"]
+        candidate = historical["candidates"][cid]
+        _require(
+            candidate_fingerprint(
+                cid,
+                candidate,
+                historical["history_sha256"],
+                historical["model_fingerprint"],
+                policy_sha256=reference.get("candidate_policy_sha256", POLICY_SHA256),
+            )
+            == journal["fingerprint"],
+            "journal_candidate_fingerprint",
+        )
     context = journal.get("reply_context", candidate)
     _require(isinstance(context, dict), "journal_reply_context")
-    if candidate is not None and fingerprint is not None and "reply_context" in journal:
+    if candidate is not None and "reply_context" in journal:
         _require(all(context[key] == candidate[key] for key in context), "journal_reply_context")
     expected_decision = pending_decision(
         journal["decision"]["card_id"],
@@ -802,10 +826,7 @@ def validate_selection(
             _validate_journal(ref, fingerprint, base, bound=bound, candidate=candidates[cid])
             for ref in prior_refs
         ]
-        superseded = [
-            _validate_journal(ref, None, base, bound=bound, candidate=candidates[cid])
-            for ref in superseded_refs
-        ]
+        superseded = [_validate_journal(ref, None, base, bound=bound) for ref in superseded_refs]
         _require(
             all(
                 j["decision"]["card_id"] == cid and j["fingerprint"] != fingerprint
