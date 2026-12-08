@@ -137,8 +137,55 @@ def test_reported_performance_rule_keeps_plans_and_nonresults_rejected(tmp_path,
         paper_card(tmp_path, source)
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param(
+            "We implement DepthPivot on vLLM and evaluate it on production-derived and synthetic traces across two 4-GPU testbeds and models ranging from 4B to 24B; across 19 settings, it improves global Service-Level-Objective (SLO) attainment over the strongest baseline by a median of 23 and up to 44 percentage points.",
+            id="depthpivot-actual-result",
+        ),
+        pytest.param(
+            "DepthPivot improves service level objectives attainment by 18%.",
+            id="space-separated-plural-metric",
+        ),
+    ],
+)
+def test_service_level_objective_metric_preserves_observed_results(tmp_path, source):
+    card = paper_card(tmp_path, source, summary="DepthPivot 提高了 SLO 达标率。")
+    assert card.analysis.performance_summary is not None
+    assert card.analysis.evidence_quotes == [source]
+    assert card.evidence_items[0].text == source
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param(
+            "Our objective is to improve Service-Level-Objective (SLO) attainment by 23 percentage points.",
+            id="independent-objective",
+        ),
+        pytest.param(
+            "We will improve Service-Level-Objective (SLO) attainment by 23 percentage points.",
+            id="future-will",
+        ),
+        pytest.param(
+            "If DepthPivot improves Service-Level-Objective (SLO) attainment by 23 percentage points, it is viable.",
+            id="conditional-if",
+        ),
+        pytest.param(
+            "DepthPivot does not improve Service-Level-Objective (SLO) attainment by 23 percentage points.",
+            id="negated-improvement",
+        ),
+    ],
+)
+def test_service_level_objective_metric_keeps_nonresults_rejected(tmp_path, source):
+    with pytest.raises(ValueError, match="experimental or result evidence"):
+        paper_card(tmp_path, source, summary="DepthPivot 提高了 SLO 达标率。")
+
+
 def test_analysis_policy_is_byte_compatible_with_2dd35902(monkeypatch):
     from sage_vllm_daily.config import ModelConfig
+    from sage_vllm_daily.contracts.paper_screening import POLICY_SHA256
     from sage_vllm_daily.operators.analysis.analyze import analysis_policy_fingerprint
     from sage_vllm_daily.schemas import LoopGuardConfig
 
@@ -149,6 +196,7 @@ def test_analysis_policy_is_byte_compatible_with_2dd35902(monkeypatch):
     assert analysis_policy_fingerprint(
         None, ModelConfig.for_report("opencode-go"), guard, None
     ) == ("f60728716fb65f17f03c8997f07e97cd727894f75fe51b68ea94a61f6c5f82ff")
+    assert POLICY_SHA256 == "0de7542741888d956a5f508b47fabf0cb2c8295718f33faa1b5040bb317227b6"
 
 
 def test_statetier_v1_actual_archived_abstract_and_literal_result(tmp_path):

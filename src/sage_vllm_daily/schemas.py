@@ -515,7 +515,7 @@ class EvidenceCard(ReviewState):
             )
             negated_performance = re.compile(
                 r"\b(?:not|never|cannot|can't|doesn't|don't|didn't|fail(?:s|ed)?\s+to)"
-                r"\s+(?:deliver(?:s|ed)?|sustain(?:s|ed)?|attain(?:s|ed)?)\b",
+                r"\s+(?:deliver(?:s|ed)?|sustain(?:s|ed)?|attain(?:s|ed)?|improve(?:s|d)?)\b",
                 re.I,
             )
             if not any(
@@ -525,7 +525,14 @@ class EvidenceCard(ReviewState):
                         or quantified_faster.search(sentence)
                         or reported_performance.search(sentence)
                     )
-                    and not prospective.search(sentence)
+                    and not prospective.search(
+                        re.sub(
+                            r"\bservice[\s-]+level[\s-]+objectives?\b",
+                            "SLO",
+                            sentence,
+                            flags=re.I,
+                        )
+                    )
                     and not negated_performance.search(sentence)
                     # Layout breaks must not detach a result from its plan or condition.
                     for sentence in re.split(r"(?<=[.!?。！？])\s+", re.sub(r"\s+", " ", quote))
