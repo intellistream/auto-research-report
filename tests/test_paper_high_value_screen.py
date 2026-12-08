@@ -2,6 +2,7 @@
 
 import html
 import json
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
@@ -15,6 +16,213 @@ from sage_vllm_daily.operators.search import paper_high_value as operator
 from sage_vllm_daily.orchestration.paper_screening import screen_cards
 
 CONFIG = ModelConfig("https://model.invalid/v1", "synthetic-paper-screen")
+
+
+def normal_checkpoint(tmp_path, monkeypatch, *, count=2, prs=2, day="2026-12-07", batches=1):
+    """Native archived inputs; every external response is a labeled offline fixture."""
+    import test_resolve_paper_screen_once as resolver
+    from test_arxiv_adapter import entry, feed
+    from test_search_events import timed_handler
+
+    from sage_vllm_daily.contracts.stages import PreparedInput
+    from sage_vllm_daily.lookup import arxiv
+    from sage_vllm_daily.operators.search.events import SearchEvents
+    from sage_vllm_daily.orchestration.source_review import _fulltext_title, read_source_supplement
+    from sage_vllm_daily.retrieval.arxiv import make_arxiv_adapter
+    from sage_vllm_daily.retrieval.contracts import (
+        ArxivSource,
+        Budget,
+        GitHubSource,
+        RetrievalRequest,
+        Window,
+    )
+    from sage_vllm_daily.retrieval.dispatch import collect_sources
+    from sage_vllm_daily.retrieval.github import make_github_adapter
+    from sage_vllm_daily.retrieval.storage import save_collection
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Real network is forbidden")
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", forbidden)
+    staging = tmp_path / "raw"
+    now = datetime.combine(
+        date.fromisoformat(day) + timedelta(days=1), datetime.min.time(), timezone.utc
+    )
+    pr_response = timed_handler(prs=tuple(range(1, prs + 1)), comments=False)
+
+    def github(request):
+        response = pr_response(request)
+        return httpx.Response(
+            response.status_code,
+            json=json.loads(response.content.decode().replace("2026-10-24", day)),
+        )
+
+    atom = feed(
+        "".join(entry(f"2612.{i + 1:05}v1", published=day + "T02:00:00Z") for i in range(count)),
+        count,
+        0,
+        size=count,
+    )
+    request = RetrievalRequest(
+        window=Window.for_day(date.fromisoformat(day)),
+        sources=[
+            GitHubSource(repositories=["vllm-project/vllm"], discovery_scope="merged"),
+            ArxivSource(queries=['all:"KV cache"']),
+        ],
+        budget=Budget(max_requests=2000, max_pages=1000, max_records=1000, max_elapsed_seconds=600),
+    )
+    with (
+        httpx.Client(transport=httpx.MockTransport(github)) as gh,
+        httpx.Client(
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, content=atom))
+        ) as ax,
+    ):
+        bundle = collect_sources(
+            request,
+            staging,
+            adapters={
+                "github": make_github_adapter(client=gh, now=lambda: now, sleep=lambda _: None),
+                "arxiv": make_arxiv_adapter(
+                    client=ax, now=lambda: now, sleep=lambda _: None, page_size=count
+                ),
+            },
+            now=lambda: now,
+        )
+    assert bundle.status == "complete"
+    archive = save_collection(
+        bundle, staging, tmp_path / "days" / day / "collections" / day / "collect-original"
+    )
+    prepared = PreparedInput.from_batch(
+        SearchEvents(bundle, date.fromisoformat(day), 5000, one_event_per_work=True).execute()
+    )
+    assert len(prepared.subjects) == count + prs
+    http_calls = []
+    actual_init = arxiv.ArxivClient.__init__
+
+    def network(request):
+        http_calls.append(str(request.url))
+        identifier = request.url.path.rsplit("/", 1)[-1][:-2]
+        return httpx.Response(
+            200,
+            content=resolver.html_body(identifier, title="KV cache study").replace(
+                b"Unusual heading", b"Method"
+            ),
+        )
+
+    def offline_init(self):
+        actual_init(
+            self,
+            client=httpx.Client(transport=httpx.MockTransport(network)),
+            pacer=arxiv.RequestPacer(clock=lambda: 0.0, sleep=lambda _: None),
+        )
+
+    monkeypatch.setattr(arxiv.ArxivClient, "__init__", offline_init)
+    pending_start = 35 if count == 42 else 0
+    resolver.model(
+        monkeypatch,
+        lambda wire: "quote"
+        if int(wire["paper_id"].split(".")[1].split("@")[0]) - 1 >= pending_start
+        else "keep"
+        if int(wire["paper_id"].split(".")[1].split("@")[0]) <= 28
+        else "exclude",
+    )
+    original = operator._screen(
+        prepared.analysis_inputs(),
+        day=day,
+        collection_path=archive,
+        reader_checkpoint=None,
+        state_dir=tmp_path / "state",
+        output_dir=tmp_path / "original",
+        config=resolver.CONFIG,
+        source_supplement_reader=read_source_supplement,
+        title_normalizer=_fulltext_title,
+    )
+    old = json.loads(original.read_bytes())
+    calls = resolver.model(monkeypatch)
+    current = original
+    pending = old["pending_card_ids"]
+    for batch in range(batches):
+        ids = pending[batch * len(pending) // batches : (batch + 1) * len(pending) // batches]
+        current = resolver.resolve(current, tmp_path, output=f"resolved-{batch}", card_ids=ids)
+        assert json.loads(current.read_bytes())["status"] == (
+            "complete" if batch == batches - 1 else "pending"
+        )
+    assert len(calls) == len(pending)
+    assert len(http_calls) == count
+    return original, current, archive, prepared, resolver.CONFIG
+
+
+@pytest.mark.parametrize(
+    "change", ["pr_content", "pr_removed", "order", "checksum", "pending", "reader", "status"]
+)
+def test_consumed_checkpoint_rejects_changed_inputs_without_screening(
+    tmp_path, monkeypatch, change
+):
+    from sage_vllm_daily.contracts.paper_screening import canonical
+    from sage_vllm_daily.orchestration.source_review import _fulltext_title, read_source_supplement
+
+    old, path, archive, prepared, config = normal_checkpoint(tmp_path, monkeypatch)
+    checksum = sha(path.read_bytes())
+    values = prepared.model_dump()
+    if change == "pr_content":
+        pr = next(s for s in prepared.subjects if not hasattr(s, "arxiv_id"))
+        values["subjects"] = [
+            s.model_copy(update={"title": "changed PR"}) if s == pr else s
+            for s in prepared.subjects
+        ]
+    elif change == "pr_removed":
+        # A valid batch with one complete PR removed, including its activity and evidence.
+        pr = next(s for s in prepared.subjects if not hasattr(s, "arxiv_id"))
+        values["subjects"] = [s for s in prepared.subjects if s != pr]
+        activity = {a.event_id for a in pr.activity_events}
+        values["events"] = [e for e in prepared.events if e.event_id not in activity]
+        for key in ("evidence", "evidence_gaps", "omitted"):
+            values[key] = [a for a in getattr(prepared, key) if a.event_id != pr.subject_id]
+    elif change == "order":
+        values["subjects"] = list(reversed(prepared.subjects))
+    elif change == "checksum":
+        path.write_bytes(path.read_bytes() + b" ")
+    elif change == "pending":
+        path, checksum = old, sha(old.read_bytes())
+    else:
+        audit = json.loads(path.read_bytes())
+        if change == "reader":
+            inputs_path = Path(audit["inputs_ref"]["path"])
+            inputs = json.loads(inputs_path.read_bytes())
+            inputs["reader_checkpoint_ref"] = {"path": "old-reader", "files_sha256": {}}
+            inputs_path.write_bytes(canonical(inputs))
+            audit["inputs_ref"]["sha256"] = sha(inputs_path.read_bytes())
+        else:
+            audit["status"] = "pending"
+        path.write_bytes(canonical(audit))
+        checksum = sha(path.read_bytes())
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Checkpoint consumption must not screen or acquire sources")
+
+    monkeypatch.setattr(operator, "_screen", forbidden)
+    monkeypatch.setattr(operator, "LLMClient", forbidden)
+    from sage_vllm_daily.operators.search import _paper_screen_sources
+
+    monkeypatch.setattr(_paper_screen_sources, "_lookup", forbidden)
+    screen = operator.PaperHighValueScreen(
+        config,
+        day=json.loads(path.read_bytes())["day"],
+        collection_path=archive,
+        output_dir=tmp_path / "unused",
+        paper_selection_checkpoint=path,
+        paper_selection_sha256=checksum,
+        source_supplement_reader=read_source_supplement,
+        title_normalizer=_fulltext_title,
+    )
+    with pytest.raises(
+        ValueError,
+        match="prepared_inputs_changed"
+        if change in {"pr_content", "pr_removed", "order"}
+        else None,
+    ):
+        screen.execute(values)
+    assert not (tmp_path / "unused").exists()
 
 
 def external_model(

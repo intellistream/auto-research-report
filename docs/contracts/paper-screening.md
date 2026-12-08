@@ -16,6 +16,10 @@
 
 ## 集合与版本
 
+完成补筛后的 `/1` normal 检查点可由 `run --collection ARCHIVE --daily-report --direct-reader-writing --paper-high-value-screen --paper-selection-checkpoint PATH --paper-selection-sha256 HEX` 只读消费。路径与 SHA 成对且精确绑定，拒绝新采集、snapshot/synthetic、旧分析或 Reader 检查点；要求 `mode=normal`、无 Reader ref、`status=complete`、`pending_card_ids=[]`。离线验证全部引用并比较当前 PreparedInput 的全部 analysis_inputs 与原 parent 的内容和顺序，包含每个 PR，之后才筛出 keep 论文；不重做来源 HTTP 或筛选 LLM。
+
+scheduler 的新日早停恢复要求 `resume={}`、同一 collection 和 state 中可信原 pending 证明；新旧档全部验证，仅原 pending 子集可改变，其他 candidate/decision 原样继承。已有 Cards+Reader 则继续 `assemble-report` recovery 路径，原字节、相关性与 required_native_ids 语义保持。两种恢复都要求显式日期重试，拒绝半残指针及 parent-cards 冒充已分析 Cards；job、worker、SAGE、组稿和收尾持续复验真实路径与 SHA。新日首次分析、审核与 Reader 的费用另计，消费 checkpoint 零筛选调用不表示整个生成过程零费用。
+
 记录保存 `day`、`mode`、`status`，以及 `eligible_card_ids`、`archive_paper_ids`、`required_native_ids`、`selected_card_ids`、`excluded_card_ids` 和 `pending_card_ids`。候选必须逐篇覆盖、互斥、无重复，入选/排除/待核三集合恰好覆盖候选。版本、归档证据、策略、模型和历史上下文均参与指纹绑定。
 
 常规模式在首次分析前接收真实 `PaperSubject`，因此被筛掉的论文可能没有 INITIAL Card。已有卡片恢复模式从当前真实候选接续，保留全部原 Card 和父 reader 文件。两种输入适配复用同一判定实现，不能制造 Card 补齐接口。

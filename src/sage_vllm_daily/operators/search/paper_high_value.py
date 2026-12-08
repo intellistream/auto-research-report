@@ -18,6 +18,7 @@ from sage_vllm_daily.contracts.paper_screening import (
     POLICY_SHA256,
     POLICY_VERSION,
     SCHEMA_VERSION,
+    _read_ref,
     billing_from_trace,
     billing_sum,
     candidate_fingerprint,
@@ -626,6 +627,34 @@ def _screen(
     return output / "selection.json"
 
 
+def load_normal_selection(path, checksum, *, day, collection_path, source_snapshot_replay):
+    """Read a complete normal checkpoint with no acquisition or model work."""
+    path, raw = _read_ref({"path": str(Path(path).absolute()), "sha256": checksum})
+    audit = json.loads(raw)
+    for name, expected in audit.get("files_sha256", {}).items():
+        _read_ref({"path": name, "sha256": expected}, path.parent)
+    _, input_raw = _read_ref(audit["inputs_ref"], path.parent)
+    inputs = json.loads(input_raw)
+    if (
+        audit.get("mode") != "normal"
+        or inputs.get("mode") != "normal"
+        or inputs.get("reader_checkpoint_ref") is not None
+        or audit.get("status") != "complete"
+        or audit.get("pending_card_ids") != []
+    ):
+        raise ValueError("paper_selection_requires_complete_normal_checkpoint_without_reader")
+    parent, _ = _read_ref(inputs["parent_cards_ref"], path.parent)
+    validate_selection(
+        path,
+        parent,
+        day=day,
+        collection_path=collection_path,
+        source_snapshot_replay=source_snapshot_replay,
+    )
+    _read_ref({"path": str(path), "sha256": checksum})
+    return path, audit, inputs
+
+
 class PaperHighValueScreen(MapFunction):
     def __init__(
         self,
@@ -639,6 +668,8 @@ class PaperHighValueScreen(MapFunction):
         evidence_packet=None,
         source_supplement_reader=None,
         title_normalizer=None,
+        paper_selection_checkpoint=None,
+        paper_selection_sha256=None,
     ):
         super().__init__()
         self.config, self.day, self.collection_path = config, day, collection_path
@@ -646,9 +677,15 @@ class PaperHighValueScreen(MapFunction):
         self.history, self.evidence_packet = history_path, evidence_packet
         self.source_supplement_reader = source_supplement_reader
         self.title_normalizer = title_normalizer
+        self.selection_checkpoint = paper_selection_checkpoint
+        self.selection_sha256 = paper_selection_sha256
+        if (self.selection_checkpoint is None) != (self.selection_sha256 is None):
+            raise ValueError("Paper selection checkpoint and SHA-256 must be provided together")
 
     def execute(self, batch):
         if "_paper_screen_cards" in batch:
+            if self.selection_checkpoint is not None:
+                raise ValueError("Normal selection consumption requires PreparedInput")
             path = _screen(
                 batch["_paper_screen_cards"],
                 day=self.day,
@@ -664,20 +701,36 @@ class PaperHighValueScreen(MapFunction):
             )
         else:
             prepared = PreparedInput.from_batch(batch)
-            path = _screen(
-                prepared.analysis_inputs(),
-                day=self.day,
-                collection_path=self.collection_path,
-                reader_checkpoint=None,
-                state_dir=self.state_dir,
-                output_dir=self.output_dir,
-                config=self.config,
-                evidence_packet=self.evidence_packet,
-                history=self.history,
-                source_supplement_reader=self.source_supplement_reader,
-                title_normalizer=self.title_normalizer,
-            )
-            audit = json.loads(path.read_bytes())
+            if self.selection_checkpoint is not None:
+                path, audit, inputs = load_normal_selection(
+                    self.selection_checkpoint,
+                    self.selection_sha256,
+                    day=self.day,
+                    collection_path=self.collection_path,
+                    source_snapshot_replay=make_source_snapshot_replay(
+                        source_supplement_reader=self.source_supplement_reader,
+                        title_normalizer=self.title_normalizer,
+                    ),
+                )
+                if canonical(load_items(prepared.analysis_inputs())) != canonical(
+                    load_items(inputs["parent_cards_ref"]["path"])
+                ):
+                    raise ValueError("paper_selection_prepared_inputs_changed")
+            else:
+                path = _screen(
+                    prepared.analysis_inputs(),
+                    day=self.day,
+                    collection_path=self.collection_path,
+                    reader_checkpoint=None,
+                    state_dir=self.state_dir,
+                    output_dir=self.output_dir,
+                    config=self.config,
+                    evidence_packet=self.evidence_packet,
+                    history=self.history,
+                    source_supplement_reader=self.source_supplement_reader,
+                    title_normalizer=self.title_normalizer,
+                )
+                audit = json.loads(path.read_bytes())
             if audit["status"] == "pending":
                 raise PaperScreenPending("paper_high_value_screen_pending")
             admitted = set(audit["selected_card_ids"])
@@ -702,7 +755,12 @@ class PaperHighValueScreen(MapFunction):
                 omitted=[a for a in prepared.omitted if a.event_id in ids],
             )
             PreparedInput.model_validate(values).apply_to(batch)
-        batch["_paper_screen_selection"] = {"path": str(path), "sha256": sha(path.read_bytes())}
+        if self.selection_checkpoint is not None:
+            _read_ref({"path": str(path), "sha256": self.selection_sha256})
+        batch["_paper_screen_selection"] = {
+            "path": str(path),
+            "sha256": self.selection_sha256 or sha(path.read_bytes()),
+        }
         return batch
 
 

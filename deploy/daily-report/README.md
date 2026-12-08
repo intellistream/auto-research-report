@@ -143,7 +143,18 @@ python -m pytest tests/test_daily_report_deployment.py \
 
 测试使用临时 Git 仓库与明确标注的 mock native packet，不引用工作区历史运行数据，也不调用远端模型。uid/gid、原子激活及原锁的 Linux 测试应在 Linux 上执行。
 
-## 论文高价值筛选与已有日报恢复
+## 论文高价值筛选与日报恢复
+
+论文检查点恢复有两条互斥路径，均须明确 `run-once --date YYYY-MM-DD --retry --paper-selection-checkpoint PATH`。检查点必须完整、`pending_card_ids=[]`，且与同一份完整 collection 绑定；仅日期相同不够。
+
+- 已有 retained Cards 和 Reader（例如 12/3）：继续原 `assemble-report`，使用 `mode=recovery` 检查点，保留原 Cards/Reader 字节和 SHA、相关性、Reader 缓存及 `required_native_ids`；不重跑 INITIAL/Reader。
+- 尚未进入分析、`resume={}`（例如 12/7、12/4）：state 必须有原正常初筛 pending 证明。完成单次或多批 `resolve-paper-screen-once` 后，scheduler 完整验证原档与新档的继承关系，只允许原 pending 子集收敛，其他 candidate/decision 零漂移，然后执行 `run --collection ARCHIVE --daily-report --direct-reader-writing --one-event-per-work --paper-high-value-screen --paper-selection-checkpoint PATH --paper-selection-sha256 HEX`。不带 `--collect`，不伪造分析结果。
+
+`run` 的 checkpoint 与 SHA 必须成对提供，且必须搭配上述原生 collection、日报、直接 Reader 和论文筛选标志；拒绝 snapshot/demo、新采集、采集恢复、旧 analysis/Reader 检查点。SAGE 只读重放 SearchEvents，逐项核对全部分析输入的内容与顺序，包括完整 PR，再保留 keep 论文和全部 PR。normal 检查点不得夹带 Reader ref；半残 resume、parent-cards 冒充 retained Cards、筛选未收敛、来源残缺或缺原 pending 证明均硬拒绝。`paper-screen-only` 仍要求旧 Cards/Reader，不扩大 guidance、source-review 或 reader override 权限。
+
+job.json 保存精确 selection 路径与 SHA，worker 启动、SAGE 消费、组稿及收尾再次复验。所有文件必须在 data_dir 内，普通文件及全部父路径不得为 symlink/junction；排队后替换字节立即阻断。成功重试也复验原档、输入和引用；normal 原档的 parent 是分析输入证明，不能当作已分析 Cards。
+
+费用分阶段披露：原初筛历史费用保留；补筛新增模型/来源 HTTP 费用见 `resolve-paper-screen-once.json` 的 `new_request_count/new_billing/new_http_requests`；消费已验 checkpoint 的论文筛选 HTTP=0、LLM=0。新日随后首次 INITIAL、审核、Reader 和写作正常计费，不能宣称整个日报生成零模型费。日期窗口、双锁、每日 07:00 调度及原模型额度保持。
 
 若待核原因是已归档同版本方法或实验段落未进入筛选材料，可用同一入口补充证据（不是重做来源审核）：
 

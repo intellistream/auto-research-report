@@ -10,6 +10,7 @@ import os
 import re
 import runpy
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -104,7 +105,14 @@ def inside(path: Path, root: Path) -> Path:
 
 def persistent_file(path: Path, root: Path) -> Path:
     """Bind queued selection inputs to regular files in the persistent archive."""
-    if path.is_symlink() or not path.is_file():
+    if (
+        any(
+            part.is_symlink() or (hasattr(part, "is_junction") and part.is_junction())
+            for part in (path.absolute(), *path.absolute().parents)
+        )
+        or not path.is_file()
+        or not stat.S_ISREG(path.stat().st_mode)
+    ):
         raise ValueError("Paper selection input must be a regular file")
     return inside(path, root)
 
@@ -195,6 +203,7 @@ def validate_paper_selection(
     data_root: Path,
 ) -> dict[str, Any]:
     """Load the same stdlib-only contract from the configured generator source."""
+    selection = persistent_file(selection, data_root)
     contract = generator_src / "sage_vllm_daily/contracts/paper_screening.py"
     digest(contract)
     helper = runpy.run_path(str(contract))
@@ -202,6 +211,10 @@ def validate_paper_selection(
     coverage = runpy.run_path(str(Path(__file__).with_name("coverage_gate.py")))
     replay = coverage["paper_selection_source_replay"](generator_src)
     before = digest(selection)
+    # Inspect original names before the portable contract normalizes references.
+    for name, checksum in read_json(selection).get("files_sha256", {}).items():
+        if digest(persistent_file(Path(name), data_root)) != checksum:
+            raise ValueError("Paper selection archive input changed")
     references = helper["selection_references"](selection)
     if not isinstance(references, dict):
         raise ValueError("Invalid paper selection input references")
@@ -227,11 +240,118 @@ def validate_paper_selection(
         reader_checkpoint=None,
         source_snapshot_replay=replay,
     )
+    inputs = read_json(persistent_file(Path(audit["inputs_ref"]["path"]), data_root))
+    if (audit["mode"] == "normal" and inputs.get("reader_checkpoint_ref") is not None) or (
+        audit["mode"] == "recovery" and not inputs.get("reader_checkpoint_ref")
+    ):
+        raise ValueError("Paper selection mode and original reader binding differ")
     if digest(selection) != before or any(
         digest(path) != checksum for path, checksum in snapshots.items()
     ):
         raise ValueError("Paper selection changed while validating")
     return audit
+
+
+def validate_normal_paper_recovery(
+    selection: Path,
+    checksum: str,
+    proof: dict[str, Any],
+    *,
+    day: str,
+    collection: Path,
+    generator_src: Path,
+    data_root: Path,
+) -> dict[str, Any]:
+    """Verify the original pre-analysis pending archive and its converged descendant."""
+    if not isinstance(proof, dict) or (
+        proof.get("mode") != "normal"
+        or proof.get("status") != "pending"
+        or not proof.get("pending_card_ids")
+    ):
+        raise ValueError("Normal recovery requires the original pending paper selection proof")
+
+    def load(path, expected):
+        path = persistent_file(Path(path), data_root)
+        if digest(path) != expected:
+            raise ValueError("Paper selection changed while planning the attempt")
+        value = read_json(path)
+        ref = value["inputs_ref"]
+        inputs_path = persistent_file(Path(ref["path"]), data_root)
+        if digest(inputs_path) != ref["sha256"]:
+            raise ValueError("Paper selection inputs changed")
+        inputs = read_json(inputs_path)
+        parent_ref = inputs["parent_cards_ref"]
+        parent = persistent_file(Path(parent_ref["path"]), data_root)
+        if digest(parent) != parent_ref["sha256"]:
+            raise ValueError("Paper selection parent changed")
+        audit = validate_paper_selection(
+            path,
+            parent,
+            day=day,
+            collection=collection,
+            reader_checkpoint=None,
+            generator_src=generator_src,
+            data_root=data_root,
+        )
+        if audit["mode"] != "normal" or inputs.get("reader_checkpoint_ref") is not None:
+            raise ValueError("Normal paper recovery cannot reuse an old Reader")
+        if digest(path) != expected:
+            raise ValueError("Paper selection changed while validating recovery")
+        return audit, inputs
+
+    old, before = load(proof["path"], proof["sha256"])
+    new, after = load(selection, checksum)
+    if old["status"] != "pending" or old["pending_card_ids"] != proof["pending_card_ids"]:
+        raise ValueError("Original pending paper selection proof differs")
+    if new["status"] != "complete" or new["pending_card_ids"] != []:
+        raise ValueError("Paper selection still has pending decisions")
+    if (
+        set(before) != set(after)
+        or json.dumps({k: v for k, v in before.items() if k != "candidates"}, sort_keys=True)
+        != json.dumps({k: v for k, v in after.items() if k != "candidates"}, sort_keys=True)
+        or Path(after["collection"]["path"]).resolve() != collection.resolve()
+    ):
+        raise ValueError("Paper selection frozen inputs or collection changed")
+    old_rows = {row["card_id"]: row for row in old["decisions"]}
+    new_rows = {row["card_id"]: row for row in new["decisions"]}
+    if set(old_rows) != set(new_rows) or set(before["candidates"]) != set(after["candidates"]):
+        raise ValueError("Paper selection candidate inventory changed")
+    pending = set(old["pending_card_ids"])
+    for cid, row in old_rows.items():
+        if cid not in pending and json.dumps(
+            [row, before["candidates"][cid]], sort_keys=True
+        ) != json.dumps([new_rows[cid], after["candidates"][cid]], sort_keys=True):
+            raise ValueError("Paper selection changed an originally decided row")
+        if any(
+            before["candidates"][cid][key] != after["candidates"][cid][key]
+            for key in ("candidate_sha256", "arxiv_id", "version", "title", "url")
+        ):
+            raise ValueError("Paper selection parent identity changed")
+    return new
+
+
+def check_queued_paper_selection(owner: dict[str, Any], root: Path) -> None:
+    """Recheck the exact queued path and bytes before work and before acceptance."""
+    path = owner.get("paper_selection_checkpoint")
+    checksum = owner.get("paper_selection_sha256")
+    if path is None and checksum is None:
+        if not {"--paper-selection-checkpoint", "--paper-selection-sha256"}.intersection(
+            owner.get("command", ())
+        ):
+            return
+        raise ValueError("Queued paper selection binding is missing")
+    if path is None or not isinstance(checksum, str) or not re.fullmatch(r"[0-9a-f]{64}", checksum):
+        raise ValueError("Queued paper selection checksum is invalid")
+    selection = persistent_file(Path(path), root)
+    if digest(selection) != checksum:
+        raise ValueError("Queued paper selection changed")
+    command = owner["command"]
+    for flag, value in (
+        ("--paper-selection-checkpoint", str(selection)),
+        ("--paper-selection-sha256", checksum),
+    ):
+        if command.count(flag) != 1 or command[command.index(flag) + 1] != value:
+            raise ValueError("Queued paper selection binding differs")
 
 
 def paper_screen_output(command: list[str], root: Path, day: str) -> Path:
@@ -1133,6 +1253,7 @@ class Scheduler:
         if record["status"] in SUCCESS:
             candidate = record.get("candidate", {})
             try:
+                check_queued_paper_selection(record, self.root)
                 directory = inside(Path(candidate["report_dir"]), self.root)
                 if any(
                     digest(directory / name) != checksum
@@ -1164,6 +1285,7 @@ class Scheduler:
                     or result.get("returncode") != 0
                 ):
                     return
+                check_queued_paper_selection(record, self.root)
                 candidate = check_program_output(
                     inside(Path(record["output_root"]), self.root),
                     day,
@@ -1194,6 +1316,13 @@ class Scheduler:
             record["attempts"][-1].update(
                 finished_at=result["finished_at"], returncode=result["returncode"]
             )
+            try:
+                check_queued_paper_selection(record, self.root)
+            except (OSError, ValueError, KeyError, TypeError):
+                self._failure(
+                    record, "Queued paper selection changed; review is required", now, review=True
+                )
+                return
             if screen_only:
                 self._paper_screen_result(
                     record,
@@ -1296,6 +1425,13 @@ class Scheduler:
         if pid is None and age < 30:
             return
         output = inside(Path(record["output_root"]), self.root)
+        try:
+            check_queued_paper_selection(record, self.root)
+        except (OSError, ValueError, KeyError, TypeError):
+            self._failure(
+                record, "Queued paper selection changed; review is required", now, review=True
+            )
+            return
         if screen_only:
             self._paper_screen_result(record, day, now, returncode=None, finished_at=stamp(now))
             return
@@ -1347,6 +1483,8 @@ class Scheduler:
         day_root = self.root / "days" / day
         collection = verified_collection(day_root, day)
         resume = record.get("resume", {})
+        if not isinstance(resume, dict):
+            raise ValueError("Invalid paper recovery resume state")
         if paper_screen_only and paper_selection_checkpoint is not None:
             raise ValueError("Paper screening-only and selection checkpoint are mutually exclusive")
         if paper_screen_only and source_review is not None:
@@ -1358,12 +1496,34 @@ class Scheduler:
             or not re.fullmatch(r"[0-9a-f]{64}", paper_screen_evidence_sha256)
         ):
             raise ValueError("Paper screen evidence requires its scheduled checksum")
-        if (paper_screen_only or paper_selection_checkpoint is not None) and not (
+        if paper_screen_only and not (
             collection is not None and resume.get("cards") and resume.get("reader_checkpoint")
         ):
             raise ValueError(
                 "Paper selection recovery requires retained Cards, reader and complete sources"
             )
+        normal_selection = paper_selection_checkpoint is not None and record.get("resume") == {}
+        if paper_selection_checkpoint is not None:
+            if collection is None or not (
+                normal_selection or (resume.get("cards") and resume.get("reader_checkpoint"))
+            ):
+                raise ValueError(
+                    "Paper selection recovery requires retained Cards and reader or an empty resume with complete sources"
+                )
+            if normal_selection:
+                if override is not None or guidance_seed is not None or source_review is not None:
+                    raise ValueError(
+                        "Normal paper recovery cannot reuse Reader, guidance or source-review"
+                    )
+                validate_normal_paper_recovery(
+                    paper_selection_checkpoint,
+                    paper_selection_sha256,
+                    record.get("paper_selection_pending_proof", record.get("paper_selection")),
+                    day=day,
+                    collection=collection,
+                    generator_src=config.source_dir / "src",
+                    data_root=self.root,
+                )
         if collection is not None and resume.get("cards") and resume.get("reader_checkpoint"):
             output = attempt / "assemble"
             destination = output / day / "live-recovered" / "daily-report"
@@ -1418,6 +1578,10 @@ class Scheduler:
                         generator_src=self.config.source_dir / "src",
                         data_root=self.root,
                     )
+                    if audit["mode"] != "recovery":
+                        raise ValueError(
+                            "Retained Cards recovery requires a recovery checkpoint, not parent-cards"
+                        )
                     if audit["status"] != "complete" or audit["pending_card_ids"]:
                         raise ValueError("Paper selection still has pending decisions")
                     args += [
@@ -1516,8 +1680,15 @@ class Scheduler:
             ]
             if config.arxiv_inference:
                 args.append("--arxiv-inference")
-        if config.arxiv_inference:
+        if config.arxiv_inference or normal_selection:
             args.append("--paper-high-value-screen")
+        if normal_selection:
+            args += [
+                "--paper-selection-checkpoint",
+                str(paper_selection_checkpoint),
+                "--paper-selection-sha256",
+                paper_selection_sha256,
+            ]
         if resume.get("analysis_checkpoint"):
             args += ["--analysis-checkpoint", resume["analysis_checkpoint"]]
         if initial_reader_recovery:
@@ -1643,9 +1814,29 @@ class Scheduler:
                         collection = verified_collection(self.root / "days" / day, day)
                         if collection is None:
                             raise ValueError("Paper selection collection is incomplete")
+                        value = read_json(selection)
+                        if value.get("mode") == "normal":
+                            validate_normal_paper_recovery(
+                                selection,
+                                selection_sha256,
+                                record.get("paper_selection_pending_proof"),
+                                day=day,
+                                collection=collection,
+                                generator_src=self.config.source_dir / "src",
+                                data_root=self.root,
+                            )
+                            inputs = read_json(
+                                persistent_file(Path(value["inputs_ref"]["path"]), self.root)
+                            )
+                            cards = (
+                                record.get("resume", {}).get("cards")
+                                or inputs["parent_cards_ref"]["path"]
+                            )
+                        else:
+                            cards = record["resume"]["cards"]
                         audit = validate_paper_selection(
                             selection,
-                            persistent_file(Path(record["resume"]["cards"]), self.root),
+                            persistent_file(Path(cards), self.root),
                             day=day,
                             collection=collection,
                             reader_checkpoint=None,
@@ -1764,8 +1955,13 @@ class Scheduler:
                     "paper_selection_checkpoint": str(selection),
                     "paper_selection_sha256": selection_sha256,
                 }
+                if "run" in command:
+                    binding["paper_selection_pending_proof"] = record.get(
+                        "paper_selection_pending_proof", record.get("paper_selection")
+                    )
                 job.update(binding)
                 metadata.update(binding)
+                check_queued_paper_selection(job, self.root)
             else:
                 record.pop("paper_selection_checkpoint", None)
                 record.pop("paper_selection_sha256", None)
@@ -1866,6 +2062,7 @@ def run_worker(job_file: Path) -> int:
     result = {"job_id": job["job_id"], "day": job["day"], "returncode": 1}
     try:
         with file_lock(root / "generator.lock") as lock_fd:
+            check_queued_paper_selection(job, root)
             if job.get("paper_screen_evidence") is not None:
                 evidence = persistent_file(Path(job["paper_screen_evidence"]), root)
                 checksum = job["paper_screen_evidence_sha256"]
@@ -1937,6 +2134,7 @@ def run_worker(job_file: Path) -> int:
                 process.wait()
                 result.update(returncode=124, error_type="generation_timeout")
             pump.join(timeout=5)
+            check_queued_paper_selection(job, root)
     except Exception as error:
         # Error classes are sufficient; exception strings can include credential-bearing third-party URLs.
         result.update(returncode=1, error_type=type(error).__name__)

@@ -477,7 +477,10 @@ def _resolve_locked(
             )
 
             validate_refreshed_candidate(
-                old_inputs["candidates"][cid], candidate, data_root=root, deadline=deadline
+                old_inputs["candidates"][cid],
+                candidate,
+                data_root=root,
+                source_snapshot_replay=replay,
             )
         else:
             if refresh_sources == "missing" and not candidate["substantive_sources"]:

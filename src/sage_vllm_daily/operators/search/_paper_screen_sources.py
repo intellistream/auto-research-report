@@ -434,7 +434,7 @@ def refresh_fixed_version_sources(
     return result, {"new_http_requests": requests, "cached_source": requests == 0}
 
 
-def validate_refreshed_candidate(original, candidate, *, data_root=None, deadline=None):
+def validate_refreshed_candidate(original, candidate, *, data_root=None, source_snapshot_replay):
     """Revalidate interrupted staging before any model sees its source text."""
     mutable = {
         "sources",
@@ -459,8 +459,6 @@ def validate_refreshed_candidate(original, candidate, *, data_root=None, deadlin
         raise ValueError("paper_screen_resolve_candidate_proofs")
     allowed = {sid: original["sources"][sid] for sid in original["source_order"]}
     kinds = dict(original["source_kinds"])
-    from sage_vllm_daily.orchestration.source_review import _fulltext_title, read_source_supplement
-
     for ref in candidate["source_proof_refs"]:
         if data_root is not None:
             if not Path(ref["path"]).resolve().is_relative_to(data_root):
@@ -482,11 +480,7 @@ def validate_refreshed_candidate(original, candidate, *, data_root=None, deadlin
             ref,
             candidate,
             None,
-            source_snapshot_replay=make_source_snapshot_replay(
-                deadline=deadline,
-                source_supplement_reader=read_source_supplement,
-                title_normalizer=_fulltext_title,
-            ),
+            source_snapshot_replay=source_snapshot_replay,
         )
         if ref["path"] not in original_proofs:
             allowed.update(extra)
