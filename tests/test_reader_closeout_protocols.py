@@ -56,6 +56,76 @@ def test_unequal_counts_and_signed_or_ambiguous_multipliers_stay_rejected(fact, 
     assert _unanchored_fact_numbers(fact, source)
 
 
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "not exactly threefold",
+        "not strictly threefold",
+        "not truly threefold",
+        "not really threefold",
+        "not quite threefold",
+        "not necessarily threefold",
+        "not even threefold",
+        "hardly threefold",
+        "barely threefold",
+        "scarcely threefold",
+        "nearly threefold",
+        "almost threefold",
+        "roughly threefold",
+        "approximately threefold",
+        "about threefold",
+        "around threefold",
+        "between two and threefold",
+        "between 2 and threefold",
+        "from two to threefold",
+        "from 2 to threefold",
+        "two to threefold",
+        "2-threefold",
+        "twofold to threefold",
+        "between twofold and threefold",
+        "up to threefold",
+        "at most threefold",
+        "at least threefold",
+        "over threefold",
+        "under threefold",
+        "more than threefold",
+        "less than threefold",
+    ],
+)
+def test_bounded_multipliers_cannot_bind_an_exact_fact(phrase):
+    sources = {"body": f"The speedup is {phrase}."}
+    _, catalog = review_passages(sources)
+    assert _numbers(sources["body"]) == set()
+    with pytest.raises(ReaderReviewProtocol, match="reader_evidence_unanchored_number"):
+        bind_reader_evidence(
+            {
+                "result": {"scope": "behavior", "fact": "性能提升三倍。", "citations": ["p1"]},
+                "boundary": None,
+            },
+            sources,
+            catalog=catalog,
+        )
+
+
+def test_parallel_exact_multipliers_bind_both_values():
+    sources = {"body": "threefold and tenfold reductions in latency and memory"}
+    _, catalog = review_passages(sources)
+    assert _numbers(sources["body"]) == {"3", "1E+1"}
+    evidence = bind_reader_evidence(
+        {
+            "result": {
+                "scope": "behavior",
+                "fact": "延迟降低三倍，内存降低十倍。",
+                "citations": ["p1"],
+            },
+            "boundary": None,
+        },
+        sources,
+        catalog=catalog,
+    )
+    assert evidence["key_facts"][0]["fact"] == "延迟降低三倍，内存降低十倍。"
+
+
 def test_empty_citation_patch_is_explicit_unrepairable_and_never_verified():
     sources = {"paper": "Latency is 10 ms."}
     _, catalog = review_passages(sources)

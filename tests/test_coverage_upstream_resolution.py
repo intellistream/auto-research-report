@@ -1,7 +1,10 @@
 """The stdlib gate rechecks every old alert instead of trusting ready labels."""
 
+import ast
 import copy
 import json
+import runpy
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -17,8 +20,112 @@ from sage_vllm_daily.daily_report.publication import (
     receipt_from_native,
     upstream_history_hash,
 )
+from sage_vllm_daily.daily_report.reader_delivery import (
+    ReaderReviewProtocol,
+    _validate_display_evidence,
+    _validate_independent_display,
+)
+from sage_vllm_daily.review.profile import ReportProfile
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_standalone_display_evidence_rules_cannot_drift_from_native():
+    sync = runpy.run_path(str(ROOT / "scripts/sync_coverage_evidence.py"))
+    deployed = (ROOT / "deploy/daily-report/coverage_gate.py").read_text("utf-8")
+    mirror = deployed.split(sync["BEGIN"], 1)[1].split(sync["END"], 1)[0]
+    assert ast.dump(ast.parse(mirror)) == ast.dump(ast.parse(sync["mirrored_evidence_source"]()))
+    assert gate._EvidenceProfile.glossary == ReportProfile().glossary
+
+
+@pytest.mark.parametrize(
+    ("text", "source", "diagnostic"),
+    [
+        ("延迟为999999毫秒。", "Latency is 12 ms.", "number_mismatch"),
+        ("延迟为12毫秒。", "Latency is 12 ms.", None),
+        ("耗时约1.2毫秒。", "Latency is 1.234 ms.", None),
+        ("耗时约1.2毫秒。", "Latency is 2.234 ms.", "number_mismatch"),
+        ("延迟下降25%。", "Latency: baseline 40 ms -> 30 ms.", None),
+        ("延迟提升2倍。", "Latency: baseline 20 ms -> 10 ms.", None),
+        ("延迟下降12.5%。", "Latency change is -12.5%.", None),
+        ("处理2.5万次。", "Processed 25 k times.", None),
+        ("采用Qwen3和FP8。", "A model identifier is not a measurement.", None),
+        ("在A100上测试。", "Measured on H100.", "fact_conflict"),
+        ("在gfx942上测试。", "Measured on gfx942.", None),
+        ("性能提升三倍。", "The speedup is not exactly threefold.", "number_mismatch"),
+        ("性能提升三倍。", "The speedup is between two and threefold.", "number_mismatch"),
+        ("延迟降低三倍，内存降低十倍。", "threefold and tenfold reductions", None),
+        # The native validator permits inheritance within the cited archive.
+        ("延迟为12毫秒。", "A result follows.\n\nLatency is 12 ms.", None),
+    ],
+)
+def test_standalone_evidence_matches_native_quantities_devices_and_archive_scope(
+    text, source, diagnostic
+):
+    # Another archive must never supply the invented measurement or device.
+    sources = {"cited": source, "uncited": "999999 ms on A100."}
+    quote = source.splitlines()[0]
+    citations = [{"source_id": "cited", "quote": quote, "start": 0, "end": len(quote)}]
+    if diagnostic:
+        with pytest.raises(ReaderReviewProtocol, match="^" + diagnostic + "$"):
+            _validate_display_evidence(text, citations, sources)
+        with pytest.raises(gate._claim_ReaderReviewProtocol, match="^" + diagnostic + "$"):
+            gate._claim_validate_display_evidence(text, citations, sources)
+    else:
+        _validate_display_evidence(text, citations, sources)
+        gate._claim_validate_display_evidence(text, citations, sources)
+
+
+@pytest.mark.parametrize("separate_archive", [False, True])
+def test_independent_displays_keep_the_native_same_archive_boundary(separate_archive):
+    fields = {field: "测试说明。" for field in gate.PAPER_FIELDS}
+    fields["effects_and_limits"] = "延迟为12毫秒。内存为42GB。"
+    sources = {"body": "Latency is 12 ms. Memory is 42 GB.", "other": "Memory is 42 GB."}
+    citation = {
+        "source_id": "body",
+        "quote": sources["body"],
+        "start": 0,
+        "end": len(sources["body"]),
+    }
+    other = {
+        "source_id": "other",
+        "quote": sources["other"],
+        "start": 0,
+        "end": len(sources["other"]),
+    }
+    anchors = []
+    for index, quote in enumerate(("延迟为12毫秒。", "内存为42GB。")):
+        start = fields["effects_and_limits"].index(quote)
+        anchors.append(
+            dict(
+                field="effects_and_limits",
+                quote=quote,
+                start=start,
+                end=start + len(quote),
+                citations=[other if index and separate_archive else citation],
+            )
+        )
+    receipt = {
+        "fields": {field: {"ok": True, "citations": [citation]} for field in fields},
+        "key_facts": [
+            {
+                "kind": "result",
+                "present": True,
+                "fact": fields["effects_and_limits"],
+                "citations": [citation, other] if separate_archive else [citation],
+                "display_anchors": anchors,
+            }
+        ],
+    }
+    if separate_archive:
+        with pytest.raises(ReaderReviewProtocol, match="reader_review_source_mismatch"):
+            _validate_independent_display(anchors, fields, sources)
+        with pytest.raises(gate.CoverageError, match="display/source evidence differs"):
+            gate._paper_upstream_checks(receipt, fields, sources)
+    else:
+        _validate_independent_display(anchors, fields, sources)
+        checks = gate._paper_upstream_checks(receipt, fields, sources)
+        assert checks["fact:1"] == {"effects_and_limits"}
 
 
 def test_standalone_upstream_contract_cannot_drift_from_native_publication():
@@ -109,6 +216,107 @@ def test_resolved_escalated_paper_keeps_initial_frozen_and_passes_both_gates(tmp
     before = copy.deepcopy(data)
     assert gate._paper_coverage(**data)["paper_counts"]["included"] == 1
     assert data == before
+
+
+def scheduler_bundle(tmp_path, data):
+    """A complete offline bundle for the unmodified scheduler's actual gate."""
+    report, day_root, archive = file_fixture(tmp_path / "files")
+    manifest = json.loads((report / "manifest.json").read_bytes())
+    manifest.update(data["manifest"])
+    for name, value in (
+        ("reader-delivery.json", data["deliveries"]),
+        ("publication-decisions.json", data["publication_decisions"]),
+    ):
+        manifest["artifacts"][name] = put(report / name, value)
+    raw = b"".join(json.dumps(card).encode() + b"\n" for card in data["cards"])
+    (report / "cards.jsonl").write_bytes(raw)
+    manifest["artifacts"]["cards.jsonl"] = gate._sha(raw)
+    rendered = json.loads((report / "report.json").read_bytes())
+    rendered.update(schema_version="daily-report/0.4", synthetic=False)
+    entry = rendered["chapters"][0]["groups"][0]["entries"][0]
+    entry.update(card=next(iter(data["report"].values())), number=1)
+    manifest["artifacts"]["report.json"] = put(report / "report.json", rendered)
+    # Export sentinels exercise the scheduler's byte/hash contract, not export rendering.
+    for name in ("report.docx", "flow.png"):
+        (report / name).write_bytes(b"offline gate regression sentinel")
+        manifest["artifacts"][name] = gate._sha((report / name).read_bytes())
+    scheduler = runpy.run_path(str(ROOT / "deploy/daily-report/scheduler.py"))
+    manifest.update(
+        schema_version="daily-report-run/0.1",
+        status="completed_program_checks",
+        stage="export_checks",
+        synthetic=False,
+        analysis_failures=0,
+        writing_failures=0,
+        title_failures=0,
+        provisional_locations=0,
+        checks={key: "passed" for key in scheduler["REQUIRED_CHECKS"]},
+        reader_entries_completed=1,
+        reader_delivery={"verified": 1, "needs_revision": 0, "unverified": 0},
+    )
+    put(report / "manifest.json", manifest)
+    day = rendered["day"]
+    archived_copy = day_root / "collections" / day / "fixture"
+    archived_copy.parent.mkdir(parents=True)
+    shutil.copytree(archive, archived_copy)
+    assembly = tmp_path / "assembly"
+    scheduler_report = assembly / day / "live-regression" / "daily-report"
+    scheduler_report.parent.mkdir(parents=True)
+    shutil.copytree(report, scheduler_report)
+    assert all(
+        gate._sha((report / name).read_bytes()) == checksum
+        for name, checksum in manifest["artifacts"].items()
+    )
+    return report, day_root, archive, scheduler, assembly, day
+
+
+@pytest.mark.parametrize("tamper", [None, "fact", "display"])
+def test_unanchored_claims_fail_native_memory_file_and_real_scheduler_gates(tmp_path, tamper):
+    data = resolved_fixture(tmp_path / "bound")
+    identity, delivery = next(iter(data["deliveries"].items()))
+    receipt, fields = delivery["receipt"], delivery["final"]
+    sources = gate._paper_sources(
+        data["cards"][0],
+        data["collection"]["records"][0],
+        abstract_locator=data["cards"][0]["event"]["url"],
+    )
+    if tamper == "fact":
+        receipt["key_facts"][0]["fact"] += " 延迟为999999毫秒。"
+    elif tamper == "display":
+        fields["effects_and_limits"] += " 延迟为999999毫秒。"
+        data["report"][identity]["content"].update(fields)
+        receipt["fields_sha256"] = gate._reader_hash(fields)
+        receipt["key_facts"][0]["display_quote"] = fields["effects_and_limits"]
+        relation = receipt["paper_relations"]
+        relation["fields_sha256"] = gate._reader_hash(fields)
+        for key, check in relation["checks"].items():
+            check["display_quote"] = fields[gate.PAPER_RELATIONS[key]]
+    decision = decide_publication(
+        identity,
+        receipt_from_native(receipt, fields, sources, upstream_card=data["cards"][0]),
+        fields,
+        sources,
+        upstream_card=data["cards"][0],
+    )
+    bundle = scheduler_bundle(tmp_path, data)
+    report, day_root, archive, scheduler, assembly, day = bundle
+    if tamper is None:
+        assert decision.status == "ready"
+        assert gate._paper_coverage(**data)["paper_counts"]["included"] == 1
+        assert (
+            gate.validate_coverage_files(report, day_root, archive)["paper_counts"]["included"] == 1
+        )
+        result = scheduler["check_program_output"](assembly, day, day_root, require_arxiv=True)
+        assert result["candidate_coverage_proof"]["paper_counts"]["included"] == 1
+    else:
+        assert decision.status == "expert_required"
+        assert any(reason.startswith("number_mismatch:") for reason in decision.reasons)
+        with pytest.raises(gate.CoverageError, match="unsupported (fact|field)"):
+            gate._paper_coverage(**data)
+        with pytest.raises(gate.CoverageError, match="unsupported (fact|field)"):
+            gate.validate_coverage_files(report, day_root, archive)
+        with pytest.raises(scheduler["GateError"], match="Candidate coverage.*unsupported"):
+            scheduler["check_program_output"](assembly, day, day_root, require_arxiv=True)
 
 
 @pytest.mark.parametrize(

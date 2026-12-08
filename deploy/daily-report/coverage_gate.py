@@ -4,15 +4,16 @@ This gate never changes native outcomes, counts, screening decisions or QA.
 Call validate_coverage_files on the full run archive, not a three-file web bundle.
 """
 
-from __future__ import annotations
-
 import hashlib
 import json
 import re
 import runpy
 import sys
+import unicodedata
 from collections import Counter
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -575,6 +576,1423 @@ def _paper_citations(refs, sources):
     )
 
 
+# Generated from the native display validator and its numeric dependencies.
+# Regenerate with scripts/sync_coverage_evidence.py --write; tests reject drift.
+# BEGIN NATIVE EVIDENCE MIRROR (scripts/sync_coverage_evidence.py)
+class _EvidenceProfile:
+    glossary = {
+        "ttft": ("ttft", "time to first token", "首 token 时延", "首字时延"),
+        "tpot": ("tpot", "time per output token", "每 token 时延"),
+        "latency": ("latency", "latencies", "e2el", "时延", "延迟", "耗时"),
+        "throughput": ("throughput", "吞吐"),
+        "memory": ("memory", "显存", "内存"),
+        "kv_cache": ("kv cache", "kv 缓存", "历史计算结果缓存"),
+        "speculative_decoding": ("speculative decoding", "推测解码"),
+        "token": ("token", "模型处理的文字单元"),
+    }
+
+
+_device_ARCHITECTURE_NAME = re.compile(
+    "MI\\d{3}[A-Za-z]{0,2}|gfx\\d{2,4}[a-z]?|SM\\d{2,3}[a-z]?", re.I
+)
+_exact_NUMBER = re.compile(
+    "[+-]?(?:(?<![A-Za-z0-9_,])\\d{1,3}(?:,\\d{3})+(?![\\d,])|\\d+)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?"
+)
+_exact_PLUS_MINUS = re.compile(
+    "(?<![\\w+])\\+[ \\t]*(?:/[ \\t]*)?-[ \\t]*(?=\\d+(?:\\.\\d+)?[ \\t]*%)", re.ASCII
+)
+_exact_SUBTRACTION = re.compile(
+    "(?P<operand>[*/][ \\t]*\\([ \\t]*[A-Za-z_]\\w*)[ \\t]*-[ \\t]*(?=\\d+(?:\\.\\d+)?[ \\t]*(?:[-+*/][ \\t]*[A-Za-z_(]|\\)))",
+    re.ASCII,
+)
+_exact_CHINESE_QUANTITY = re.compile(
+    "(?P<sign>负?)(?P<number>[零〇一二两三四五六七八九十百千万亿点]+)(?=\\s*(?P<unit>倍|%|％|秒|次|个|台|卡))"
+)
+_exact_CHINESE_DIGITS = dict(zip("零一二三四五六七八九", "0123456789", strict=True))
+_exact_CHINESE_DIGITS.update({"两": "2", "〇": "0"})
+
+
+def _exact_canonical_number(token):
+    """Exact decimal identity without context rounding or exponent expansion."""
+    token = token.replace(",", "").lower()
+    token = "".join(
+        (str(unicodedata.decimal(char)) if char.isdecimal() else char for char in token)
+    )
+    sign = "-" if token.startswith("-") else ""
+    token = token.lstrip("+-")
+    mantissa, _, power = token.partition("e")
+    exponent = int(power or "0")
+    whole, _, fraction = mantissa.partition(".")
+    digits = (whole + fraction).lstrip("0")
+    if not digits:
+        return sign + "0"
+    exponent -= len(fraction)
+    trimmed = digits.rstrip("0")
+    exponent += len(digits) - len(trimmed)
+    digits = trimmed
+    adjusted = exponent + len(digits) - 1
+    if exponent <= 0 and adjusted >= -6:
+        point = len(digits) + exponent
+        value = digits[:point] + "." + digits[point:] if point > 0 else "0." + "0" * -point + digits
+        return sign + (digits if exponent == 0 else value)
+    coefficient = digits[0] + ("." + digits[1:] if len(digits) > 1 else "")
+    return sign + coefficient + "E" + ("+" if adjusted >= 0 else "") + str(adjusted)
+
+
+def _exact_canonical_chinese_quantity(sign, number):
+    """Normalize unambiguous digit sequences, tens and decimals exactly."""
+    whole, point, fraction = number.partition("点")
+    if point and (not fraction or any((digit not in _exact_CHINESE_DIGITS for digit in fraction))):
+        return sign + number
+    tens, ten, units = whole.partition("十")
+    if ten:
+        if (
+            tens
+            and tens not in _exact_CHINESE_DIGITS
+            or (units and units not in _exact_CHINESE_DIGITS)
+        ):
+            return sign + number
+        whole_digits = _exact_CHINESE_DIGITS.get(tens, "1") + _exact_CHINESE_DIGITS.get(units, "0")
+    elif whole and all((digit in _exact_CHINESE_DIGITS for digit in whole)):
+        whole_digits = "".join((_exact_CHINESE_DIGITS[digit] for digit in whole))
+    else:
+        return sign + number
+    decimal = "." + "".join((_exact_CHINESE_DIGITS[digit] for digit in fraction)) if point else ""
+    prefix = "-" if sign == "负" else ""
+    return _exact_canonical_number(prefix + whole_digits + decimal)
+
+
+def _exact_quantity_prefix(text, end):
+    while end and text[end - 1].isspace():
+        end -= 1
+    return (end, text[max(0, end - 32) : end])
+
+
+def _exact_approximate_hundreds(text):
+    """Keep a stated approximate magnitude distinct from every exact count."""
+    result = set()
+    for match in re.finditer(
+        "\\b(?:hundreds|several\\s+hundred|(?:a\\s+)?few\\s+hundred)\\b", text, re.I
+    ):
+        _, prefix = _exact_quantity_prefix(text, match.start())
+        if re.search(
+            "\\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|\\d+(?:\\.\\d+)?)$",
+            prefix,
+            re.I,
+        ) or re.match(
+            "[\\s-]+(?:of[\\s-]+)?(?:thousands?|millions?|billions?|trillions?)\\b",
+            text[match.end() :],
+            re.I,
+        ):
+            continue
+        negative = re.search("(?:-|\\bminus|\\bnegative)$", prefix, re.I)
+        result.add("approx:-hundreds" if negative else "approx:hundreds")
+    return result
+
+
+def _exact_chinese_quantity(match, text):
+    if not match["sign"] and match["number"] == "百":
+        end, prefix = _exact_quantity_prefix(text, match.start())
+        if prefix.endswith(("数", "几", "上")):
+            _, sign = _exact_quantity_prefix(text, end - 1)
+            return "approx:-hundreds" if sign.endswith(("-", "负")) else "approx:hundreds"
+    return _exact_canonical_chinese_quantity(match["sign"], match["number"])
+
+
+def _exact_without_inexact_multipliers(text):
+    """Mask bounded multipliers before extracting either endpoint as an exact count."""
+    word = "(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)"
+    value = f"[+-]?(?:{word}|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)"
+    endpoint = f"{value}(?:[ \\t]*-?[ \\t]*fold)?"
+    ranges = f"\\bbetween\\s+{endpoint}\\s+and\\s+{endpoint}|(?<![\\w-])(?:from\\s+)?{endpoint}\\s*(?:--?|[–—]|\\bto\\b|\\bthrough\\b)\\s*{endpoint}"
+    text = re.sub(
+        f"(?:{ranges})(?![\\w-])",
+        lambda m: " " * len(m[0]) if re.search("fold\\b", m[0], re.I) else m[0],
+        text,
+        flags=re.I,
+    )
+    qualifier = "(?:not|no|never)(?:\\s+(?:exactly|strictly|truly|really|quite|necessarily|even|actually)){0,3}|hardly|barely|scarcely|nearly|almost|roughly|approximately|about|around|over|under|between|from|up\\s+to|at\\s+most|at\\s+least|more\\s+than|less\\s+than"
+    return re.sub(
+        f"\\b(?:{qualifier})\\s+(?:a\\s+)?{value}[ \\t]*-?[ \\t]*fold(?![\\w-])",
+        lambda m: " " * len(m[0]),
+        text,
+        flags=re.I,
+    )
+
+
+def _exact_numbers(value):
+    if isinstance(value, dict):
+        return set().union(
+            *(
+                _exact_numbers(item)
+                for key, item in value.items()
+                if key not in {"evidence_ids", "measurement_id"}
+            )
+        )
+    if isinstance(value, list):
+        return set().union(*(_exact_numbers(item) for item in value))
+    if value is None or isinstance(value, bool):
+        return set()
+    text = unicodedata.normalize("NFKC", str(value).replace("，", "、")).replace("−", "-")
+    text = _exact_without_inexact_multipliers(text)
+    text = _exact_PLUS_MINUS.sub("±", text)
+    text = _exact_SUBTRACTION.sub("\\g<operand> ", text)
+    text = re.sub(
+        "(?<![\\w.,+-])(?P<start>\\d+(?:,\\d{3})*(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)[ \\t]*--[ \\t]*(?=\\d)",
+        "\\g<start> ",
+        text,
+    )
+    text = re.sub("(?<=\\d)[-–—](?=\\d)", " ", text)
+    text = re.sub("(?<=[A-Za-z0-9_])-(?=\\d+(?:\\.\\d+)?[MBT]\\b)", " ", text)
+    english = dict(
+        zip("zero one two three four five six seven eight nine ten".split(), range(11), strict=True)
+    )
+    words = set()
+    for match in re.finditer(
+        "\\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)\\b", text, re.I
+    ):
+        prefix = text[max(0, match.start() - 16) : match.start()]
+        sign = "-" if re.search("(?:-|\\bminus|\\bnegative)\\s*$", prefix, re.I) else ""
+        words.add(_exact_canonical_number(sign + str(english[match[0].lower()])))
+    for match in re.finditer(
+        "(?<![\\w-])(?P<sign>[+-]?)(?P<word>two|three|four|five|six|seven|eight|nine|ten)fold(?![\\w-])",
+        text,
+        re.I,
+    ):
+        prefix = text[max(0, match.start() - 40) : match.start()]
+        negative = re.search("\\b(?:minus|negative)\\s+$", prefix, re.I)
+        sign = "-" if negative else match["sign"]
+        words.add(_exact_canonical_number(sign + str(english[match["word"].lower()])))
+    quantities = {
+        _exact_chinese_quantity(match, text)
+        for match in _exact_CHINESE_QUANTITY.finditer(text)
+        if not (
+            not match["sign"]
+            and match["number"] == "一"
+            and (match["unit"] in {"个", "次", "台", "卡"})
+            or (
+                not match["sign"]
+                and match["number"] in {"二", "三"}
+                and (match["unit"] == "次")
+                and re.match("(?:时间|空间|计算)?复杂度", text[match.end("unit") :])
+            )
+            or (
+                not match["sign"]
+                and match["number"] == "二"
+                and (match["unit"] == "次")
+                and text[match.end("unit") :].startswith("规划")
+            )
+        )
+    }
+    return (
+        {_exact_canonical_number(token) for token in _exact_NUMBER.findall(text)}
+        | quantities
+        | words
+        | _exact_approximate_hundreds(text)
+    )
+
+
+_quantity_VALUE = "[+-]?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?"
+_quantity_LATEX_MULTIPLIER = "(?:\\$[ \\t]*)?\\\\+times(?:[ \\t]*\\$)?"
+_quantity_UNIT = f"tokens?\\s*/\\s*s|toks?\\s*/\\s*s|requests?\\s*/\\s*s|req\\s*/\\s*s|(?:词元|令牌|请求)\\s*/\\s*秒|[kmgt]i?b\\s*/\\s*s|[numμµ]?s|毫秒|微秒|纳秒|秒|[kmgt]i?b|bytes?|%|％|倍|{_quantity_LATEX_MULTIPLIER}|[x×]|qps|rps"
+_quantity_NUMBER = re.compile(
+    f"(?<![a-zA-Z0-9_.])(?P<value>{_quantity_VALUE})[\\s\\u200b\\u2060]*(?P<unit>{_quantity_UNIT})(?![a-zA-Z0-9_])|(?<![a-zA-Z0-9_.])(?P<bare>{_quantity_VALUE})(?![a-zA-Z0-9_.])",
+    re.I,
+)
+_quantity_TIME_RUNS = re.compile(
+    f"(?<![\\w./])(?:{_quantity_VALUE}[ \\t]+/[ \\t]+){{2,}}{_quantity_VALUE}[ \\t]*(?P<unit>ns|us|μs|µs|ms|s|纳秒|微秒|毫秒|秒)(?![a-zA-Z0-9_])",
+    re.I,
+)
+_quantity_BYTE_COUNTER = re.compile("\\bkv_offload_(?:load|store)_bytes_total\\b", re.I)
+_quantity_ALIASES = {
+    "μs": "us",
+    "µs": "us",
+    "微秒": "us",
+    "毫秒": "ms",
+    "纳秒": "ns",
+    "秒": "s",
+    "％": "%",
+    "倍": "x",
+    "×": "x",
+    "token/s": "tok/s",
+    "tokens/s": "tok/s",
+    "toks/s": "tok/s",
+    "词元/秒": "tok/s",
+    "令牌/秒": "tok/s",
+    "request/s": "req/s",
+    "requests/s": "req/s",
+    "请求/秒": "req/s",
+    "qps": "req/s",
+    "rps": "req/s",
+    "byte": "b",
+    "bytes": "b",
+}
+_quantity_SCALES = {
+    "ns": ("time", Decimal("1e-9")),
+    "us": ("time", Decimal("1e-6")),
+    "ms": ("time", Decimal("1e-3")),
+    "s": ("time", Decimal(1)),
+}
+for _index, _prefix in enumerate(("", "k", "m", "g", "t")):
+    _quantity_SCALES[_prefix + "b"] = ("bytes", Decimal(1000) ** _index)
+    if _prefix:
+        _quantity_SCALES[_prefix + "ib"] = ("bytes", Decimal(1024) ** _index)
+for _unit, (_dimension, _scale) in list(_quantity_SCALES.items()):
+    if _dimension == "bytes":
+        _quantity_SCALES[_unit + "/s"] = ("bandwidth", _scale)
+
+
+@dataclass(frozen=True)
+class _quantity_ExtractedNumber:
+    """A number with canonical unit and offsets in the original input string.
+
+    Values retain their written scale (1 ms remains Decimal('1'), unit='ms').
+    Precision is used only for derived ratios/percentages, not absolute values.
+    ASCII identifiers (A100, FP16, Qwen3) are not numeric assertions.
+    """
+
+    value: Decimal
+    unit: str
+    raw: str
+    start: int
+    end: int
+    decimal_places: int
+
+
+def _quantity_unit_name(unit):
+    unit = re.sub("\\s+", "", unit).lower()
+    if re.fullmatch(_quantity_LATEX_MULTIPLIER, unit):
+        return "x"
+    return _quantity_ALIASES.get(unit, unit)
+
+
+def _quantity_extract_numbers(text):
+    """Extract decimal/scientific numbers, %, x, time, rates and byte units."""
+    result = []
+    for match in _quantity_NUMBER.finditer(text.replace("−", "-")):
+        literal = (match.group("value") or match.group("bare")).replace(",", "")
+        value = Decimal(literal)
+        result.append(
+            _quantity_ExtractedNumber(
+                value,
+                _quantity_unit_name(match.group("unit") or ""),
+                text[match.start() : match.end()].strip(),
+                match.start(),
+                match.end(),
+                max(0, -value.as_tuple().exponent),
+            )
+        )
+    return result
+
+
+def _quantity_canonical(number):
+    dimension, scale = _quantity_SCALES.get(number.unit, (number.unit, Decimal(1)))
+    return (dimension, number.value * scale)
+
+
+def _quantity_equal(a, b):
+    return _quantity_canonical(a) == _quantity_canonical(b)
+
+
+def _quantity_rounded(actual, written):
+    return abs(actual - written.value) <= Decimal("0.5") * Decimal(10) ** (-written.decimal_places)
+
+
+def _quantity_sentences(text):
+    return [
+        s.strip()
+        for s in re.split("[;；。!?！\\n]|\\.(?!\\d)|\\bbut\\b|但是|但", text, flags=re.I)
+        if s.strip()
+    ]
+
+
+def _quantity_negated(text):
+    text = re.sub("\\b(?:without\\s*/\\s*with|with\\s*/\\s*without)\\b", "with", text, flags=re.I)
+    return bool(
+        re.search(
+            "未(?:提供|给出|测量|测得|测试|验证|报告|证实|证明|知)|尚无|无(?:数据|实验|测量|收益)|不(?:能|代表|意味着|保证|支持)|没有|待验证|待核实|未披露|未说明|\\b(?:not|never|without|unknown|unmeasured|unverified)\\b|\\bno\\s+(?:data|measurable|measurement|evidence|benchmark|speedup)",
+            text,
+            re.I,
+        )
+    )
+
+
+def _quantity_assertions(text, profile):
+    """Keep ordered pairs intact, but separate negated or different-metric clauses."""
+    result = []
+    for sentence in _quantity_sentences(text):
+        clauses = re.split(",(?!\\d)|，", sentence)
+        metrics = {_quantity_metric(part, profile) for part in clauses} - {None}
+        quality_and_runtime = any((_quantity_quality_metric(part) for part in clauses)) and any(
+            (
+                _quantity_PAPER_RUNTIME.search(part) and (not _quantity_quality_metric(part))
+                for part in clauses
+            )
+        )
+        if _quantity_negated(sentence) or len(metrics) > 1 or quality_and_runtime:
+            result.extend((part.strip() for part in clauses if part.strip()))
+            continue
+        if len(clauses) > 1:
+            dimensions = {
+                frozenset(
+                    (
+                        _quantity_canonical(n)[0]
+                        for n in _quantity_extract_numbers(part)
+                        if n.unit not in {"", "%", "x"}
+                    )
+                )
+                for part in clauses
+            } - {frozenset()}
+            if len(dimensions) > 1:
+                result.extend((part.strip() for part in clauses if part.strip()))
+                continue
+        result.append(sentence)
+    return result
+
+
+def _quantity_metric(text, profile):
+    hits = [(match.start(), match[0].lower()) for match in _quantity_BYTE_COUNTER.finditer(text)]
+    for kind in ("latency", "throughput", "memory", "ttft", "tpot"):
+        for alias in profile.glossary.get(kind, ()):
+            for match in re.finditer(re.escape(alias), text, re.I):
+                hits.append((match.start(), kind))
+    hits.extend(
+        (
+            (match.start(), kind)
+            for kind, label in _quantity_QUALITY_LABELS.items()
+            for match in label.finditer(text)
+        )
+    )
+    return max(hits)[1] if hits else None
+
+
+def _quantity_metric_at(text, number, profile):
+    for interval in _quantity_RATE_RANGE.finditer(text):
+        if interval.start() <= number.start < interval.end() and re.search(
+            "(?:\\bat|在)\\s*$", text[: interval.start()], re.I
+        ):
+            return "throughput"
+    if number.unit == "%" and re.match(
+        "\\s*(?:token\\s+)?(?:removal|pruning)\\b|\\s*(?:词元|token)?移除", text[number.end :], re.I
+    ):
+        return "removal_ratio"
+    identifier = re.search(
+        "\\b[A-Za-z][A-Za-z0-9_]*\\d[A-Za-z0-9_]*(?:-|[ \\t]+)$", text[: number.start]
+    )
+    if (
+        _quantity_canonical(number)[0] == "bytes"
+        and identifier
+        and (identifier[0].endswith("-") or _quantity_has_condition(identifier[0], "hardware"))
+    ):
+        return "memory"
+    return _quantity_metric(text[: number.start], profile) or _quantity_metric(
+        text[number.end :], profile
+    )
+
+
+def _quantity_direction(text, metric):
+    if re.search("降|减少|缩短|reduc|decreas|lower|less|drop", text, re.I):
+        return -1
+    if re.search("增加|增大|升高|上升|higher|increas|grow|rise", text, re.I):
+        return 1
+    if re.search("提升|提高|加速|改善|improv|speed.?up|faster|gain|boost", text, re.I):
+        return -1 if metric in {"latency", "ttft", "tpot", "memory"} else 1
+    return 0
+
+
+@dataclass(frozen=True)
+class _quantity_Pair:
+    before: _quantity_ExtractedNumber
+    after: _quantity_ExtractedNumber
+    metric: str | None
+
+
+_quantity_TABLE_BASELINE = re.compile("main|base|baseline|before|old", re.I)
+_quantity_TABLE_PATCH = re.compile("after|patched|this PR|optimized|new", re.I)
+_quantity_TABLE_METRIC = re.compile("metric|measurement|指标|测量项", re.I)
+_quantity_STATISTIC_LIST = re.compile(
+    "(?<![A-Za-z])(?:mean|avg|median|p\\d{1,3})(?:\\s*/\\s*(?:mean|avg|median|p\\d{1,3}))+(?![A-Za-z])",
+    re.I,
+)
+_quantity_CELL_DELTA = re.compile("\\s+\\([+-]?\\d+(?:\\.\\d+)?\\s*[%％]\\)\\s*$")
+_quantity_RATE_WITH_RATIO = re.compile(
+    f"(?P<rate>{_quantity_VALUE})\\s+[×x]\\s*\\d+(?:\\.\\d+)?\\s*%(?:\\s*/\\s*\\d+(?:\\.\\d+)?\\s*%)?",
+    re.I,
+)
+_quantity_SCALED_RATE_HEADER = re.compile(
+    "(?<![\\w.])[KMG]\\s*(?:tokens?|toks?|requests?)\\s*/\\s*s\\b", re.I
+)
+_quantity_HEADER_SPAN = re.compile(
+    "\\s*\\[((?:rowspan|colspan)=\\d+(?:,\\s*(?:rowspan|colspan)=\\d+)*)\\]\\s*$"
+)
+_quantity_MEAN_SD = re.compile(f"(?P<mean>{_quantity_VALUE})\\s*±\\s*(?P<sd>{_quantity_VALUE})")
+_quantity_MEAN_SD_LABEL = re.compile(
+    "\\bmean\\s*±\\s*(?:sample\\s+)?(?:SD|standard deviation)\\b", re.I
+)
+_quantity_SR_LABEL = re.compile("(?<![A-Za-z0-9_])(?:SR|success rate)(?![A-Za-z0-9_])|成功率", re.I)
+_quantity_QUALITY_LABELS = {
+    "success_rate": _quantity_SR_LABEL,
+    "accuracy": re.compile(
+        "(?<![A-Za-z0-9_])(?:accuracy|acc\\.?)(?![A-Za-z0-9_])|准确率|正确率", re.I
+    ),
+    "win_rate": re.compile("(?<![A-Za-z0-9_])win(?:[ -]rates?)?(?![A-Za-z0-9_])|胜率", re.I),
+}
+_quantity_MODEL_ID = re.compile(
+    "(?<![A-Za-z0-9_.-])(?:Llama|Qwen|DeepSeek|Mistral|Mixtral|Gemma|Phi|GLM|GPT|OPT)[A-Za-z0-9_]*(?:[.-][A-Za-z0-9_]+)+(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_])"
+)
+_quantity_CARDINALS = dict(
+    zip(
+        (
+            "one",
+            "two",
+            "three",
+            "four",
+            "five",
+            "six",
+            "seven",
+            "eight",
+            "nine",
+            "ten",
+            "eleven",
+            "twelve",
+            "thirteen",
+            "fourteen",
+            "fifteen",
+            "sixteen",
+        ),
+        range(1, 17),
+        strict=True,
+    )
+)
+_quantity_CARDINAL = re.compile("\\b(?:" + "|".join(_quantity_CARDINALS) + ")\\b", re.I)
+_quantity_RATE_RANGE = re.compile(
+    f"(?<![A-Za-z0-9_.])(?P<low>{_quantity_VALUE})\\s*[–—-]\\s*(?P<high>{_quantity_VALUE})\\s*(?P<unit>(?:requests?|reqs?|tokens?|toks?)\\s*/\\s*s|(?:请求|词元|令牌)\\s*/\\s*秒)(?![A-Za-z])",
+    re.I,
+)
+
+
+def _quantity_quality_metric(text):
+    hits = [
+        (match.start(), kind)
+        for kind, label in _quantity_QUALITY_LABELS.items()
+        for match in label.finditer(text)
+    ]
+    return max(hits)[1] if hits else None
+
+
+def _quantity_table_split(line, arxiv=False):
+    return [c.strip() for c in (line if arxiv else line.strip().strip("|")).split("|")]
+
+
+def _quantity_spanned_header(lines, start, *, arxiv=False):
+    """Expand explicit arXiv HTML header spans without guessing data-cell units."""
+    if not any((_quantity_HEADER_SPAN.search(cell) for cell in lines[start].split("|"))):
+        return None
+    grid = {}
+    depth, width, row = (1, 0, 0)
+    while row < depth:
+        if start + row >= len(lines) or "|" not in lines[start + row]:
+            return None
+        cells = _quantity_table_split(lines[start + row], arxiv)
+        column = 0
+        for cell in cells:
+            span = _quantity_HEADER_SPAN.search(cell)
+            label = cell[: span.start()].strip() if span else cell
+            numbers = _quantity_extract_numbers(label)
+            if len(numbers) == 1 and numbers[0].raw == label:
+                return None
+            sizes = dict(re.findall("(rowspan|colspan)=(\\d+)", span[1])) if span else {}
+            height, length = (int(sizes.get("rowspan", 1)), int(sizes.get("colspan", 1)))
+            if not (1 <= height <= 8 and 1 <= length <= 128):
+                return None
+            while (row, column) in grid:
+                column += 1
+            if row and (column + length > width or row + height > depth):
+                return None
+            depth = max(depth, row + height)
+            for ri in range(row, row + height):
+                for ci in range(column, column + length):
+                    if (ri, ci) in grid:
+                        return None
+                    grid[ri, ci] = label
+            column += length
+        if not row:
+            width = column
+        if any(((row, ci) not in grid for ci in range(width))):
+            return None
+        row += 1
+    if arxiv and any(("colspan=" in cell for cell in lines[start].split("|"))):
+        next_row = start + depth
+        if next_row < len(lines) and "|" in lines[next_row]:
+            leaves = _quantity_table_split(lines[next_row], arxiv)
+            if len(leaves) == width and all(
+                (
+                    not _quantity_HEADER_SPAN.search(label)
+                    and (
+                        not _quantity_extract_numbers(label)
+                        or (
+                            re.fullmatch("\\d+", label)
+                            and re.search("\\bbatch\\b|批", grid[0, ci], re.I)
+                        )
+                    )
+                    for ci, label in enumerate(leaves)
+                )
+            ):
+                for ci, label in enumerate(leaves):
+                    grid[depth, ci] = label
+                depth += 1
+    return (
+        [
+            " ".join(dict.fromkeys((grid[ri, ci] for ri in range(depth) if grid[ri, ci])))
+            for ci in range(width)
+        ],
+        depth,
+    )
+
+
+def _quantity_arxiv_body_row(cells, width, spans):
+    """Align only explicitly shared label cells; never repeat a measurement."""
+    row = {column: label for column, (label, _) in spans.items()}
+    following = {
+        column: (label, remaining - 1)
+        for column, (label, remaining) in spans.items()
+        if remaining > 1
+    }
+    column = 0
+    for cell in cells:
+        while column in row:
+            column += 1
+        marker = _quantity_HEADER_SPAN.search(cell)
+        label = cell[: marker.start()].strip() if marker else cell
+        sizes = dict(re.findall("(rowspan|colspan)=(\\d+)", marker[1])) if marker else {}
+        height, length = (int(sizes.get("rowspan", 1)), int(sizes.get("colspan", 1)))
+        if not (height >= 1 and length >= 1 and (column + length <= width)):
+            return None
+        numbers = _quantity_extract_numbers(label)
+        if height > 1 and (not label or (len(numbers) == 1 and numbers[0].raw == label)):
+            return None
+        if length > 1 and (
+            not label
+            or _quantity_MEAN_SD.fullmatch(label)
+            or (len(numbers) == 1 and numbers[0].raw == label)
+        ):
+            return None
+        for ci in range(column, column + length):
+            if ci in row:
+                return None
+            row[ci] = label
+        if height > 1:
+            for ci in range(column, column + length):
+                following[ci] = (label, height - 1)
+        column += length
+    if set(row) != set(range(width)):
+        return None
+    spans.clear()
+    spans.update(following)
+    return [row[i] for i in range(width)]
+
+
+def _quantity_sr_caption_groups(caption, group_line):
+    """SR(%) applies only to explicit caption-named result groups, not all cells."""
+    declaration = re.search("\\(\\s*(?:SR|success rate)\\s*[%％]\\s*[,，↑↓ ]*\\)", caption, re.I)
+    if not declaration or {
+        _quantity_unit_name(m.group())
+        for m in _quantity_UNIT_LABEL.finditer(
+            caption[: declaration.start()] + caption[declaration.end() :]
+        )
+    } - {"%"}:
+        return ()
+    groups = []
+    if "colspan=" in group_line:
+        for cell in _quantity_table_split(group_line, True):
+            marker = _quantity_HEADER_SPAN.search(cell)
+            label = (cell[: marker.start()] if marker else cell).strip()
+            if label and _quantity_table_label_in(label, caption[: declaration.start()]):
+                groups.append(label)
+    return tuple(groups)
+
+
+def _quantity_table_label_in(label, text):
+    return (
+        re.search("(?<![A-Za-z0-9_])" + re.escape(label) + "(?![A-Za-z0-9_])", text, re.I)
+        is not None
+    )
+
+
+def _quantity_sr_literal_reading(sentence, heading, text, *, relative_context=None):
+    if _quantity_relative_quality_change(
+        sentence if relative_context is None else relative_context
+    ):
+        return False
+    lines = text.splitlines()
+    index = next((i for i, line in enumerate(lines) if "|" in line), None)
+    groups = (
+        _quantity_sr_caption_groups("\n".join(lines[:index]), lines[index])
+        if index is not None
+        else ()
+    )
+    if groups:
+        return any(
+            (
+                _quantity_table_label_in(group, heading)
+                and _quantity_table_label_in(group, sentence)
+                for group in groups
+            )
+        )
+    return bool(_quantity_SR_LABEL.search(sentence))
+
+
+def _quantity_relative_quality_change(sentence):
+    if re.search("\\b(?:speedup|relative|by)\\b|增幅|降幅", sentence, re.I):
+        return True
+    return bool(
+        re.search(
+            "(?:提升|提高|增加|降低|下降|减少)(?!至|到|达到)|\\b(?:improv\\w*|increas\\w*|decreas\\w*|gain\\w*)\\b(?!\\s+to\\b)",
+            sentence,
+            re.I,
+        )
+    )
+
+
+def _quantity_number_clause(text, number):
+    """Keep a numeric reading separate from another comma-delimited metric."""
+    boundaries = [m for m in re.finditer(",(?!\\d)|，|、", text)]
+    start = max((m.end() for m in boundaries if m.end() <= number.start), default=0)
+    end = min((m.start() for m in boundaries if m.start() >= number.end), default=len(text))
+    return text[start:end]
+
+
+def _quantity_quality_literal_reading(kind, sentence, heading, text, number=None):
+    local = _quantity_number_clause(sentence, number) if number is not None else sentence
+    if kind == "success_rate":
+        return _quantity_sr_literal_reading(sentence, heading, text, relative_context=local)
+    return (
+        kind in _quantity_QUALITY_LABELS
+        and _quantity_quality_metric(sentence) == kind
+        and (not _quantity_relative_quality_change(local))
+    )
+
+
+def _quantity_row_measurement(header, cells, profile):
+    label = next(
+        (
+            cells[i]
+            for i, heading in enumerate(header)
+            if i < len(cells) and _quantity_TABLE_METRIC.fullmatch(heading.strip("`* "))
+        ),
+        "",
+    )
+    units = {_quantity_unit_name(m.group()) for m in _quantity_UNIT_LABEL.finditer(label)}
+    metric = _quantity_metric(label, profile)
+    if metric is None and units in ({"tok/s"}, {"req/s"}):
+        metric = "throughput"
+    return (metric, units, _quantity_STATISTIC_LIST.search(label))
+
+
+def _quantity_wall_clock_result(header, column, caption):
+    if column == 0 or not re.search("\\bwall.clock\\s+in\\s+ms\\b", caption, re.I):
+        return False
+    label = header[column]
+    if re.search(
+        "\\b(?:model|method|descriptor|description|config\\w*|sequence|tokens?|count|size|batch|speedup|ratio|vs)\\b",
+        label,
+        re.I,
+    ):
+        return False
+    if re.fullmatch("before|after|baseline|patch(?:ed)?|measurement|result", label, re.I):
+        return True
+    return any(
+        (
+            re.search("(?<![A-Za-z])" + re.escape(word) + "(?![A-Za-z])", caption, re.I)
+            for word in re.findall("[A-Za-z]{3,}", label)
+        )
+    )
+
+
+def _quantity_table_cells(text, profile):
+    """Literal cells with units from their own column, never a neighbouring one.
+
+    Retain the complete row/header context for downstream semantic review. Blank
+    lines in archived CRLF text are harmless; other text ends the table. No unit
+    is inferred from a card. Explicit metric rows can bind their unit to the
+    baseline and patch cells, including a labelled list of latency statistics.
+    """
+    header = None
+    caption = None
+    throughput_unit = None
+    lines = text.replace("\r", "").splitlines()
+    arxiv = any((line.startswith("HTML anchor: ") for line in lines))
+    body_spans = {}
+    prefix = []
+    sr_groups = ()
+    mean_sd = False
+    skip = 0
+    for index, line in enumerate(lines):
+        if skip:
+            skip -= 1
+            continue
+        group = (
+            _quantity_HEADER_SPAN.search(line)
+            if arxiv and header is not None and ("|" not in line)
+            else None
+        )
+        if (
+            group
+            and group[1] == f"colspan={len(header)}"
+            and (not _quantity_extract_numbers(line[: group.start()]))
+        ):
+            continue
+        if header is not None and "|" not in line:
+            throughput_unit = None
+            if line.strip():
+                header = None
+                body_spans.clear()
+        if line.lstrip().startswith("#"):
+            caption = None
+            throughput_unit = None
+        if re.match("\\s*\\*\\*[^*]+\\*\\*", line) and "|" not in line:
+            throughput = re.match(
+                "\\s*\\*\\*[^*]*\\bthroughput\\b[^*]*\\*\\*\\s*\\(([^)]*)\\)", line, re.I
+            )
+            rates = (
+                {
+                    _quantity_unit_name(m.group())
+                    for m in _quantity_UNIT_LABEL.finditer(throughput[1])
+                }
+                & {"tok/s", "req/s"}
+                if throughput
+                else set()
+            )
+            throughput_unit = next(iter(rates)) if len(rates) == 1 else None
+        declaration = re.search(
+            "\\b(TTFT|TPOT|latency)\\s+in\\s+(seconds|milliseconds|microseconds|ms|us|s)\\b",
+            line,
+            re.I,
+        )
+        if declaration:
+            caption = (
+                declaration[1].lower(),
+                {"seconds": "s", "milliseconds": "ms", "microseconds": "us"}.get(
+                    declaration[2].lower(), declaration[2].lower()
+                ),
+            )
+        if not line.strip():
+            continue
+        if "|" not in line:
+            header = None
+            if arxiv and re.match("Table\\s+[\\w.]+(?:\\s*$|:)", line):
+                prefix.clear()
+            prefix.append(line)
+            continue
+        cells = _quantity_table_split(line, arxiv)
+        if all((re.fullmatch(":?-+:?", c) for c in cells)):
+            continue
+        if header is None:
+            expanded = _quantity_spanned_header(lines, index, arxiv=arxiv)
+            if expanded:
+                header, count = expanded
+                skip = count - 1
+            else:
+                header = cells
+            body_spans.clear()
+            sr_groups = _quantity_sr_caption_groups("\n".join(prefix), line) if arxiv else ()
+            mean_sd = bool(_quantity_MEAN_SD_LABEL.search("\n".join(prefix)))
+            continue
+        if arxiv:
+            group = _quantity_HEADER_SPAN.search(cells[0]) if len(cells) == 1 else None
+            if (
+                group
+                and group[1] == f"colspan={len(header)}"
+                and (not _quantity_extract_numbers(cells[0][: group.start()]))
+            ):
+                continue
+            cells = _quantity_arxiv_body_row(cells, len(header), body_spans)
+            if cells is None:
+                header = None
+                body_spans.clear()
+                continue
+        if len(cells) != len(header):
+            header = None
+            throughput_unit = None
+            continue
+        row = []
+        byte_counter = _quantity_BYTE_COUNTER.fullmatch(cells[0].strip("`* "))
+        row_metric, row_units, statistics = _quantity_row_measurement(header, cells, profile)
+        import_table = bool(
+            re.search("\\bimport(?:\\s+|-)time\\b|\\bimporttime\\b|导入时间", header[0], re.I)
+        )
+        for column, cell in enumerate(cells):
+            cell = cell.strip("*")
+            units = {
+                _quantity_unit_name(m.group())
+                for m in _quantity_UNIT_LABEL.finditer(header[column])
+            }
+            cell_metric = _quantity_metric(header[column], profile)
+            if units == {"%"} and (quality := _quantity_quality_metric(header[column])):
+                cell_metric = quality
+            if not units and _quantity_wall_clock_result(header, column, "\n".join(prefix)):
+                units, cell_metric = ({"ms"}, "latency")
+            if (
+                not units
+                and cell_metric is None
+                and (
+                    not re.search(
+                        "\\b(?:decode|count|size|time|memory|tokens?|requests?)\\b",
+                        header[column],
+                        re.I,
+                    )
+                )
+                and any((_quantity_table_label_in(group, header[column]) for group in sr_groups))
+            ):
+                units, cell_metric = ({"%"}, "success_rate")
+            role = header[column].strip("`* ")
+            comparison = bool(
+                _quantity_TABLE_BASELINE.fullmatch(role) or _quantity_TABLE_PATCH.fullmatch(role)
+            )
+            labelled_row = comparison and row_metric is not None and (len(row_units) == 1)
+            if labelled_row:
+                if units and units != row_units:
+                    continue
+                units = row_units
+                cell_metric = row_metric
+                cell = _quantity_CELL_DELTA.sub("", cell)
+            if byte_counter and column:
+                cell_metric = byte_counter[0].lower()
+                if not units and cell.strip() == "0":
+                    units = {"b"}
+            if import_table and column and (not units):
+                units = {
+                    unit
+                    for match in _quantity_UNIT_LABEL.finditer(header[0])
+                    if (unit := _quantity_unit_name(match.group())) in {"ns", "us", "ms", "s"}
+                }
+            if (
+                not units
+                and caption
+                and re.fullmatch("median|p\\d+(?:\\.\\d+)?", header[column], re.I)
+            ):
+                cell_metric, caption_unit = caption
+                units = {caption_unit}
+            if (
+                not units
+                and throughput_unit
+                and re.fullmatch("main|this pr|before|after|baseline", header[column], re.I)
+            ):
+                cell_metric, units = ("throughput", {throughput_unit})
+            rate_column = units in ({"tok/s"}, {"req/s"})
+            if rate_column and _quantity_SCALED_RATE_HEADER.search(header[column]):
+                units = set()
+                rate_column = False
+            if rate_column and (rate := _quantity_RATE_WITH_RATIO.fullmatch(cell)):
+                cell = rate["rate"]
+            if mean_sd and len(units) == 1 and (statistic := _quantity_MEAN_SD.fullmatch(cell)):
+                if Decimal(statistic["sd"].replace(",", "")) < 0:
+                    continue
+                cell = statistic["mean"]
+            values = (
+                [part.strip() for part in cell.split("/")]
+                if import_table
+                and column
+                or (labelled_row and statistics)
+                or (
+                    rate_column
+                    and re.fullmatch(f"{_quantity_VALUE}(?:\\s*/\\s*{_quantity_VALUE})+", cell)
+                )
+                else [cell.strip()]
+            )
+            if labelled_row and statistics and (len(values) != statistics[0].count("/") + 1):
+                continue
+            parsed = [_quantity_extract_numbers(value) for value in values]
+            if any(
+                (
+                    len(numbers) != 1 or numbers[0].raw != value
+                    for numbers, value in zip(parsed, values)
+                )
+            ):
+                continue
+            for (number,) in parsed:
+                if not number.unit:
+                    if len(units) != 1:
+                        continue
+                    number = replace(number, unit=next(iter(units)))
+                elif units and units != {number.unit}:
+                    continue
+                row.append((header[column], number, cell_metric))
+        yield row
+
+
+def _quantity_pairs(text, profile):
+    pairs = []
+    for sentence in _quantity_assertions(text, profile):
+        if _quantity_negated(sentence):
+            continue
+        numbers = _quantity_extract_numbers(sentence)
+        for before, after in zip(numbers, numbers[1:]):
+            prefix = sentence[max(0, before.start - 70) : before.start]
+            bridge = sentence[before.end : after.start]
+            labelled = re.search("baseline|before|old|基线|原始|旧|从|由|\\bfrom\\b", prefix, re.I)
+            changed = re.search(
+                "optimized|candidate|after|new|优化后|新值|降至|升至|到|至|\\bto\\b|[→]|->",
+                bridge,
+                re.I,
+            )
+            arrow = re.fullmatch("\\s*(?:→|->|到|至|to)\\s*", bridge, re.I)
+            if not (labelled and changed or arrow):
+                continue
+            if not _quantity_compatible(
+                _quantity_metric_at(sentence, before, profile),
+                _quantity_metric_at(sentence, after, profile),
+            ):
+                continue
+            if not before.unit and after.unit:
+                before = replace(before, unit=after.unit)
+            if not after.unit and before.unit:
+                after = replace(after, unit=before.unit)
+            if _quantity_canonical(before)[0] != _quantity_canonical(after)[0] or before.unit in {
+                "%",
+                "x",
+            }:
+                continue
+            if not before.unit and _quantity_metric(prefix, profile) is None:
+                continue
+            pairs.append(
+                _quantity_Pair(
+                    before,
+                    after,
+                    _quantity_metric(prefix, profile) or _quantity_metric(sentence, profile),
+                )
+            )
+    for row in _quantity_table_cells(text, profile):
+        before = [
+            (n, m)
+            for h, n, m in row
+            if _quantity_TABLE_BASELINE.fullmatch(h.strip("`* "))
+            or re.search("\\bbefore\\b|\\bbaseline\\b", h, re.I)
+        ]
+        after = [
+            (n, m)
+            for h, n, m in row
+            if _quantity_TABLE_PATCH.fullmatch(h.strip("`* "))
+            or re.search("\\bafter\\b|\\bpatched\\b", h, re.I)
+        ]
+        if len(before) == len(after) == 1:
+            b, bm = before[0]
+            a, am = after[0]
+            if (
+                b.unit not in {"%", "x"}
+                and _quantity_canonical(b)[0] == _quantity_canonical(a)[0]
+                and _quantity_compatible(bm, am)
+            ):
+                pairs.append(_quantity_Pair(b, a, bm or am))
+    return pairs
+
+
+def _quantity_context_numbers(text, profile):
+    """Inherit units from an explicit comparison or a list of timing repeats."""
+    inferred = {
+        number.start: number.unit
+        for pair in _quantity_pairs(text, profile)
+        for number in (pair.before, pair.after)
+    }
+    for runs in _quantity_TIME_RUNS.finditer(text):
+        unit = _quantity_unit_name(runs["unit"])
+        inferred.update(
+            (
+                (runs.start() + number.start, unit)
+                for number in _quantity_extract_numbers(runs.group())
+            )
+        )
+    numbers = [
+        replace(number, unit=inferred.get(number.start, "")) if not number.unit else number
+        for number in _quantity_extract_numbers(text)
+    ]
+    for interval in _quantity_RATE_RANGE.finditer(text):
+        unit = _quantity_unit_name(interval["unit"])
+        endpoints = []
+        for name in ("low", "high"):
+            number = _quantity_extract_numbers(interval[name])[0]
+            end = interval.end() if name == "high" else interval.end(name)
+            endpoints.append(
+                replace(
+                    number,
+                    unit=unit,
+                    raw=text[interval.start(name) : end],
+                    start=interval.start(name),
+                    end=end,
+                )
+            )
+        numbers = [
+            n for n in numbers if n.end <= interval.start() or n.start >= interval.end()
+        ] + endpoints
+    return sorted(numbers, key=lambda n: n.start)
+
+
+def _quantity_quantity_object(text, number):
+    suffix = text[number.end :]
+    if re.match(
+        "\\s+(?:(?:visible|compute-enabled|computing|compute)\\s+)*satellites?\\b", suffix, re.I
+    ) or re.match("\\s*(?:颗|个)?(?:可见|计算|启用计算的)*卫星", suffix):
+        return "satellite"
+    return None
+
+
+def _quantity_source_context_numbers(text, profile):
+    masked = list(text)
+    for identifier in _quantity_MODEL_ID.finditer(text):
+        masked[identifier.start() : identifier.end()] = " " * (
+            identifier.end() - identifier.start()
+        )
+    result = _quantity_context_numbers("".join(masked), profile)
+    for word in _quantity_CARDINAL.finditer(text):
+        number = _quantity_ExtractedNumber(
+            Decimal(_quantity_CARDINALS[word[0].lower()]), "", word[0], word.start(), word.end(), 0
+        )
+        if _quantity_quantity_object(text, number) is not None:
+            result.append(number)
+    return sorted(result, key=lambda n: n.start)
+
+
+def _quantity_literal_quantity_equal(number, sentence, found, source):
+    requested = _quantity_quantity_object(sentence, number)
+    observed = _quantity_quantity_object(source, found)
+    if requested is not None and requested != observed:
+        return False
+    if found.raw.lower() in _quantity_CARDINALS and (requested is None or requested != observed):
+        return False
+    return _quantity_equal(number, found)
+
+
+def _quantity_compatible(left, right):
+    return left is None or right is None or left == right
+
+
+def _quantity_number_supported(number, sentence, texts, profile):
+    identifier = next(
+        (
+            m[0]
+            for m in _quantity_MODEL_ID.finditer(sentence)
+            if m.start() <= number.start and number.end <= m.end()
+        ),
+        None,
+    )
+    if identifier is not None:
+        return any(
+            (identifier == m[0] for text in texts for m in _quantity_MODEL_ID.finditer(text))
+        )
+    metric = _quantity_metric_at(sentence, number, profile)
+    direction = _quantity_direction(_quantity_number_clause(sentence, number), metric)
+    for text in texts:
+        if number.unit not in {"", "x"} and any(
+            (
+                _quantity_equal(number, cell)
+                and _quantity_compatible(metric, cell_metric)
+                and (
+                    number.unit != "%"
+                    or _quantity_quality_literal_reading(
+                        cell_metric, sentence, heading, text, number
+                    )
+                )
+                for row in _quantity_table_cells(text, profile)
+                for heading, cell, cell_metric in row
+            )
+        ):
+            return True
+        for source_sentence in _quantity_assertions(text, profile):
+            if _quantity_negated(source_sentence):
+                continue
+            for found in _quantity_source_context_numbers(source_sentence, profile):
+                source_metric = _quantity_metric_at(source_sentence, found, profile)
+                if not _quantity_literal_quantity_equal(
+                    number, sentence, found, source_sentence
+                ) or not _quantity_compatible(metric, source_metric):
+                    continue
+                if (
+                    number.unit == "%"
+                    and metric in _quantity_QUALITY_LABELS
+                    and (source_metric is None)
+                    and (not _quantity_QUALITY_LABELS[metric].search(text))
+                ):
+                    continue
+                if metric == "removal_ratio" and source_metric != metric:
+                    continue
+                source_direction = _quantity_direction(
+                    _quantity_number_clause(source_sentence, found), metric
+                )
+                if (
+                    number.unit in {"%", "x"}
+                    and direction
+                    and source_direction
+                    and (direction != source_direction)
+                ):
+                    continue
+                if (
+                    number.unit == "%"
+                    and (
+                        metric in _quantity_QUALITY_LABELS
+                        or source_metric in _quantity_QUALITY_LABELS
+                    )
+                    and (
+                        not _quantity_quality_literal_reading(
+                            source_metric or metric, sentence, "", source_sentence, number
+                        )
+                    )
+                ):
+                    continue
+                return True
+        if number.unit not in {"%", "x"}:
+            continue
+        for pair in _quantity_pairs(text, profile):
+            if not _quantity_compatible(metric, pair.metric):
+                continue
+            before, after = (
+                _quantity_canonical(pair.before)[1],
+                _quantity_canonical(pair.after)[1],
+            )
+            if not before:
+                continue
+            change = (after - before) / before * 100
+            if number.unit == "%":
+                expected = -change if direction < 0 else change if direction > 0 else abs(change)
+            elif metric in {"latency", "ttft", "tpot", "memory"} or direction < 0:
+                if not after:
+                    continue
+                expected = before / after
+            else:
+                expected = after / before
+            if _quantity_rounded(expected, number):
+                return True
+    return False
+
+
+_quantity_CONDITIONS = {
+    "hardware": "hardware|硬件|cpu|gpu|npu|ascend|昇腾|accelerator|a100|h100|h200|b200|910|v100|a6000",
+    "model": "--model\\b|\\bmodel\\s*(?:name)?\\s*[:=：]|模型\\s*(?:名称)?\\s*[:=：为是]|\\b[\\w.-]+/[\\w.-]*(?:llama|qwen|deepseek|mistral|gemma|phi|glm|opt|gpt|mixtral|yi)[\\w.-]*|llama|qwen|deepseek|mistral|mixtral|gemma|\\bglm-?\\d|\\bopt-\\d|gpt-?oss|\\b(?!(?:the|a|an|this|that|so|our|its|each|every|no)\\b)\\w+\\s+model\\s*(?:[;；]|$)",
+    "workload": "workload|负载|batch|并发|concurrency|sequence|prompt|input.length|output.length|elements|tokens|shape|bs\\s*=",
+    "baseline": "baseline|基线|before|旧版本|原始|对照|相比|compared (?:with|to)|默认[（(][^）)]+[）)]\\s*(?:时|下)",
+}
+_quantity_PAPER_RUNTIME = re.compile(
+    "吞吐|时延|延迟|加速|提速|速度|耗时|每秒|显存|运行时间|latency|throughput|speed|runtime|memory|tokens/s",
+    re.I,
+)
+
+
+def _quantity_has_condition(text, name):
+    if name == "hardware" and any(
+        (
+            re.search("\\b\\d+\\s*[x×]\\s*[A-Za-z][\\w.-]*\\d[\\w.-]*\\b", s)
+            and (not _quantity_negated(s))
+            for s in _quantity_sentences(text)
+        )
+    ):
+        return True
+    if name == "baseline" and any(
+        (
+            re.search(
+                "\\b(?:vs\\.?|versus)\\s+(?:the\\s+)?(?:faster\\s+)?stock\\b|\\bbase\\s*\\|",
+                s,
+                re.I,
+            )
+            and (not _quantity_negated(s))
+            for s in _quantity_sentences(text)
+        )
+    ):
+        return True
+    if name == "model":
+        for sentence in _quantity_sentences(text):
+            if (
+                re.search("\\b(?:model-level|checkpoint)\\b", sentence, re.I)
+                and re.search("`[\\w.-]+/[\\w.-]+`", sentence)
+                and (not _quantity_negated(sentence))
+            ):
+                return True
+    return any(
+        (
+            re.search(_quantity_CONDITIONS[name], clause, re.I)
+            and (not _quantity_negated(clause))
+            and (not _quantity_condition_is_undisclosed(clause, name))
+            for sentence in _quantity_sentences(text)
+            for clause in re.split(",(?!\\d)|，", sentence)
+        )
+    )
+
+
+_quantity_CONDITION_NAMES = {
+    "hardware": "\\bhardware\\b|硬件(?:型号)?|设备型号|加速器型号",
+    "model": "\\bmodel\\b|模型(?:名称)?",
+    "workload": "\\bworkload\\b|负载|批大小|批量大小|序列长度|并发数",
+    "baseline": "\\bbaseline\\b|基线|对照(?:版本)?",
+}
+
+
+def _quantity_condition_is_undisclosed(text, name):
+    """Recognize a condition-specific disclosure gap, not a generic caveat.
+
+    Only adjacent name/absence predicates within one clause qualify. In
+    particular 'model stated, hardware not stated' does not waive model.
+    """
+    if name not in _quantity_CONDITION_NAMES:
+        return False
+    text = unicodedata.normalize("NFKC", text)
+    alias = _quantity_CONDITION_NAMES[name]
+    absent = "(?:未|没有|未曾)(?:明确)?(?:说明|给出|提供|披露|报告|提及)|(?:not\\s+(?:stated|specified|provided|reported|disclosed|mentioned)|unspecified|undisclosed|unreported)\\b"
+    patterns = (
+        f"(?:{absent})\\s*(?:该|其|具体|实验的|the\\s+)?\\s*(?:{alias})",
+        f"(?:{alias})\\s*(?:条件|信息|型号|名称|configuration|details)?\\s*[:：]?\\s*(?:(?:is|was|were|are|has been)\\s+)?(?:{absent})",
+    )
+    for clause in re.split("[,，;；。.!?\\n]|\\bbut\\b|但是|但", text, flags=re.I):
+        if re.search(
+            "并非|不是|并不|不能说|并未(?:说明|表示).*(?:未|没有)|\\bnot\\s+(?:true|that)\\b",
+            clause,
+            re.I,
+        ):
+            continue
+        if any((re.search(pattern, clause, re.I) for pattern in patterns)):
+            return True
+    return False
+
+
+_quantity_UNIT_LABEL = re.compile(f"(?<![\\w])({_quantity_UNIT})(?![\\w])", re.I)
+_claim_PAIR_VALUE = "(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?"
+_claim_DECLINE_PERCENT = re.compile(
+    f"(?:下降|降低|减少|缩短|回落|降)(?:了)?\\s*(?:大约|约|近)?\\s*(?P<amount>{_claim_PAIR_VALUE})\\s*[%％]"
+)
+_claim_DEVICE = re.compile(
+    f"(?<![A-Za-z0-9_.-])(?:{_device_ARCHITECTURE_NAME.pattern}|(?:GB|[ABHL])\\d{{2,3}}|RTX[ \\t]+(?:PRO[ \\t]+)?\\d{{4}}[A-Za-z]*)(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_])",
+    re.I,
+)
+
+
+class _claim_ReaderReviewProtocol(ValueError):
+    """Stable diagnostic without model response text."""
+
+
+def _claim_unanchored_fact_numbers(fact, excerpts):
+    fact, excerpts = (_claim_display_quantity_text(fact), _claim_display_quantity_text(excerpts))
+    missing = _exact_numbers(fact) - _exact_numbers(excerpts)
+    if not missing:
+        return missing
+    declines = {
+        number.value
+        for number in _quantity_extract_numbers(excerpts)
+        if number.unit == "%" and number.value < 0
+    }
+    for match in _claim_DECLINE_PERCENT.finditer(fact):
+        amount = match["amount"]
+        if Decimal(amount.replace(",", "")).copy_negate() in declines:
+            missing.difference_update(_exact_numbers(amount))
+    return missing
+
+
+def _claim_display_quantity_text(text):
+    text = re.sub("(?<=[A-Za-z0-9_])(?<!\\de)(?<!\\dE)-(?=\\d)", " ", text)
+    text = re.sub("\\bboth\\b", "two", text, flags=re.I)
+    scales = {
+        "千": 1000,
+        "万": 10000,
+        "亿": 100000000,
+        "k": 1000,
+        "K": 1000,
+        "M": 1000000,
+        "B": 1000000000,
+    }
+
+    def scaled(match):
+        return format(Decimal(match[1].replace(",", "")) * scales[match[2]], "f")
+
+    text = re.sub(
+        f"(?<![A-Za-z\\d_.])([+-]?{_claim_PAIR_VALUE})\\s*([万亿])(?![A-Za-z\\d_.千万亿一能岁象众物事般幸])",
+        scaled,
+        text,
+    )
+    return re.sub(
+        f"(?<![A-Za-z\\d_.])([+-]?{_claim_PAIR_VALUE})\\s*([千kKMB])(?![A-Za-z\\d_.])", scaled, text
+    )
+
+
+def _claim_display_numbers_anchored(text, excerpts):
+    text, excerpts = (_claim_display_quantity_text(text), _claim_display_quantity_text(excerpts))
+    readings = _quantity_extract_numbers(text)
+    required = set().union(*(_exact_numbers(n.raw) for n in readings))
+    required.update(
+        (
+            number
+            for match in re.finditer(
+                "(?<![第负零〇一二两三四五六七八九十百千万亿点])[数几上]?[负零〇一二两三四五六七八九十百千万亿点]+\\s*(?:秒|倍|[%％]|台|卡|个|次)",
+                text,
+            )
+            if not (match[0].endswith("次") and re.match("提交|启动", text[match.end() :]))
+            for number in _exact_numbers(match[0])
+        )
+    )
+    missing = _claim_unanchored_fact_numbers(text, excerpts) & required
+    if not missing:
+        return True
+    reported = _quantity_extract_numbers(excerpts)
+    for number in readings:
+        tokens = _exact_numbers(number.raw) & missing
+        if not tokens:
+            continue
+        clause = re.split("[。；;\\n]", text[: number.start])[-1]
+        decline = bool(re.search("下降|降低|减少|缩短|回落|降|少|差", clause))
+        approximate = bool(re.search("(?:约|大约|近)\\s*$", clause))
+        for raw in reported:
+            if number.unit and raw.unit and (number.unit != raw.unit):
+                continue
+            value = abs(raw.value) if decline and number.value > 0 else raw.value
+            if value == number.value or (
+                raw.decimal_places > number.decimal_places
+                and (number.decimal_places > 0 or approximate)
+                and _quantity_rounded(value, number)
+            ):
+                missing.difference_update(tokens)
+                break
+        if (
+            tokens & missing
+            and number.unit in {"%", "x"}
+            and _quantity_number_supported(number, text, [excerpts], _EvidenceProfile())
+        ):
+            missing.difference_update(tokens)
+    if re.search("[数几上]百\\s*秒", text) and any(
+        (n.unit == "s" and 100 <= n.value < 1000 for n in reported)
+    ):
+        missing.discard("approx:hundreds")
+    return not missing
+
+
+def _claim_validate_display_evidence(text, citations, sources):
+    """Check quantities/devices against only the exactly cited source archives.
+
+    A passage can inherit its device or another sentence's result from the
+    same archive. Uncited archives never supply missing numbers or devices.
+    """
+    if not citations or not all((_claim_source_anchor_is_valid(ref, sources) for ref in citations)):
+        raise _claim_ReaderReviewProtocol("evidence_gap")
+    excerpts = "\n".join(
+        (sources[sid] for sid in dict.fromkeys((r["source_id"] for r in citations)))
+    )
+    devices = {match[0].casefold() for match in _claim_DEVICE.finditer(excerpts)}
+    if any((match[0].casefold() not in devices for match in _claim_DEVICE.finditer(text))):
+        raise _claim_ReaderReviewProtocol("fact_conflict")
+    if not _claim_display_numbers_anchored(text, excerpts):
+        raise _claim_ReaderReviewProtocol("number_mismatch")
+
+
+def _claim_source_anchor_is_valid(citation, sources):
+    if not isinstance(citation, dict) or not isinstance(citation.get("source_id"), str):
+        return False
+    text = sources.get(citation["source_id"], "")
+    start, end = (citation.get("start"), citation.get("end"))
+    return (
+        type(start) is int
+        and type(end) is int
+        and (0 <= start < end <= len(text))
+        and (text[start:end] == citation.get("quote"))
+    )
+
+
+# END NATIVE EVIDENCE MIRROR
+
+
 def _paper_relation_verdict(key, check, fields):
     if check.get("verdict") == "supported":
         return True
@@ -738,12 +2156,20 @@ def _paper_upstream_checks(receipt, fields, sources):
             and _paper_citations(refs, sources)
         )
 
+    def supported(text, refs):
+        try:
+            _claim_validate_display_evidence(text, refs, sources)
+        except _claim_ReaderReviewProtocol:
+            return False
+        return True
+
     checks = {}
     for field, row in receipt["fields"].items():
         _require(
             row.get("ok") is True
             and not row.get("diagnostic_code")
-            and evidence(row.get("citations")),
+            and evidence(row.get("citations"))
+            and supported(fields[field], row["citations"]),
             "Upstream resolution references an unsupported field",
         )
         checks["field:" + field] = {field}
@@ -757,7 +2183,8 @@ def _paper_upstream_checks(receipt, fields, sources):
             and isinstance(row.get("fact"), str)
             and bool(row["fact"].strip())
             and row.get("kind") in {"result", "boundary"}
-            and evidence(row.get("citations")),
+            and evidence(row.get("citations"))
+            and supported(row["fact"], row["citations"]),
             "Upstream resolution references an unsupported fact",
         )
         anchors = row.get("display_anchors")
@@ -804,6 +2231,10 @@ def _paper_upstream_checks(receipt, fields, sources):
                     "Upstream display anchor has invalid source evidence",
                 )
                 source_ids.update(ref["source_id"] for ref in anchor["citations"])
+            _require(
+                supported(quote, anchor.get("citations", row["citations"])),
+                "Upstream resolution references an unsupported fact display",
+            )
         if "display_anchors" in row:
 
             def refs(rows):
