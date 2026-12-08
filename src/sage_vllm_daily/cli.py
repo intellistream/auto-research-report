@@ -15,6 +15,7 @@ from sage_vllm_daily.eval.runner import add_eval_command, run_eval_command
 from sage_vllm_daily.evidence_io import read_evidence_cards
 from sage_vllm_daily.operators.search.planning import INPUT_POLICIES
 from sage_vllm_daily.orchestration.daily import run_pipeline
+from sage_vllm_daily.orchestration.paper_screening import add_resolve_command, run_resolve_command
 from sage_vllm_daily.retrieval.cli import (
     COMMANDS,
     add_commands,
@@ -105,6 +106,7 @@ def main() -> int:
     add_eval_command(commands)
     add_debug_command(commands)
     add_editorial_command(commands)
+    add_resolve_command(commands)
     demo = commands.add_parser("demo", help="Run explicitly synthetic examples from a checkout")
     demo.add_argument("--examples", type=Path, default=Path("examples"))
     demo.add_argument("--analyzer", choices=["fixture", "llm"], default="fixture")
@@ -177,6 +179,8 @@ def main() -> int:
         action="store_true",
         help="Screen version-bound paper contributions in SAGE before initial analysis",
     )
+    live.add_argument("--paper-selection-checkpoint", type=Path)
+    live.add_argument("--paper-selection-sha256")
     live.add_argument(
         "--search-plan-directory", type=Path, help="Durable scope and screening checkpoints"
     )
@@ -275,6 +279,8 @@ def main() -> int:
             help="Skip automatic review; relevant cards remain pending verification",
         )
     args = parser.parse_args()
+    if args.command == "resolve-paper-screen-once":
+        return run_resolve_command(args)
     if args.command == "write-entry":
         return run_editorial_command(args)
     if args.command in {"assemble-report", "validate-reader-once"}:
@@ -306,6 +312,23 @@ def main() -> int:
     try:
         from sage_vllm_daily.reporting import ReportProfile
 
+        selection = getattr(args, "paper_selection_checkpoint", None)
+        selection_sha = getattr(args, "paper_selection_sha256", None)
+        if (selection is None) != (selection_sha is None):
+            raise ValueError("Paper selection checkpoint and SHA-256 must be provided together")
+        if selection is not None and (
+            synthetic
+            or collection_path is None
+            or not args.daily_report
+            or not args.direct_reader_writing
+            or not args.paper_high_value_screen
+            or args.analysis_checkpoint is not None
+            or args.reader_checkpoint is not None
+        ):
+            raise ValueError(
+                "Paper selection requires native --collection --daily-report "
+                "--direct-reader-writing --paper-high-value-screen without analysis/reader reuse"
+            )
         if annotations is None and not args.daily_report:
             ModelConfig.for_report(args.backend)
         destination = run_pipeline(
@@ -327,6 +350,8 @@ def main() -> int:
             screen_history=getattr(args, "screen_history", None),
             shortlist_high_value=getattr(args, "shortlist_high_value", False),
             paper_high_value_screen=getattr(args, "paper_high_value_screen", False),
+            paper_selection_checkpoint=selection,
+            paper_selection_sha256=selection_sha,
             recheck_archived=getattr(args, "recheck_archived_evidence", False),
             recheck_mechanisms_enabled=getattr(args, "recheck_archived_mechanisms", False),
             annotations_path=annotations,

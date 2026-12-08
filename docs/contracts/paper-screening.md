@@ -1,8 +1,34 @@
 # 论文高价值选择记录
 
+## 本地恢复的完整性与安全边界
+
+`journal-index` 的摘要、请求前 `.started.json` 标记和 `decision_from_reply` 确定性重建共同用于防止崩溃后重复付费、防止单文件或半落盘损坏，以及防止 decision 偏离原 reply。新模型调用的 trace 还记录经过安全检查、实际交给判断器的回复文本的 SHA-256；只改 `reply + decision + index` 而保留原 trace 会被拒绝。历史 trace 未记录该摘要时只能提供原有的完整性检查，不能凭空补出响应真实性凭据。
+
+这些文件都是本地明文 JSON，不是独立可信的签名锚点。没有外部 HSM、受保护签名服务或只追加远程日志时，对拥有同一数据目录完整读写权限、能同时伪造 journal、trace、index 及其他本地记录的特权修改者，单机文件不能提供密码学不可伪造证明。原子发布和 SHA-256 校验不等于抵抗此类联合伪造；本合同不作该承诺。
+
+历史 journal 在来源刷新后使用其旧指纹对应、由 SHA 绑定的旧 inputs/candidate 重放；旧记录没有 `reply_context` 也不改用补抓后的 candidate。旧正文和旧费用保持原记录。
+
+真实 HTTP 请求的 DNS 在独立、可终止的标准库子进程中解析，超时或取消后终止并等待回收；数值地址交给请求内的连接后端，连接多地址、TLS、池等待、响应头和正文共用 monotonic 绝对截止。原始 URL、Host、TLS SNI、证书主机名校验及 HTTPX 代理路由保留，解析的是实际连接端点（直连目标或代理）。受限调用使用串行专用客户端；不支持与其他线程同时共享该客户端。MockTransport 继续使用原离线注入路径。解析子进程不导入应用代码，测试慢 DNS 应替换子进程解析程序，不能用父进程的 `getaddrinfo` monkeypatch 代替。截止异常不重发模型请求，未收到服务端账单时仍记未知费用，绝不推定为零费用。
+
 执行定义在 `contracts/paper_screening.py`，纯标准库校验器供原生成器和隔离部署验收共用。选择记录是独立发表取材凭据，原 Card、相关性和事实审核凭据继续保留。
 
+## 单次增量补筛（仍为 `/1`）
+
+`resolve-paper-screen-once` 接收旧 `selection.json` 及精确 SHA，仅处理原 pending 的唯一子集。未传 `--card-id` 时按 ID 排序处理全部 pending；已裁决候选和未点名 pending 的 candidate、decision、历史费用及引用逐字段保留。输出必须是 data root 内的新目录，所有输入引用及父路径均禁止符号链接，并使用原 scheduler 的 `data-root/generator.lock` 锁域。
+
+每篇最多一个模型请求，显式关闭 429 重试，来源、PDF 子进程和模型共用有限正数的总预算（默认 300 秒，上限 600 秒）。每篇先原子封存 journal，再发布汇总。中断操作的 journal 从同日操作状态恢复，不再次付费；正常完成后再次补筛须显式指定新输出目录。来源未变时旧 journal 进入 `cache_lineage`；补抓改变指纹时进入 `superseded_usage_refs`，引用不得重复。
+
+`selection.json` 继续保存整份档案的历史总账；不能把继承行的 attempt 用量清零来表示本轮费用。独立 `resolve-paper-screen-once.json` 绑定旧/新 selection SHA、目标及实际处理集合、保留行摘要、deadline、`new_request_count`、`new_billing` 和 `new_http_requests`。`validate_resolve_receipt` 检查继承零漂移及新增账本。剩余 pending 合法封存但 CLI 返回 2；只有 pending 为空才 complete 并返回 0。此命令不会生成 Reader 或日报。
+
+显式 `--refresh-sources missing` 只补缺实质正文的目标：先精确版本 HTML，缺失或无正文再取同版 PDF；每篇最多 6 次来源请求、至少 3 秒节流和 8 MB 总字节上限。PDF 用现有 `arxiv_pdf.read_pages` 在受限子进程解析全部物理页（最多 200 页、最多 20 秒且不超过剩余预算），超时杀死并回收子进程。URL、重定向、版本戳、标题、正文、receipt 和 parser 均核验；来源错误版本、跳转或标题不符硬拒绝。
+
+新快照显式记录任意 `source_version=vN`，验证只重放已封存字节。相同正文/parser/选择库存复用零 HTTP；相同版本 URL 的正文漂移保留两代快照并硬报 source drift。全部可读节、表或页构成库存，预算只选择整段；未展示库存及旧 supplement 的未选节/物理页必须保留在 omitted 中。`omitted_source_count>0` 时禁止 insufficient，仍允许 pending；逐字引文、8 键 schema 及原 v1 source-review 规则均保持。
+
 ## 集合与版本
+
+完成补筛后的 `/1` normal 检查点可由 `run --collection ARCHIVE --daily-report --direct-reader-writing --paper-high-value-screen --paper-selection-checkpoint PATH --paper-selection-sha256 HEX` 只读消费。路径与 SHA 成对且精确绑定，拒绝新采集、snapshot/synthetic、旧分析或 Reader 检查点；要求 `mode=normal`、无 Reader ref、`status=complete`、`pending_card_ids=[]`。离线验证全部引用并比较当前 PreparedInput 的全部 analysis_inputs 与原 parent 的内容和顺序，包含每个 PR，之后才筛出 keep 论文；不重做来源 HTTP 或筛选 LLM。
+
+scheduler 的新日早停恢复要求 `resume={}`、同一 collection 和 state 中可信原 pending 证明；新旧档全部验证，仅原 pending 子集可改变，其他 candidate/decision 原样继承。已有 Cards+Reader 则继续 `assemble-report` recovery 路径，原字节、相关性与 required_native_ids 语义保持。两种恢复都要求显式日期重试，拒绝半残指针及 parent-cards 冒充已分析 Cards；job、worker、SAGE、组稿和收尾持续复验真实路径与 SHA。新日首次分析、审核与 Reader 的费用另计，消费 checkpoint 零筛选调用不表示整个生成过程零费用。
 
 记录保存 `day`、`mode`、`status`，以及 `eligible_card_ids`、`archive_paper_ids`、`required_native_ids`、`selected_card_ids`、`excluded_card_ids` 和 `pending_card_ids`。候选必须逐篇覆盖、互斥、无重复，入选/排除/待核三集合恰好覆盖候选。版本、归档证据、策略、模型和历史上下文均参与指纹绑定。
 

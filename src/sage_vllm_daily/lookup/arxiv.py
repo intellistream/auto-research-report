@@ -1,6 +1,8 @@
 """Bounded, version-pinned reads of one arXiv paper (not daily collection).
 
-All returned source text is untrusted data. No links, scripts or PDF are fetched.
+All returned source text is untrusted data. Legacy ArxivClient reads no PDF;
+fetch_fixed_version_sources explicitly adds a bounded, same-version PDF fallback.
+No embedded links or scripts are fetched.
 Use one ArxivClient per card to share request/byte/time budgets across rounds;
 module-level helpers have per-call budgets and share process-wide request pacing.
 Only paper_meta may resolve an unversioned ID. Pass its resolved version to all
@@ -16,8 +18,13 @@ Table locators use #T<n>; text also records the real HTML anchor (e.g. #S4.T2).
 from __future__ import annotations
 
 import hashlib
+import json
 import math
+import os
 import re
+import subprocess
+import sys
+import tempfile
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -25,11 +32,13 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
+from pathlib import Path
 from typing import Callable
 from urllib.parse import quote, unquote, urlsplit
 
 import httpx
 
+from sage_vllm_daily.http_deadline import stream_before
 from sage_vllm_daily.schemas import EvidenceItem
 
 ALLOWED_DOMAINS = ("export.arxiv.org", "arxiv.org")
@@ -50,6 +59,260 @@ class ArxivError(RuntimeError):
 
 class ArxivBudgetExceeded(ArxivError):
     """The client's cumulative request, elapsed-time or decoded-byte cap was hit."""
+
+
+class ArxivSourceIntegrityError(ValueError):
+    """A response cannot be bound to the requested paper; never an availability failure."""
+
+
+FIXED_HTML_PARSER = "lookup.arxiv._HTML/_sections/_tables/1"
+
+
+def bounded_pdf_pages(body, *, deadline, max_bytes=8_000_000, max_pages=200):
+    """Use the existing PDF reader in a killed-and-reaped, offline subprocess."""
+    remaining = min(20.0, deadline - time.monotonic())
+    if remaining <= 0 or len(body) > max_bytes:
+        raise ArxivBudgetExceeded("pdf_budget")
+    with tempfile.TemporaryDirectory(prefix="paper-screen-pdf-") as temporary:
+        root = Path(temporary)
+        source, result = root / "source.pdf", root / "pages.json"
+        source.write_bytes(body)
+        try:
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    "-m",
+                    "sage_vllm_daily.lookup.arxiv_pdf",
+                    str(source),
+                    str(result),
+                    str(max_pages),
+                ],
+                check=True,
+                timeout=remaining,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+                **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}),
+            )
+        except subprocess.TimeoutExpired:
+            # subprocess.run kills and waits for its child before raising.
+            raise ArxivBudgetExceeded("parser_timeout") from None
+        except subprocess.CalledProcessError:
+            raise ArxivError("pdf_parser_failed") from None
+        if not result.is_file() or result.stat().st_size > 32_000_000:
+            raise ArxivBudgetExceeded("pdf_output_budget")
+        saved = json.loads(result.read_bytes())
+        if "error" in saved:
+            raise ArxivError("pdf_parser_failed:" + saved["error"])
+        return saved["result"]
+
+
+def parse_fixed_version_source(body, *, arxiv_id, version, title, format, deadline):
+    """Replay all readable sections/tables or physical pages, never the network."""
+    base, suffix = _identity(arxiv_id, version)
+    if not suffix or format not in {"html", "pdf"}:
+        raise ArxivSourceIntegrityError("paper_screen_source_version")
+    url = f"https://arxiv.org/{format}/{base}{suffix}"
+    if len(body) > 8_000_000 or time.monotonic() >= deadline:
+        raise ArxivBudgetExceeded("source_parse_budget")
+    if format == "html":
+        try:
+            root = _HTML(body.decode("utf-8")).root
+            visible = _text(root)
+            units = [("arxiv_section", loc, text) for loc, text in _sections(root, url, ())]
+            units += [("arxiv_table", loc, text) for loc, text in _tables(root, url)]
+        except (UnicodeError, RecursionError):
+            raise ArxivError("invalid_html") from None
+        parser = {"parser": FIXED_HTML_PARSER, "parser_version": "1"}
+        headings = [_text(node) for node in root.walk() if node.tag == "h1"]
+        declared = re.findall(r"arXiv:\s*(" + re.escape(base) + r"v[1-9]\d*)", visible)
+        if declared and set(declared) != {base + suffix}:
+            raise ArxivSourceIntegrityError("paper_screen_source_version")
+        if not any(text.strip() for _, _, text in units):
+            return [], parser
+    else:
+        visible, pages, parser = bounded_pdf_pages(body, deadline=deadline)
+        units = [("arxiv_section", url + "#" + fragment, text) for fragment, text in pages.items()]
+    stamps = re.findall(r"arXiv:\s*(" + re.escape(base) + r"v[1-9]\d*)", visible)
+    if not stamps or set(stamps) != {base + suffix}:
+        raise ArxivSourceIntegrityError("paper_screen_source_version")
+    # The title's rendered spacing is an identity check, never citation normalization.
+    from sage_vllm_daily.orchestration.source_review import _fulltext_title
+
+    metadata_title = parser.get("metadata_title", "").strip()
+    if (
+        format == "html"
+        and not any(_fulltext_title(title) == _fulltext_title(heading) for heading in headings)
+    ) or (
+        format == "pdf"
+        and (
+            _fulltext_title(title) not in _fulltext_title(visible)
+            or (metadata_title and _fulltext_title(metadata_title) != _fulltext_title(title))
+        )
+    ):
+        raise ArxivSourceIntegrityError("paper_screen_fulltext_title_mismatch")
+    if time.monotonic() >= deadline:
+        raise ArxivBudgetExceeded("source_parse_budget")
+    return [_item(kind, loc, text, 1) for kind, loc, text in units if text.strip()], parser
+
+
+def fetch_fixed_version_sources(
+    arxiv_id, version, title, *, deadline, max_requests=6, client=None, pacer=None
+):
+    """Acquire exact-version HTML, then PDF, retaining real receipts for every send."""
+    base, suffix = _identity(arxiv_id, version)
+    if not suffix:
+        raise ValueError("An explicit source version is required")
+    if type(max_requests) is not int or not 1 <= max_requests <= 6:
+        raise ValueError("max_source_requests must be between 1 and 6")
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return {"items": [], "documents": [], "receipts": [], "http_requests": 0}
+    receipts, documents, items = [], [], []
+    with ArxivClient(
+        config=ArxivConfig(max_requests=max_requests, max_seconds=remaining),
+        client=client,
+        pacer=pacer,
+    ) as reader:
+        # Pacing and network timeouts share the operator's absolute deadline.
+        reader._deadline = min(reader._deadline, deadline)
+        for format in ("html", "pdf"):
+            url = f"https://arxiv.org/{format}/{base}{suffix}"
+            for attempt in range(3):
+                if reader.requests_used >= max_requests:
+                    break
+                try:
+                    reader._remaining()
+                    reader.pacer.wait(
+                        reader.config.request_interval, reader._deadline, reader.pacer.clock()
+                    )
+                except ArxivBudgetExceeded:
+                    break
+                receipt = {
+                    "requested_url": url,
+                    "final_url": None,
+                    "http_status": None,
+                    "redirects": [],
+                    "error": None,
+                    "versioned_id": base + suffix,
+                    "source_version": suffix,
+                    "body_sha256": hashlib.sha256(b"").hexdigest(),
+                    "body_bytes": 0,
+                    "received_bytes": 0,
+                    "body_complete": False,
+                    "started_at_utc": datetime.now(timezone.utc).isoformat(),
+                    "parser_version": None,
+                }
+                chunks, body, integrity_failure = [], b"", False
+                reader.requests_used += 1
+                try:
+                    request = httpx.Request(
+                        "GET",
+                        url,
+                        headers={
+                            "User-Agent": "auto-research-report/0.1 (fixed-version source)",
+                            "Accept": "text/html" if format == "html" else "application/pdf",
+                        },
+                        extensions={
+                            "timeout": httpx.Timeout(min(20, reader._remaining())).as_dict()
+                        },
+                    )
+                    with stream_before(reader._client, request, deadline) as (
+                        response,
+                        response_chunks,
+                    ):
+                        receipt.update(
+                            final_url=str(response.url), http_status=response.status_code
+                        )
+                        if (
+                            str(response.url) != url
+                            or 300 <= response.status_code < 400
+                            or response.history
+                        ):
+                            receipt["error"] = "source_redirect"
+                            integrity_failure = True
+                        for chunk in response_chunks:
+                            receipt["received_bytes"] += len(chunk)
+                            reader._remaining()
+                            reader.bytes_used += len(chunk)
+                            if reader.bytes_used > reader.config.max_bytes:
+                                raise ArxivBudgetExceeded("byte_budget")
+                            chunks.append(chunk)
+                        body = b"".join(chunks)
+                        receipt["body_complete"] = True
+                        if response.status_code != 200 and receipt["error"] is None:
+                            receipt["error"] = "http_" + str(response.status_code)
+                except httpx.HTTPError:
+                    receipt["error"] = "transport_error"
+                except ArxivBudgetExceeded as error:
+                    receipt["error"] = str(error)
+                finally:
+                    body = b"".join(chunks)
+                    receipt.update(
+                        body_sha256=hashlib.sha256(body).hexdigest(),
+                        body_bytes=len(body),
+                        finished_at_utc=datetime.now(timezone.utc).isoformat(),
+                    )
+                    receipts.append(receipt)
+                    documents.append({"format": format, "body": body, "acquisition": receipt})
+                if integrity_failure:
+                    receipt["error"] = "source_redirect"
+                    error = ArxivSourceIntegrityError("paper_screen_source_redirect")
+                    error.acquired = {
+                        "items": [],
+                        "documents": documents,
+                        "receipts": receipts,
+                        "http_requests": reader.requests_used,
+                    }
+                    raise error
+                if receipt["error"] is None:
+                    try:
+                        items, parser = parse_fixed_version_source(
+                            body,
+                            arxiv_id=base,
+                            version=suffix,
+                            title=title,
+                            format=format,
+                            deadline=deadline,
+                        )
+                        receipt["parser_version"] = parser["parser_version"]
+                        documents[-1]["parser"] = parser
+                        if items:
+                            return {
+                                "items": items,
+                                "documents": documents,
+                                "receipts": receipts,
+                                "http_requests": reader.requests_used,
+                            }
+                        receipt["error"] = "no_usable_body"
+                    except ArxivSourceIntegrityError as error:
+                        receipt["error"] = str(error)
+                        error.acquired = {
+                            "items": [],
+                            "documents": documents,
+                            "receipts": receipts,
+                            "http_requests": reader.requests_used,
+                        }
+                        raise
+                    except ArxivError as error:
+                        receipt["error"] = str(error)
+                    break
+                if receipt["error"] not in {
+                    "transport_error",
+                    "http_429",
+                    "http_500",
+                    "http_502",
+                    "http_503",
+                    "http_504",
+                }:
+                    break
+    return {
+        "items": [],
+        "documents": documents,
+        "receipts": receipts,
+        "http_requests": len(receipts),
+    }
 
 
 @dataclass(frozen=True)

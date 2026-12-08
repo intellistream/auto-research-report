@@ -75,6 +75,8 @@ def run_pipeline(
     screen_history=None,
     shortlist_high_value=False,
     paper_high_value_screen=False,
+    paper_selection_checkpoint: Path | None = None,
+    paper_selection_sha256: str | None = None,
     recheck_archived=False,
     recheck_mechanisms_enabled=False,
     select_report_body=False,
@@ -84,6 +86,47 @@ def run_pipeline(
     body_history=None,
     analysis_checkpoint: Path | None = None,
 ) -> Path:
+    if (paper_selection_checkpoint is None) != (paper_selection_sha256 is None):
+        raise ValueError("Paper selection checkpoint and SHA-256 must be provided together")
+    if paper_selection_checkpoint is not None:
+        if (
+            collection_path is None
+            or collection_request is not None
+            or collection_resume is not None
+            or not daily_report
+            or not direct_reader_writing
+            or not paper_high_value_screen
+            or synthetic
+            or snapshot_path is not None
+            or annotations_path is not None
+            or analysis_checkpoint is not None
+            or reader_checkpoint is not None
+        ):
+            raise ValueError(
+                "Paper selection consumption requires a native first-analysis daily run"
+            )
+        from sage_vllm_daily.operators.search._paper_screen_sources import (
+            make_source_snapshot_replay,
+        )
+        from sage_vllm_daily.operators.search.paper_high_value import load_normal_selection
+        from sage_vllm_daily.orchestration.source_review import (
+            _fulltext_title,
+            read_source_supplement,
+        )
+
+        def check_selection():
+            return load_normal_selection(
+                paper_selection_checkpoint,
+                paper_selection_sha256,
+                day=day,
+                collection_path=collection_path,
+                source_snapshot_replay=make_source_snapshot_replay(
+                    source_supplement_reader=read_source_supplement,
+                    title_normalizer=_fulltext_title,
+                ),
+            )[0]
+
+        paper_selection_checkpoint = check_selection()
     if paper_high_value_screen and (not daily_report or synthetic or snapshot_path is not None):
         raise ValueError("Paper high-value screening requires a production collection daily report")
     if shortlist_high_value and screen_input_policy != POLICY_V2:
@@ -377,7 +420,7 @@ def run_pipeline(
                 read_source_supplement,
             )
 
-            paper_selection_path = (
+            paper_selection_path = paper_selection_checkpoint or (
                 destination.with_name(destination.name + ".paper-screen") / "selection.json"
             )
             batches = batches.map(
@@ -390,6 +433,8 @@ def run_pipeline(
                 history_path=screen_history,
                 source_supplement_reader=read_source_supplement,
                 title_normalizer=_fulltext_title,
+                paper_selection_checkpoint=paper_selection_checkpoint,
+                paper_selection_sha256=paper_selection_sha256,
             )
         analyzed = build_analysis_stage(
             batches,
@@ -443,6 +488,8 @@ def run_pipeline(
             env.close()
     if not (destination / "manifest.json").is_file():
         raise RuntimeError("SAGE finished without a complete output manifest")
+    if paper_selection_checkpoint is not None:
+        check_selection()
     if daily_report:
         from contextlib import ExitStack
         from dataclasses import replace
@@ -511,6 +558,7 @@ def run_pipeline(
                     source_collection_path=collection_path,
                     reader_checkpoint=reader_checkpoint,
                     paper_selection_checkpoint=paper_selection_path,
+                    paper_selection_sha256=paper_selection_sha256,
                     select_report_body=select_report_body,
                     verify_reader=verify_reader,
                     compact_report=compact_report,
@@ -518,6 +566,8 @@ def run_pipeline(
                     if select_report_body
                     else None,
                 )
+            if paper_selection_checkpoint is not None:
+                check_selection()
             daily_manifest = json.loads(
                 (destination / "daily-report" / "manifest.json").read_text(encoding="utf-8")
             )

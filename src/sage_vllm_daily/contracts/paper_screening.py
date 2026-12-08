@@ -4,6 +4,8 @@ import hashlib
 import json
 import math
 import re
+import stat
+from datetime import datetime
 from pathlib import Path
 from typing import Literal, TypedDict
 from urllib.parse import unquote, urlsplit
@@ -81,7 +83,7 @@ def _mapping(value):
 
 def load_items(cards_or_path):
     if isinstance(cards_or_path, (str, Path)):
-        raw = Path(cards_or_path).read_bytes()
+        raw = _checked_path(_lexical_absolute(cards_or_path)).read_bytes()
         try:
             rows = json.loads(raw)
         except ValueError:
@@ -170,7 +172,67 @@ def billing_sum(rows):
     }
 
 
-def _validate_journal(reference, fingerprint, base, bound=None):
+def decision_from_reply(raw, cid, candidate):
+    """Replay the strict /1 output schema and the original, literal source mapping."""
+
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            _require(key not in result, "reply_schema")
+            result[key] = value
+        return result
+
+    answer = json.loads(raw, object_pairs_hook=unique_object)
+    fields = {"status", "impact", "support", "novelty", "reason", "mechanism", "boundary"}
+    _require(
+        isinstance(answer, dict) and fields <= set(answer) <= fields | {"citations"}, "reply_schema"
+    )
+    citations = answer.get("citations", [])
+    _require(isinstance(citations, list) and len(citations) <= 3, "reply_schema")
+    refs = {f"s{i}": sid for i, sid in enumerate(candidate["source_order"], 1)}
+    row = {key: answer[key] for key in fields} | {"card_id": cid, "citations": []}
+    for citation in citations:
+        _require(
+            isinstance(citation, dict) and set(citation) == {"source_ref", "quote"}, "reply_schema"
+        )
+        alias, quote = citation["source_ref"], citation["quote"]
+        _require(isinstance(alias, str) and 1 <= len(alias) <= 16 and alias.strip(), "reply_schema")
+        _require(
+            isinstance(quote, str) and 8 <= len(quote) <= 1200 and quote.strip(), "reply_schema"
+        )
+        _require(alias in refs, "citation_source")
+        sid = refs[alias]
+        start = candidate["sources"][sid].find(quote)
+        _require(start >= 0, "citation_literal")
+        row["citations"].append(
+            {
+                "source_id": sid,
+                "quote": quote,
+                "start": start,
+                "end": start + len(quote),
+                "sha256": sha(quote.encode()),
+            }
+        )
+    return validate_decision(row, candidate)
+
+
+def pending_decision(cid, *, no_material=False):
+    return {
+        "card_id": cid,
+        "status": "pending",
+        "impact": "unclear",
+        "support": "partial",
+        "novelty": "unclear",
+        "reason": "只有摘要或同版方法与验证材料不可用，保持待核。"
+        if no_material
+        else "模型回复或逐字来源绑定未通过，保留原失败记录待核。",
+        "mechanism": "现有材料尚不足以完成独立价值判断。",
+        "boundary": "保持待核，不作为排除或事实审核通过。",
+        "citations": [],
+    }
+
+
+def _validate_journal(reference, fingerprint, base, bound=None, *, candidate=None):
     _, raw = _read_ref(reference, base, bound=bound)
     journal = json.loads(raw)
     _require(
@@ -182,6 +244,24 @@ def _validate_journal(reference, fingerprint, base, bound=None):
     calls, billing = [], []
     for call in journal["calls"]:
         records = call["trace"]
+        reply_hashes = [r["reply_sha256"] for r in records if "reply_sha256" in r]
+        if reply_hashes:
+            _require(
+                isinstance(call.get("reply"), str)
+                and reply_hashes == [sha(call["reply"].encode())],
+                "journal_reply_trace",
+            )
+        _require(
+            all(
+                type(record.get("tokens", 0)) is int
+                and record.get("tokens", 0) >= 0
+                and type(record.get("elapsed_seconds", 0)) in (float, int)
+                and math.isfinite(record.get("elapsed_seconds", 0))
+                and record.get("elapsed_seconds", 0) >= 0
+                for record in records
+            ),
+            "usage_values",
+        )
         expected = {
             "tokens": sum(r.get("tokens", 0) for r in records),
             "requests": sum(r.get("kind") == "llm" for r in records),
@@ -201,6 +281,46 @@ def _validate_journal(reference, fingerprint, base, bound=None):
         calls.append(expected)
     _require(journal["usage"] == _usage_sum(calls), "journal_usage")
     _require(journal["billing"] == billing_sum(billing), "journal_billing")
+    _require(
+        journal["decision"]["status"] == "pending" or journal["usage"]["requests"] > 0,
+        "judgment_never_ran",
+    )
+    historical_ref = reference.get("candidate_inputs_ref")
+    if historical_ref is not None:
+        _, historical_raw = _read_ref(historical_ref, base, bound=bound)
+        historical = json.loads(historical_raw)
+        cid = journal["decision"]["card_id"]
+        candidate = historical["candidates"][cid]
+        _require(
+            candidate_fingerprint(
+                cid,
+                candidate,
+                historical["history_sha256"],
+                historical["model_fingerprint"],
+                policy_sha256=reference.get("candidate_policy_sha256", POLICY_SHA256),
+            )
+            == journal["fingerprint"],
+            "journal_candidate_fingerprint",
+        )
+    context = journal.get("reply_context", candidate)
+    _require(isinstance(context, dict), "journal_reply_context")
+    if candidate is not None and "reply_context" in journal:
+        _require(all(context[key] == candidate[key] for key in context), "journal_reply_context")
+    expected_decision = pending_decision(
+        journal["decision"]["card_id"],
+        no_material=not context["substantive_sources"] and not journal["calls"],
+    )
+    for call in journal["calls"]:
+        try:
+            rebuilt = decision_from_reply(call["reply"], journal["decision"]["card_id"], context)
+        except (ValueError, TypeError, KeyError):
+            if call.get("error_code") is None:
+                raise ValueError("paper_selection_journal_reply_invalid") from None
+        else:
+            expected_decision = rebuilt
+    _require(
+        canonical(journal["decision"]) == canonical(expected_decision), "journal_reply_decision"
+    )
     return journal
 
 
@@ -218,8 +338,8 @@ def collection_binding(collection_path, *, bound=None):
     if isinstance(collection_path, dict):
         bundle = collection_path.get("collection", collection_path)
         return {"payload_sha256": digest(_mapping(bundle)), "bundle": _mapping(bundle)}
-    root = Path(collection_path).resolve()
-    manifest_path = root / "manifest.json"
+    root = _checked_path(_lexical_absolute(collection_path))
+    manifest_path = _checked_path(root / "manifest.json")
     if bound is None:
         raw = manifest_path.read_bytes()
     else:
@@ -230,7 +350,7 @@ def collection_binding(collection_path, *, bound=None):
     _require("collection.json" in manifest.get("files", {}), "collection_manifest")
     contents = {}
     for name, checksum in manifest["files"].items():
-        file = (root / name).resolve()
+        file = _checked_path(root / name)
         _require(file.is_relative_to(root) and file.is_file(), "collection_path")
         _, contents[name] = _read_ref({"path": str(file), "sha256": checksum}, bound=bound)
     bundle = json.loads(contents["collection.json"])
@@ -250,6 +370,31 @@ def collection_binding(collection_path, *, bound=None):
     }
 
 
+def _lexical_absolute(value):
+    path = Path(value)
+    return path if path.is_absolute() else Path.cwd() / path
+
+
+def _checked_path(value, base=None):
+    path = Path(value)
+    relative = not path.is_absolute()
+    if relative:
+        _require(base is not None, "relative_reference")
+        path = _lexical_absolute(base) / path
+    # Keep lexical components (including a link before '..') until every parent is checked.
+    _require(
+        not any(
+            part.is_symlink() or (hasattr(part, "is_junction") and part.is_junction())
+            for part in (path, *path.parents)
+        ),
+        "reference_symlink",
+    )
+    path = path.resolve()
+    if relative:
+        _require(path.is_relative_to(Path(base).resolve()), "reference_escape")
+    return path
+
+
 def _read_ref(reference, base=None, *, bound=None):
     _require(
         isinstance(reference, dict) and set(reference) >= {"path", "sha256"}, "reference_shape"
@@ -259,16 +404,12 @@ def _read_ref(reference, base=None, *, bound=None):
         "reference_sha256",
     )
     _require(isinstance(reference["path"], str) and reference["path"], "reference_path")
-    path = Path(reference["path"])
-    if not path.is_absolute():
-        _require(base is not None, "relative_reference")
-        path = (base / path).resolve()
-        _require(path.is_relative_to(base.resolve()), "reference_escape")
+    path = _checked_path(reference["path"], base)
     if bound is not None:
         key = str(path.resolve())
         _require(bound[0].get(key) == reference["sha256"], "file_manifest_reference_missing")
         bound[1].add(key)
-    _require(not path.is_symlink() and path.is_file(), "reference_file")
+    _require(path.is_file() and stat.S_ISREG(path.stat().st_mode), "reference_file")
     raw = path.read_bytes()
     _require(sha(raw) == reference["sha256"], "reference_changed")
     return path, raw
@@ -311,6 +452,9 @@ def _verified_source_snapshot(
 ):
     _, raw = _read_ref(reference, base, bound=bound)
     snapshot = json.loads(raw)
+    _require(snapshot.get("schema_version") == "paper-screen-source-snapshot/1", "snapshot_schema")
+    if "source_version" in snapshot:
+        _require(snapshot["source_version"] == candidate["version"], "snapshot_version")
     _require(
         snapshot["card_id"] == f"arxiv:{candidate['arxiv_id']}@{candidate['version']}",
         "snapshot_identity",
@@ -367,6 +511,68 @@ def _verified_source_snapshot(
         result[sid] = item["text"]
         kinds[sid] = item["source_type"].removeprefix("arxiv_")
     return result, kinds
+
+
+def validate_material_usage(usage, candidate, base=None, *, bound=None):
+    """Check actual acquisition receipts, including unsuccessful response bodies."""
+    _require(
+        type(usage.get("http_requests", 0)) is int and usage.get("http_requests", 0) >= 0,
+        "acquisition_request_count",
+    )
+    if "acquisition_ref" not in usage:
+        return
+    _, raw = _read_ref(usage["acquisition_ref"], base, bound=bound)
+    receipts = json.loads(raw)
+    documents = usage.get("acquisition_documents", [])
+    _require(
+        isinstance(receipts, list) and len(receipts) == len(documents) == usage["http_requests"],
+        "acquisition_inventory",
+    )
+    for receipt, document in zip(receipts, documents, strict=True):
+        _, body = _read_ref(document["raw_ref"], base, bound=bound)
+        expected = (
+            f"https://arxiv.org/{document['format']}/{candidate['arxiv_id']}{candidate['version']}"
+        )
+        _require(
+            document["format"] in {"html", "pdf"}
+            and receipt == document["acquisition"]
+            and receipt["requested_url"] == expected
+            and receipt["final_url"] in {None, expected}
+            and receipt["versioned_id"] == candidate["arxiv_id"] + candidate["version"]
+            and receipt["source_version"] == candidate["version"]
+            and receipt["body_sha256"] == sha(body)
+            and receipt["body_bytes"] == len(body)
+            and receipt["redirects"] == [],
+            "acquisition_binding",
+        )
+        started, finished = (
+            datetime.fromisoformat(receipt[key]) for key in ("started_at_utc", "finished_at_utc")
+        )
+        _require(
+            started.utcoffset() is not None
+            and finished.utcoffset() is not None
+            and started <= finished,
+            "acquisition_time",
+        )
+        _require(
+            (receipt["http_status"] == 200 and receipt["error"] is None)
+            or isinstance(receipt["error"], str),
+            "acquisition_status",
+        )
+
+
+def supplement_omissions(snapshot):
+    proof = snapshot.get("original_supplement_proof", {})
+    omitted = set(proof.get("omitted_source_selections", []))
+    if "physical_page_count" in proof:
+        url = proof["acquisition"]["requested_url"]
+        selected = set(proof["selected_physical_pages"])
+        omitted.update(
+            url + f"#page={n}"
+            for n in range(1, proof["physical_page_count"] + 1)
+            if n not in selected
+        )
+    return omitted
 
 
 def validate_decision(decision, candidate):
@@ -446,7 +652,7 @@ def validate_selection(
 ):
     """Verify sealed selection inputs and locators; never re-run or change a judgment."""
     if isinstance(audit_or_path, (str, Path)):
-        path = Path(audit_or_path).resolve()
+        path = _checked_path(_lexical_absolute(audit_or_path))
         audit = json.loads(path.read_bytes())
         base = path.parent
     else:
@@ -471,7 +677,10 @@ def validate_selection(
     if isinstance(collection_path, dict):
         supplied = collection_binding(collection_path)
     else:
-        _require(Path(collection_path).resolve() == Path(archive["path"]), "archive_path_mismatch")
+        _require(
+            _checked_path(_lexical_absolute(collection_path)) == Path(archive["path"]),
+            "archive_path_mismatch",
+        )
         supplied = archive
     _require(supplied["payload_sha256"] == archive["payload_sha256"], "archive_mismatch")
     _require(audit["archive_paper_ids"] == archive["archive_paper_ids"], "archive_inventory")
@@ -509,6 +718,7 @@ def validate_selection(
         for name, checksum in reader_ref["files_sha256"].items():
             _read_ref({"path": str(root / name), "sha256": checksum}, bound=bound)
     for cid, candidate in candidates.items():
+        validate_material_usage(candidate.get("material_usage", {}), candidate, base, bound=bound)
         match = _PAPER.fullmatch(cid)
         _require(
             match
@@ -546,6 +756,31 @@ def validate_selection(
             )
             allowed.update(extra)
             kinds.update(extra_kinds)
+        supplement_omitted = set()
+        for ref in candidate.get("source_proof_refs", []):
+            _, snapshot_raw = _read_ref(ref, base, bound=bound)
+            snapshot = json.loads(snapshot_raw)
+            supplement_omitted.update(supplement_omissions(snapshot))
+        _require(
+            candidate.get("omitted_source_ids")
+            == sorted(
+                (
+                    {
+                        sid
+                        for sid in allowed
+                        if audit["mode"] == "normal" or kinds[sid] != "abstract"
+                    }
+                    - set(candidate["sources"])
+                )
+                | supplement_omitted
+            ),
+            "source_inventory_omitted",
+        )
+        _require(
+            candidate.get("substantive_sources")
+            == any(kinds.get(sid) != "abstract" for sid in candidate["sources"]),
+            "source_inventory_substantive",
+        )
         _require(
             all(
                 sid in allowed and allowed[sid] == text
@@ -587,7 +822,10 @@ def validate_selection(
         superseded_refs = row.get("superseded_usage_refs", [])
         all_paths = [ref["path"] for ref in [*prior_refs, *superseded_refs, *attempt_refs]]
         _require(len(all_paths) == len(set(all_paths)), "duplicate_usage_journal")
-        old = [_validate_journal(ref, fingerprint, base, bound=bound) for ref in prior_refs]
+        old = [
+            _validate_journal(ref, fingerprint, base, bound=bound, candidate=candidates[cid])
+            for ref in prior_refs
+        ]
         superseded = [_validate_journal(ref, None, base, bound=bound) for ref in superseded_refs]
         _require(
             all(
@@ -596,7 +834,10 @@ def validate_selection(
             ),
             "superseded_usage_identity",
         )
-        current = [_validate_journal(ref, fingerprint, base, bound=bound) for ref in attempt_refs]
+        current = [
+            _validate_journal(ref, fingerprint, base, bound=bound, candidate=candidates[cid])
+            for ref in attempt_refs
+        ]
         expected_usage = {
             "prior": _usage_sum([j["usage"] for j in [*old, *superseded]]),
             "attempt": _usage_sum([j["usage"] for j in current]),
@@ -634,6 +875,9 @@ def validate_selection(
             )
         if row["status"] != "pending":
             _require(expected_usage["cumulative"]["requests"] > 0, "judgment_never_ran")
+            _require(
+                (current[-1] if current else old[-1])["usage"]["requests"] > 0, "judgment_never_ran"
+            )
             _, final_raw = _read_ref(row["final_ref"], base, bound=bound)
             final = json.loads(final_raw)
             _require(
@@ -717,6 +961,6 @@ def selection_references(audit_or_path):
         ),
         "file_manifest_shape",
     )
-    normalized = {str(Path(path).resolve()): checksum for path, checksum in files.items()}
+    normalized = {str(_checked_path(path)): checksum for path, checksum in files.items()}
     _require(len(normalized) == len(files), "file_manifest_alias")
     return normalized

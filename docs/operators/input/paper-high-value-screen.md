@@ -65,6 +65,18 @@ v2只兼容固定v1策略下、当前来源/模型/历史未变且仍满足原�
 
 ## 示例与验证
 
+只补旧档 pending 的单次命令示例（`--model` 填旧 inputs 中封存的模型名，`--backend` 与旧路由一致）：
+
+```text
+sage-daily resolve-paper-screen-once --date YYYY-MM-DD
+  --selection-checkpoint OLD/selection.json --selection-sha256 HEX
+  --data-root DATA_ROOT --output NEW_DIRECTORY
+  --model MODEL --backend opencode-go --max-seconds 300
+  --refresh-sources missing --max-source-requests 6
+```
+
+可重复传 `--card-id ID` 指定原 pending 的唯一子集；省略时处理全部 pending。旧档完整校验后，每篇只允许一次真实请求；未收敛时输出完整 pending 档并返回 2，全部收敛返回 0。新 selection 的 attempt 是历史档案口径，本轮新增请求、来源 HTTP 与费用查看 `resolve-paper-screen-once.json`。中断后使用新的输出目录恢复；已有输出不覆盖。离线正向、篡改和费用反例见 `tests/test_resolve_paper_screen_once.py`。
+
 完整合成输入与固定模型替身由 `tests/test_paper_high_value_screen.py` 及相关筛选测试提供，覆盖真实 SAGE 接线、混合 PR/论文、引用和版本绑定、保留/排除/待核、缓存与成本、模型失败。公共案例函数为 `examples/operators/run_examples.py::paper_high_value_screen`，登记为 `PaperHighValueScreen`，可执行 `python examples/operators/run_examples.py --case PaperHighValueScreen`。CLI 的独立停点见 `tests/test_paper_screening_cli.py`，发表投影和调度恢复测试另覆盖全排论文、选中未审核论文、选择篡改及入选数量一致性。
 
 所有离线案例使用固定替身，不代表真实模型筛选质量。正式 D3 的逐篇决定必须来自实际部署算子及绑定材料，不能用 fixture、代码测试或旧来源通过回执代替。

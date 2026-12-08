@@ -621,6 +621,9 @@ def test_selection_contract_uses_configured_stdlib_source_and_bounds_all_file_re
     selection = controller.root / "selection.json"
     reference = reader / "cards.jsonl"
     value = {**audit(), "files_sha256": {str(reference): scheduler.digest(reference)}}
+    inputs = controller.root / "inputs.json"
+    write_json(inputs, {"reader_checkpoint_ref": {"path": str(reader)}})
+    value["inputs_ref"] = {"path": str(inputs), "sha256": scheduler.digest(inputs)}
     write_json(selection, value)
     kwargs = {
         "day": DAY,
@@ -656,6 +659,9 @@ def test_paper_selection_uses_active_source_replay_callback(controller, monkeypa
     selection = controller.root / "selection.json"
     reference = reader / "cards.jsonl"
     value = {**audit(), "files_sha256": {str(reference): scheduler.digest(reference)}}
+    inputs = controller.root / "inputs.json"
+    write_json(inputs, {"reader_checkpoint_ref": {"path": str(reader)}})
+    value["inputs_ref"] = {"path": str(inputs), "sha256": scheduler.digest(inputs)}
     write_json(selection, value)
     calls = []
     original_run_path = scheduler.runpy.run_path
@@ -822,4 +828,280 @@ def test_isolated_scheduler_bridge_accepts_real_sage_sealed_selection(
     assert result["mode"] == "recovery"
     assert len(result["selected_card_ids"]) == int(retain)
     assert result["usage"]["attempt"]["requests"] == 1
+    assert before == {path: path.read_bytes() for path in before}
+
+
+def resolved_normal(instance, monkeypatch):
+    import test_resolve_paper_screen_once as resolver
+
+    instance.config = replace(instance.config, source_dir=Path(__file__).resolve().parents[1])
+    old = resolver.original(
+        instance.root, monkeypatch, count=3, prs=2, pending={2: "quote"}, day=DAY
+    )
+    resolver.model(monkeypatch)
+    selection = resolver.resolve(old, instance.root)
+    value = scheduler.read_json(old)
+    proof = {
+        "path": str(old),
+        "sha256": scheduler.digest(old),
+        "mode": "normal",
+        "status": "pending",
+        "pending_card_ids": value["pending_card_ids"],
+    }
+    archive = instance.root / "collection"
+    monkeypatch.setattr(scheduler, "verified_collection", lambda *args: archive)
+    record = {
+        "resume": {},
+        "paper_selection": proof,
+        "status": "review_blocked",
+        "attempts": [],
+        "automatic_attempts": 1,
+    }
+    return record, selection, archive
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "cards_only",
+        "reader_only",
+        "analysis_only",
+        "missing_resume",
+        "normal_reader",
+        "no_proof",
+        "proof_sha",
+        "other_collection",
+        "decided_row",
+        "decided_numeric_type",
+        "pending",
+        "status",
+        "parent_as_cards",
+    ],
+)
+def test_normal_recovery_rejects_incomplete_or_unrelated_archives(controller, monkeypatch, change):
+    record, selection, archive = resolved_normal(controller, monkeypatch)
+    if change in {"cards_only", "reader_only", "analysis_only"}:
+        record["resume"] = [
+            {"cards": "unused"},
+            {"reader_checkpoint": "unused"},
+            {"analysis_checkpoint": "unused"},
+        ][["cards_only", "reader_only", "analysis_only"].index(change)]
+    elif change == "missing_resume":
+        record.pop("resume")
+    elif change == "no_proof":
+        record.pop("paper_selection")
+    elif change == "proof_sha":
+        record["paper_selection"]["sha256"] = "0" * 64
+    elif change == "other_collection":
+        import shutil
+
+        other = controller.root / "another-same-day-collection"
+        shutil.copytree(archive, other)
+        monkeypatch.setattr(scheduler, "verified_collection", lambda *args: other)
+    else:
+        value = scheduler.read_json(selection)
+        if change in {"decided_row", "decided_numeric_type"}:
+            if change == "decided_row":
+                value["decisions"][0]["reason"] = "篡改原已裁决行。"
+            else:
+                value["decisions"][0]["usage"]["attempt"]["tokens"] = float(
+                    value["decisions"][0]["usage"]["attempt"]["tokens"]
+                )
+            # Isolate inheritance from the independently tested complete validator.
+            monkeypatch.setattr(
+                scheduler,
+                "validate_paper_selection",
+                lambda path, *a, **kw: scheduler.read_json(path),
+            )
+        elif change == "pending":
+            selection = Path(record["paper_selection"]["path"])
+            value = scheduler.read_json(selection)
+        elif change == "status":
+            value["status"] = "pending"
+        else:
+            inputs_path = Path(value["inputs_ref"]["path"])
+            inputs = scheduler.read_json(inputs_path)
+            if change == "normal_reader":
+                inputs["reader_checkpoint_ref"] = {"path": "old-reader", "files_sha256": {}}
+                write_json(inputs_path, inputs)
+                value["inputs_ref"]["sha256"] = scheduler.digest(inputs_path)
+                value["files_sha256"][str(inputs_path)] = scheduler.digest(inputs_path)
+            else:
+                reader = controller.root / "old-reader"
+                reader.mkdir()
+                record["resume"] = {
+                    "cards": inputs["parent_cards_ref"]["path"],
+                    "reader_checkpoint": str(reader),
+                }
+        write_json(selection, value)
+    with pytest.raises(ValueError):
+        controller._plan(
+            DAY,
+            record,
+            controller.root / "attempt",
+            None,
+            paper_selection_checkpoint=selection,
+            paper_selection_sha256=scheduler.digest(selection),
+        )
+
+
+def test_normal_job_persists_original_proof_and_successful_retry_uses_validated_parent(
+    controller, monkeypatch
+):
+    record, selection, _ = resolved_normal(controller, monkeypatch)
+    save_retained(controller, record)
+    calls = fake_worker(controller, monkeypatch)
+    result = controller.run_once(
+        date.fromisoformat(DAY), retry=True, paper_selection_checkpoint=selection, now=NOW
+    )
+    job = scheduler.read_json(Path(result["job_file"]))
+    assert len(calls) == 1 and job["command"][2] == "run"
+    assert result["resume"] == {}
+    for owner in (job, result, result["attempts"][-1]):
+        assert owner["paper_selection_checkpoint"] == str(selection)
+        assert owner["paper_selection_sha256"] == scheduler.digest(selection)
+        assert owner["paper_selection_pending_proof"] == record["paper_selection"]
+    result["status"] = "review_ready"
+    save_retained(controller, result)
+    monkeypatch.setattr(scheduler.subprocess, "Popen", no_call)
+    repeated = controller.run_once(
+        date.fromisoformat(DAY), retry=True, paper_selection_checkpoint=selection, now=NOW
+    )
+    assert repeated["status"] == "review_ready" and len(repeated["attempts"]) == 1
+
+
+@pytest.mark.parametrize("stage", ["worker_start", "worker_finish", "reconcile"])
+def test_queued_selection_replacement_is_rejected_at_every_boundary(controller, monkeypatch, stage):
+    import io
+
+    selection = controller.root / "selection.json"
+    write_json(selection, {})
+    checksum = scheduler.digest(selection)
+    command = [
+        "python",
+        "run",
+        "--paper-selection-checkpoint",
+        str(selection),
+        "--paper-selection-sha256",
+        checksum,
+    ]
+    job_file = controller.root / "attempt/job.json"
+    job = {
+        "job_id": "queued-normal",
+        "day": DAY,
+        "data_dir": str(controller.root),
+        "command": command,
+        "paper_selection_checkpoint": str(selection),
+        "paper_selection_sha256": checksum,
+        "cwd": str(controller.config.source_dir),
+        "env_file": str(controller.config.env_file),
+        "max_log_bytes": 1000,
+        "timeout": 30,
+    }
+    write_json(job_file, job)
+    if stage == "worker_finish":
+
+        def finish(**kwargs):
+            selection.write_bytes(b"changed")
+            return 0
+
+        monkeypatch.setattr(scheduler, "private_environment", lambda _: {})
+        monkeypatch.setattr(scheduler, "process_identity", lambda _: None)
+        monkeypatch.setattr(
+            scheduler.subprocess,
+            "Popen",
+            lambda *a, **kw: SimpleNamespace(pid=1234, stdout=io.BytesIO(), wait=finish),
+        )
+    else:
+        selection.write_bytes(b"changed")
+        monkeypatch.setattr(scheduler.subprocess, "Popen", no_call)
+        monkeypatch.setattr(scheduler, "private_environment", no_call)
+    if stage == "reconcile":
+        write_json(
+            job_file.parent / "result.json",
+            {
+                "job_id": job["job_id"],
+                "day": DAY,
+                "returncode": 0,
+                "finished_at": scheduler.stamp(NOW),
+            },
+        )
+        record = {
+            **job,
+            "status": "running",
+            "attempt_dir": str(job_file.parent),
+            "output_root": str(controller.root / "output"),
+            "attempts": [{}],
+        }
+        monkeypatch.setattr(scheduler, "check_program_output", no_call)
+        controller.reconcile(record, DAY, NOW)
+        assert record["status"] == "review_blocked" and "selection changed" in record["last_error"]
+    else:
+        assert scheduler.run_worker(job_file) == 1
+        assert scheduler.read_json(job_file.parent / "result.json")["error_type"] == "ValueError"
+
+
+def test_parent_directory_symlink_is_rejected_even_inside_data_root(controller):
+    target = controller.root / "real"
+    write_json(target / "selection.json", {})
+    link = controller.root / "alias"
+    link.symlink_to(target, target_is_directory=True)
+    with pytest.raises(ValueError, match="regular"):
+        scheduler.persistent_file(link / "selection.json", controller.root)
+
+
+def test_recovery_without_original_reader_ref_is_rejected(tmp_path, monkeypatch):
+    from test_paper_publication_projection import sealed_selection
+
+    day, _, cards, archive, _, selection = sealed_selection(tmp_path, monkeypatch)
+    value = scheduler.read_json(selection)
+    inputs_path = Path(value["inputs_ref"]["path"])
+    inputs = scheduler.read_json(inputs_path)
+    inputs["reader_checkpoint_ref"] = None
+    write_json(inputs_path, inputs)
+    value["inputs_ref"]["sha256"] = scheduler.digest(inputs_path)
+    value["files_sha256"][str(inputs_path)] = scheduler.digest(inputs_path)
+    write_json(selection, value)
+    with pytest.raises(ValueError):
+        scheduler.validate_paper_selection(
+            selection,
+            cards,
+            day=str(day),
+            collection=archive,
+            reader_checkpoint=None,
+            generator_src=Path(__file__).resolve().parents[1] / "src",
+            data_root=tmp_path,
+        )
+
+
+def test_existing_cards_and_reader_complete_checkpoint_stays_on_original_assembly(
+    tmp_path, monkeypatch
+):
+    from test_paper_publication_projection import sealed_selection
+
+    day, _, cards, archive, reader, selection = sealed_selection(tmp_path, monkeypatch)
+    before = {path: path.read_bytes() for path in reader.iterdir() if path.is_file()}
+    instance = scheduler.Scheduler(
+        scheduler.Config(
+            tmp_path,
+            Path(__file__).resolve().parents[1],
+            tmp_path / "font.ttf",
+            tmp_path / "secrets.json",
+            ("python", "entrypoint.py"),
+        )
+    )
+    monkeypatch.setattr(scheduler, "verified_collection", lambda *args: archive)
+    monkeypatch.setattr(scheduler, "validate_normal_paper_recovery", no_call)
+    record = {"resume": {"cards": str(cards), "reader_checkpoint": str(reader)}}
+    command, _, phase = instance._plan(
+        str(day),
+        record,
+        tmp_path / "attempt",
+        None,
+        paper_selection_checkpoint=selection,
+        paper_selection_sha256=scheduler.digest(selection),
+    )
+    assert command[2] == "assemble-report" and phase == "assemble"
+    assert "--analysis-checkpoint" not in command and "--collect" not in command
+    assert scheduler.read_json(selection)["pending_card_ids"] == []
     assert before == {path: path.read_bytes() for path in before}
