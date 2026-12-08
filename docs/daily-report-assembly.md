@@ -130,6 +130,8 @@ assert manifest["model_calls"] == 0  # 冻结回复重放；每目标 replay_cal
 
 成功写出新目录时固定有 8 个文件：`cards.jsonl`、`reader-entries.json`、`reader-delivery.json`、`reader-receipts.json`、`publication-decisions.json`、`source-review-corrections.json`、`validate-reader-once.json`、`responses.json`。其中审计为 `validate-reader-once/1`，记录每项旧/新 Reader 与发布状态、补丁数、审核/模型/重放次数、耗时和退出原因；发布决定与不可变回执另存。旧输入和检查点不覆盖；非目标保留，不新增审核调用，旧回执仍按当前来源和最终文字重新判定可否放行。
 
+每项审计的 `normalizations` 记录三种机械兼容：无历史断言时将空 `prior_claim_reviews` 数组转为对象、删除输入回声 `review_scope`、仅将完整且无冲突的四个平铺栏位装入 `fields`。其他未知键、冲突、缺栏及不合法的历史告警消解仍严格拒绝；所有兼容结果继续经过完整合同与事实绑定门禁。`responses.json` 保留原始返回，便于重放核对。`validation_errors` 只记录脱敏的结构路径 `loc` 和错误类型 `type`，任意未知键名隐藏为 `<unknown>`；`exit_reason=invalid_review` 表示协议形状失败，事实或绑定失败保留各自原因。新建 `unverified` 回执携带当前校验器版本和真实失败原因，仍不获得发布资格；历史缺版本回执仍由 `validator_version_mismatch` 阻断。
+
 CLI 在**整批** publication 为 `ready` 时返回 **0**；`partial / blocked` 返回 **2**，仍会保存上述完整审计。配置、输入、哈希或路径预检失败也返回 **2**，但不保证有输出目录，需同时查看 stderr 和产物是否存在。API 对运行后未就绪返回 manifest，对输入/路径错误抛 `ValueError / OSError` 等异常。缺记录的非目标项不会自动通过：审计可为 `old_reader_status=missing`、`new_reader_status=unverified`、`new_status=blocked`；详见[缺记录合同](contracts/daily-report.md#单次复审与缺记录)。取得 ready 只更新检查点，之后确需最终排版时再显式组稿；该命令不发布日报。
 
 ## 输出、失败与检查边界

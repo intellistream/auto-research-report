@@ -747,3 +747,80 @@ def test_isolated_failure_replays_without_retrying_its_validator(pipeline, tmp_p
     assert json.loads((replay / "publication-decisions.json").read_bytes()) == json.loads(
         (output / "publication-decisions.json").read_bytes()
     )
+
+
+@pytest.mark.parametrize(
+    "reason,category",
+    [
+        ("format", "format"),
+        ("runtime_budget", "runtime_budget"),
+        ("number_mismatch", "fact_conflict"),
+    ],
+)
+@pytest.mark.parametrize("current", [True, False])
+def test_new_unverified_failure_reason_is_visible_but_history_never_gets_a_version(
+    reason, category, current
+):
+    native = {
+        "status": "unverified",
+        "source_sha256": reader_source_hash(SOURCES),
+        "fields_sha256": reader_source_hash(FIELDS_VALUE),
+        "reason": reason,
+    }
+    if current:
+        native["validator_version"] = READER_VALIDATOR_VERSION
+    original = copy.deepcopy(native)
+    checked = receipt_from_native(native, FIELDS_VALUE, SOURCES)
+    assert native == original and checked.status == "unverified"
+    decision = decide_publication("fresh-failure", checked, FIELDS_VALUE, SOURCES, failure=reason)
+    assert decision.status != "ready"
+    if current:
+        assert checked.validator_version == READER_VALIDATOR_VERSION
+        assert reason in decision.reasons and decision.reasons.count(reason) == 1
+        assert category in decision.categories
+        assert "validator_version_mismatch" not in decision.reasons
+    else:
+        assert checked.validator_version == ""
+        assert decision.reasons == ("validator_version_mismatch",)
+
+
+def test_repeated_format_diagnostics_are_deduplicated_without_clearing_the_block():
+    checked = receipt()
+    diagnostic = map_diagnostic("format")
+    checked = checked.model_copy(update={"diagnostics": (diagnostic, diagnostic)})
+    decision = decide_publication("bad-format", checked, FIELDS_VALUE, SOURCES, failure="format")
+    assert decision.status == "blocked"
+    assert decision.reasons == ("format",) and decision.categories == (DiagnosticCategory.FORMAT,)
+
+
+def test_new_orchestration_adapter_failure_gets_current_bound_unverified_receipt(
+    pipeline, tmp_path
+):
+    source, archive, cards, generator = pipeline()
+
+    class Malformed(generator):
+        def audit_reader_entry(self, card_id, fields, sources):
+            final, native = super().audit_reader_entry(card_id, fields, sources)
+            native["status"] = "unverified"
+            native["upstream_resolutions"] = [{"unexpected": "malformed"}]
+            return final, native
+
+    output = run_daily_report(
+        source,
+        tmp_path / "fresh-adapter-failure",
+        Malformed(),
+        day=DAY,
+        source_collection_path=archive,
+        direct_reader_writing=True,
+        isolate_reader_failures=True,
+    )
+    saved = json.loads((output / "reader-receipts.json").read_bytes())[cards[0].card_id]
+    assert (
+        saved["status"] == "unverified" and saved["validator_version"] == READER_VALIDATOR_VERSION
+    )
+    assert saved["source_hash"] and saved["fields_hash"]
+    issue = json.loads((output / "publication-decisions.json").read_bytes())
+    assert not issue["ready_items"]
+    decisions = issue["blocked_items"] + issue["expert_required_items"] + issue["retryable_items"]
+    assert len(decisions) == 1 and "format" in decisions[0]["reasons"]
+    assert "validator_version_mismatch" not in decisions[0]["reasons"]

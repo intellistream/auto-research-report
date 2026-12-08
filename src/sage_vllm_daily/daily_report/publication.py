@@ -39,6 +39,11 @@ class Diagnostic(FrozenContract):
 
 _CATEGORIES = {
     "format": DiagnosticCategory.FORMAT,
+    "reader_review_wire_shape": DiagnosticCategory.FORMAT,
+    "reader_review_protocol": DiagnosticCategory.FORMAT,
+    "reader_review_rate_limited": DiagnosticCategory.RUNTIME_BUDGET,
+    "reader_review_model_unavailable": DiagnosticCategory.RUNTIME_BUDGET,
+    "reader_fields_or_sources_missing": DiagnosticCategory.EVIDENCE_GAP,
     "binding": DiagnosticCategory.BINDING,
     "unanchored_repair": DiagnosticCategory.BINDING,
     "no_progress": DiagnosticCategory.BINDING,
@@ -320,7 +325,7 @@ def decide_publication(
         return PublicationDecision(
             item_id=item_id,
             status=status,
-            reasons=tuple(reasons),
+            reasons=tuple(dict.fromkeys(reasons)),
             categories=tuple(dict.fromkeys(categories)),
             unresolved_alert_ids=tuple(unresolved),
         )
@@ -538,6 +543,8 @@ def receipt_from_native(native, fields, sources, *, upstream_card=None) -> Reade
     # Rebind only absent locators on a copy. Existing offsets are checked by the
     # native replay and contract guards; they are never silently relocated.
     native = copy.deepcopy(native)
+    if native.get("status") == "unverified" and native.get("reason"):
+        diagnostics.append(map_diagnostic(native["reason"]))
     rows = [*native.get("fields", {}).values(), *native.get("key_facts", ())]
     rows += [
         anchor for row in native.get("key_facts", ()) for anchor in row.get("display_anchors", ())
@@ -644,5 +651,5 @@ def receipt_from_native(native, fields, sources, *, upstream_card=None) -> Reade
             AlertResolution.model_validate(row) for row in native.get("upstream_resolutions", ())
         ),
         upstream_card_json=_card_json(upstream_card),
-        diagnostics=tuple(diagnostics),
+        diagnostics=tuple(dict.fromkeys(diagnostics)),
     )

@@ -3778,6 +3778,62 @@ def test_reader_rejects_a_boundary_that_only_refers_to_unspecified_source_condit
     )
 
 
+@pytest.mark.parametrize(
+    "failure", ["wire_shape", "invalid_json", "model", "rate_limit", "budget", "fact"]
+)
+def test_new_generator_failure_receipts_keep_version_and_precise_cause(monkeypatch, failure):
+    from test_reader_publication import FIELDS_VALUE, SOURCES
+
+    from sage_vllm_daily.agents.harness import (
+        BudgetExceeded,
+        HarnessError,
+        ModelRateLimited,
+        _InvalidFinalJSON,
+    )
+    from sage_vllm_daily.daily_report.publication import (
+        READER_VALIDATOR_VERSION,
+        decide_publication,
+        receipt_from_native,
+    )
+    from sage_vllm_daily.daily_report.reader_delivery import ReaderReviewProtocol
+
+    generator = ModelGenerator(None)
+    errors = {
+        "invalid_json": _InvalidFinalJSON(),
+        "model": HarnessError(),
+        "rate_limit": ModelRateLimited(),
+        "budget": BudgetExceeded("tokens", {}),
+        "fact": ReaderReviewProtocol("number_mismatch"),
+    }
+
+    def generate(*args, **kwargs):
+        if failure == "wire_shape":
+            return json.dumps({"fields": [], "key_facts": []})
+        raise errors[failure]
+
+    monkeypatch.setattr(generator, "_generate", generate)
+    final, native = generator.audit_reader_entry("new-day-failure", dict(FIELDS_VALUE), SOURCES)
+    expected = {
+        "wire_shape": ("reader_review_wire_shape", "format"),
+        "invalid_json": ("reader_review_protocol", "format"),
+        "model": ("reader_review_model_unavailable", "runtime_budget"),
+        "rate_limit": ("reader_review_rate_limited", "runtime_budget"),
+        "budget": ("runtime_budget", "runtime_budget"),
+        "fact": ("number_mismatch", "fact_conflict"),
+    }
+    reason, category = expected[failure]
+    assert native["status"] == "unverified" and native["reason"] == reason
+    assert native["validator_version"] == READER_VALIDATOR_VERSION
+    checked = receipt_from_native(native, final, SOURCES)
+    decision = decide_publication("new-day-failure", checked, final, SOURCES)
+    assert (
+        decision.status != "ready"
+        and reason in decision.reasons
+        and category in decision.categories
+    )
+    assert "validator_version_mismatch" not in decision.reasons
+
+
 def test_reader_keeps_question_counts_separate_from_performance_units():
     from sage_vllm_daily.daily_report.reader import reader_field_issue
 
