@@ -7,7 +7,15 @@ from typing import Protocol
 
 from pydantic import ValidationError
 
-from sage_vllm_daily.agents.harness import Budget, HarnessError, LLMClient, ModelRateLimited
+from sage_vllm_daily.agents.harness import (
+    Budget,
+    BudgetExceeded,
+    HarnessError,
+    LLMClient,
+    ModelRateLimited,
+    _InvalidFinalJSON,
+    _OutputTruncated,
+)
 from sage_vllm_daily.agents.tools import untrusted_source
 from sage_vllm_daily.contracts.daily_report import Group, GroupReply
 from sage_vllm_daily.daily_report.assembly import (
@@ -30,6 +38,7 @@ from sage_vllm_daily.daily_report.prose import (
     validate_effect_selection,
     validate_entry_prose,
 )
+from sage_vllm_daily.daily_report.publication import READER_VALIDATOR_VERSION
 
 _MEASUREMENT_IN_SUMMARY = re.compile(
     r"(?:\d+(?:\.\d+)?|[零一二两三四五六七八九十百千万亿点]+|[个十百千万]位数|[数几][十百千万亿]?)\s*"
@@ -1161,6 +1170,7 @@ class ModelGenerator:
         def unverified(draft, reason):
             return {
                 "status": "unverified",
+                "validator_version": READER_VALIDATOR_VERSION,
                 "source_sha256": reader_source_hash(source_texts),
                 "fields_sha256": reader_source_hash(draft),
                 "reason": reason,
@@ -1404,11 +1414,15 @@ class ModelGenerator:
                         {row["type"] for row in error.errors(include_input=False)}
                     ),
                 }
+            except (BudgetExceeded, _OutputTruncated):
+                return unverified(draft, "runtime_budget")
+            except _InvalidFinalJSON:
+                return unverified(draft, "reader_review_protocol")
             except HarnessError as error:
                 reason = (
                     "reader_review_rate_limited"
                     if isinstance(error, ModelRateLimited)
-                    else "reader_review_protocol"
+                    else "reader_review_model_unavailable"
                 )
                 return unverified(draft, reason)
             except ValueError:

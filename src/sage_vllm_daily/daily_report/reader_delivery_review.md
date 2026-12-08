@@ -20,6 +20,6 @@ display_passages 给出了实际稿件各句的 d 编号。结果选择 effects_
 
 返回一个 JSON 对象，fields 下恰好有 title_zh、problem、optimization、effects_and_limits。每栏值的格式是 {"ok":true,"note":"","citations":["p1"]}。citations 只填 sources 中的段落编号，程序回填原文。通过须引用支撑动作或结果的段落。拒绝时 note 用一两句话说明具体修法，有修订依据时也给编号。key_facts 是 1 到 3 项，每项形如 {"kind":"result","present":true,"fact":"中文概括该结果和条件","display_refs":["d5"],"citations":["p2"]}。恰好一项 result，其余为 boundary。缺漏或错归因时 present=false，display_refs 为空数组。note 和 fact 分别至多 400 和 300 字。只输出 JSON。
 
-如果输入有 required_key_facts，key_facts 逐项检查这些必保事实，回执中的 kind 和 fact 逐字保留输入。每项重新选择真实原文编号，并核对稿件是否表达了对应结果及条件，不能换成另一项结果。缺失仍须返回该项并标 present=false。此时条数与 required_key_facts 相同。review_scope 为 source_plan 时，必保事实来自单独读原文的一轮。为 prior_reader_review 时，必保事实来自前次核对所绑定的同一份原文。两种范围都要检查四个栏位的事实、表达和其他影响结论的错漏，有问题的栏位应给出具体修改意见。
+如果输入有非空 required_key_facts，key_facts 逐项检查这些必保事实，回执中的 kind 和 fact 逐字保留输入。每项重新选择真实原文编号，并核对稿件是否表达了对应结果及条件，不能换成另一项结果。缺失仍须返回该项并标 present=false。此时条数与 required_key_facts 相同。review_scope 仅是输入上下文说明，严禁在输出 JSON 的 review 中回传 review_scope 键，也不应在普通读者核对对象中返回该键。review_scope 为 source_plan 时，必保事实来自单独读原文的一轮。为 prior_reader_review 时，必保事实来自前次核对所绑定的同一份原文。两种范围都要检查四个栏位的事实、表达和其他影响结论的错漏，有问题的栏位应给出具体修改意见。
 
 区分代码实现、测试覆盖和实际运行记录。新增用例、断言或预期输出只能说明检查什么，单凭这些不能写测试已经通过或结果已经一致。原文明确记录测试结果时照实核对。按原文核对数量与分组之间的关系，注明是同一组数据和比较基准；数字各自出现不能证明稿件中的关系成立。

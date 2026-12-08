@@ -23,7 +23,7 @@ from sage_vllm_daily.daily_report.publication import (
     upstream_history_hash,
 )
 from sage_vllm_daily.daily_report.reader import FIELDS, reader_source_hash
-from sage_vllm_daily.daily_report.reader_once import validate_reader_once
+from sage_vllm_daily.daily_report.reader_once import ReaderOnceReply, validate_reader_once
 from sage_vllm_daily.retrieval.contracts import Window
 from sage_vllm_daily.schemas import ReviewIssue, ReviewVerdict
 
@@ -658,3 +658,341 @@ def test_unusable_target_placement_is_dropped_without_model_stage(dataset):
         "placement" not in json.loads((data.output / "reader-delivery.json").read_bytes())[identity]
     )
     assert result["model_calls"] == 0
+
+
+def reshape_reply(reply, shape):
+    review = reply["review"]
+    if "empty" in shape:
+        review["prior_claim_reviews"] = []
+    if "scope" in shape:
+        review["review_scope"] = "source_plan"
+    if "flat" in shape:
+        review.update(review.pop("fields"))
+
+
+# Shape-only summaries of all 32 parseable contract failures, plus the passing
+# #71323 control. Facts and source text are synthetic, not copied private data.
+@pytest.mark.parametrize(
+    "case,shape,unresolved,extra",
+    [
+        ("vllm-67084", "empty", False, None),
+        ("vllm-71323", "canonical", False, None),
+        ("ascend-23211", "empty", False, None),
+        ("vllm-71155", "scope", False, None),
+        ("vllm-53273", "empty", True, None),
+        ("vllm-63729", "empty", True, None),
+        ("vllm-63985", "empty", True, "field"),
+        ("vllm-64878", "empty", True, None),
+        ("vllm-65690", "empty", True, None),
+        ("vllm-66562", "empty-flat", True, None),
+        ("vllm-66792", "empty", True, None),
+        ("vllm-67392", "empty-flat", True, None),
+        ("vllm-67891", "empty", True, "linked_fields"),
+        ("vllm-68038", "empty", True, None),
+        ("vllm-68845", "empty", True, None),
+        ("vllm-69020", "scope", True, None),
+        ("vllm-69369", "empty", True, None),
+        ("vllm-69422", "empty", True, None),
+        ("vllm-69521", "empty-scope", True, None),
+        ("vllm-69998", "empty-flat", True, None),
+        ("vllm-70052", "empty", True, None),
+        ("vllm-70564", "empty", True, None),
+        ("vllm-70775", "empty", True, None),
+        ("vllm-71023", "empty", True, None),
+        ("vllm-71039", "empty", True, None),
+        ("vllm-71076", "empty-flat", True, None),
+        ("vllm-71358", "scope", True, None),
+        ("vllm-71368", "empty-scope", True, None),
+        ("vllm-71384", "empty", True, None),
+        ("vllm-71498", "empty", True, None),
+        ("ascend-16145", "empty", True, "link"),
+        ("ascend-23401", "empty", True, None),
+        ("ascend-24311", "empty", True, None),
+    ],
+    ids=lambda value: value if isinstance(value, str) and "-" in value else None,
+)
+def test_observed_reply_shape_matrix(dataset, case, shape, unresolved, extra):
+    data = dataset(1, 1)
+    identity = data.targets[0]
+    reply = data.frozen["entries"][identity]["reply"]
+    reshape_reply(reply, shape)
+    if unresolved:
+        reply["upstream_resolutions"][0]["status"] = "unresolved"
+    if extra:
+        reply["upstream_resolutions"][0][extra] = "effects_and_limits"
+    before = copy.deepcopy(reply)
+    result = run(data)
+    row = result["items"][identity]
+    assert row["model_calls"] == 0 and row["replay_calls"] == 1
+    assert row["normalizations"] == [
+        code
+        for part, code in [
+            ("empty", "empty_prior_claim_reviews_object"),
+            ("scope", "removed_review_scope_echo"),
+            ("flat", "wrapped_display_fields"),
+        ]
+        if part in shape
+    ]
+    assert (row["new_status"] == "ready") == (not unresolved and not extra), case
+    if extra:
+        assert row["exit_reason"] == "invalid_review"
+        assert {e["type"] for e in row["validation_errors"]} == {"extra_forbidden"}
+    else:
+        assert row["validation_errors"] == []
+        if unresolved:
+            assert "upstream_alert_unresolved:review:1:stop" in row["reasons"]
+    saved = json.loads((data.output / "responses.json").read_bytes())
+    assert saved["entries"][identity]["reply"] == before == reply
+
+
+@pytest.mark.parametrize("shape", ["empty", "scope", "flat", "empty-scope-flat"])
+@pytest.mark.parametrize("status", ["unresolved", "still_applicable"])
+def test_shape_normalization_never_resolves_historical_alerts(dataset, shape, status):
+    data = dataset(1, 1)
+    identity = data.targets[0]
+    reply = data.frozen["entries"][identity]["reply"]
+    reshape_reply(reply, shape)
+    for row in reply["upstream_resolutions"]:
+        row["status"] = status
+    result = run(data)
+    row = result["items"][identity]
+    assert row["normalizations"] and not row["validation_errors"]
+    assert row["new_reader_status"] == "verified" and row["new_status"] == "expert_required"
+    assert sum(r.startswith("upstream_alert_unresolved:") for r in row["reasons"]) == 2
+
+
+@pytest.mark.parametrize("value", [[], None, "missing"])
+def test_nonempty_prior_claims_require_complete_object(dataset, value):
+    data = dataset(1, 1)
+    identity = data.targets[0]
+    data.delivery[identity]["receipt"]["fields"]["effects_and_limits"].update(
+        ok=False, note="「接收端可以直接复用已有缓存块。」的适用条件未核实。"
+    )
+    write_json(data.checkpoint / "reader-delivery.json", data.delivery)
+    review = data.frozen["entries"][identity]["reply"]["review"]
+    if value != "missing":
+        review["prior_claim_reviews"] = value
+    result = run(data)
+    row = result["items"][identity]
+    assert row["new_status"] != "ready" and row["normalizations"] == []
+    assert row["exit_reason"] == (
+        "reader_review_prior_claims_missing_or_extra" if value == "missing" else "invalid_review"
+    )
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "conflicting_fields",
+        "partial_flat",
+        "unknown_flat",
+        "unknown_review",
+        "unknown_nested",
+        "unknown_outer",
+    ],
+)
+def test_unknown_or_conflicting_shapes_still_fail_strict_contract(dataset, fault):
+    data = dataset(1, 1)
+    identity = data.targets[0]
+    reply = data.frozen["entries"][identity]["reply"]
+    review = reply["review"]
+    review["review_scope"] = "source_plan"
+    if fault == "conflicting_fields":
+        review.update(copy.deepcopy(review["fields"]))
+    elif fault in {"partial_flat", "unknown_flat"}:
+        reshape_reply(reply, "flat")
+        if fault == "partial_flat":
+            review.pop("problem")
+        else:
+            review["arbitrary"] = "not allowed"
+    elif fault == "unknown_review":
+        review["arbitrary"] = "not allowed"
+    elif fault == "unknown_nested":
+        review["fields"]["problem"]["arbitrary"] = "not allowed"
+    else:
+        reply["arbitrary"] = "not allowed"
+    result = run(data)
+    row = result["items"][identity]
+    assert row["normalizations"] == ["removed_review_scope_echo"]
+    assert row["exit_reason"] == "invalid_review" and row["new_status"] != "ready"
+    assert "extra_forbidden" in {error["type"] for error in row["validation_errors"]}
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "field",
+        "link",
+        "linked_fields",
+        "alert_id",
+        "status",
+        "basis",
+        "missing_checks",
+        "foreign_check",
+        "empty_checks",
+    ],
+)
+def test_upstream_resolution_contract_and_binding_are_never_repaired(dataset, fault):
+    data = dataset(1, 1)
+    identity = data.targets[0]
+    reply = data.frozen["entries"][identity]["reply"]
+    reshape_reply(reply, "empty-scope-flat")
+    resolution = reply["upstream_resolutions"][0]
+    if fault in {"field", "link", "linked_fields"}:
+        resolution[fault] = ["field:problem"]
+    elif fault in {"alert_id", "status", "basis"}:
+        resolution[fault] = "fabricated"
+    elif fault == "missing_checks":
+        resolution.pop("claim_check_ids")
+    elif fault == "foreign_check":
+        resolution["claim_check_ids"] = ["fact:999"]
+    else:
+        resolution["claim_check_ids"] = []
+    result = run(data)
+    row = result["items"][identity]
+    assert len(row["normalizations"]) == 3 and row["new_status"] != "ready"
+    if fault in {"field", "link", "linked_fields", "status", "basis"}:
+        assert row["validation_errors"] and row["exit_reason"] == "invalid_review"
+    else:
+        assert not row["validation_errors"]
+        assert any("upstream_" in reason for reason in row["reasons"])
+
+
+@pytest.mark.parametrize("shape", ["empty", "scope", "flat", "empty-scope-flat"])
+@pytest.mark.parametrize(
+    "fault",
+    ["number_single", "number_multi", "hardware_single", "hardware_multi", "result_cross_field"],
+)
+def test_normalized_all_true_reviews_still_run_every_fact_and_binding_guard(dataset, shape, fault):
+    from test_reader_multispan import pr67353
+
+    data = dataset(1, 1)
+    identity = data.targets[0]
+    fields, sources, _, review = pr67353()
+    if fault.startswith("number"):
+        fields["effects_and_limits"] = fields["effects_and_limits"].replace("1.75", "0.75")
+    elif fault.startswith("hardware"):
+        fields["effects_and_limits"] = fields["effects_and_limits"].replace("A100", "B300")
+    else:
+        review["key_facts"][0].update(display_refs=["d5", "d6"], citations=["p1", "p2"])
+    if fault.endswith("multi"):
+        review["key_facts"][1].update(
+            display_refs=["d5", "d6"], display_bindings=[], citations=["p1", "p2"]
+        )
+    data.sources[identity] = sources
+    data.drafts[identity]["source_sha256"] = reader_source_hash(sources)
+    write_json(data.checkpoint / "reader-entries.json", data.drafts)
+    data.corrections[identity].update(source_hash=reader_source_hash(sources), fields=fields)
+    entry = data.frozen["entries"][identity]
+    entry.update(source_hash=reader_source_hash(sources), fields_hash=reader_source_hash(fields))
+    entry["reply"]["review"] = review
+    reshape_reply(entry["reply"], shape)
+    result = run(data)
+    row = result["items"][identity]
+    assert row["normalizations"] and row["validation_errors"] == []
+    assert row["new_status"] != "ready"
+    assert row["exit_reason"] == (
+        "number_mismatch"
+        if fault.startswith("number")
+        else "fact_conflict"
+        if fault.startswith("hardware")
+        else "reader_review_disjoint_display_spans"
+    )
+    assert "format" not in row["reasons"]
+
+
+def test_invalid_review_diagnostics_only_store_redacted_paths_and_types(dataset):
+    data = dataset(1, 1)
+    identity = data.targets[0]
+    reply = data.frozen["entries"][identity]["reply"]
+    sentinel = "synthetic-private-sentinel"
+    reply["review"][sentinel] = {"source_text": sentinel}
+    reply["review"]["fields"]["problem"]["ok"] = sentinel
+    result = run(data)
+    row = result["items"][identity]
+    assert row["exit_reason"] == "invalid_review"
+    assert row["validation_errors"] == [
+        {"loc": ["review", "fields", "problem", "ok"], "type": "bool_type"},
+        {"loc": ["review", "<unknown>"], "type": "extra_forbidden"},
+    ]
+    assert sentinel not in json.dumps(row)
+    assert row["reasons"].count("format") == 1
+    receipts = json.loads((data.output / "reader-receipts.json").read_bytes())
+    assert [d["code"] for d in receipts[identity]["diagnostics"]].count("format") == 1
+
+
+@pytest.mark.parametrize("with_context", [False, True])
+def test_prompt_has_valid_complete_example_and_only_nonempty_optional_inputs(dataset, with_context):
+    data = dataset(1, 1)
+    identity = data.targets[0]
+    if with_context:
+        data.delivery[identity]["receipt"]["fields"]["effects_and_limits"].update(
+            ok=False, note="「接收端可以直接复用已有缓存块。」的适用条件未核实。"
+        )
+        data.delivery[identity]["receipt"]["key_facts"][0].update(
+            present=False, display_field=None, display_quote=None
+        )
+        write_json(data.checkpoint / "reader-delivery.json", data.delivery)
+    else:
+        # A new review without any previous facts to retain.
+        data.delivery[identity].pop("receipt")
+        write_json(data.checkpoint / "reader-delivery.json", data.delivery)
+    calls = []
+    with mock_client(data.replies, calls) as client:
+        run(data, client=client)
+    messages = calls[0][1]["messages"]
+    system = messages[0]["content"]
+    start = system.index('{"review":')
+    example, _ = json.JSONDecoder().raw_decode(system[start:])
+    checked = ReaderOnceReply.model_validate(example)
+    assert set(checked.review.fields) == set(FIELDS)
+    assert isinstance(example["review"]["prior_claim_reviews"], dict)
+    assert bool(example["review"]["prior_claim_reviews"]) == with_context
+    assert set(example["upstream_resolutions"][0]) == {
+        "alert_id",
+        "status",
+        "basis",
+        "claim_check_ids",
+        "reason",
+    }
+    assert checked.upstream_resolutions[0].claim_check_ids
+    user = messages[1]["content"]
+    assert ('"prior_claims"' in user) == with_context
+    assert ('"required_key_facts"' in user) == with_context
+    assert ("Return review.prior_claim_reviews as an object" in system) == with_context
+    assert ("Return every required_key_facts item" in system) == with_context
+    assert all(
+        f'"{key}"' in user
+        for key in [
+            "fields",
+            "sources",
+            "display_passages",
+            "upstream_alerts",
+            "upstream_history_hash",
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    "error_code,category",
+    [
+        ("invalid_review", "format"),
+        ("model_unavailable", "runtime_budget"),
+        ("budget_exhausted", "runtime_budget"),
+    ],
+)
+def test_new_failed_one_shot_receipts_keep_version_and_real_failure(dataset, error_code, category):
+    data = dataset(1, 1)
+    identity = data.targets[0]
+    entry = data.frozen["entries"][identity]
+    entry.pop("reply")
+    entry["error_code"] = error_code
+    result = run(data, day=date(2026, 12, 7))
+    row = result["items"][identity]
+    native = json.loads((data.output / "reader-delivery.json").read_bytes())[identity]["receipt"]
+    assert (
+        native["status"] == "unverified" and native["validator_version"] == READER_VALIDATOR_VERSION
+    )
+    assert native["reason"] == category
+    assert category in row["reasons"] and "validator_version_mismatch" not in row["reasons"]
+    assert row["new_status"] != "ready"

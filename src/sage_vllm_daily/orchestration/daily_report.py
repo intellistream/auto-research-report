@@ -21,8 +21,8 @@ from sage_vllm_daily.daily_report.diagram import (
 )
 from sage_vllm_daily.daily_report.generation import ModelGenerator, ReportModelUnavailable
 from sage_vllm_daily.daily_report.publication import (
+    READER_VALIDATOR_VERSION,
     ReaderReceipt,
-    map_diagnostic,
     project_candidate_outcomes,
     receipt_from_native,
 )
@@ -868,8 +868,17 @@ def run_daily_report(
                         receipt, final, sources, upstream_card=original_cards.get(card_id)
                     )
                 except (KeyError, TypeError, ValueError):
-                    publication_receipts[card_id] = ReaderReceipt(
-                        status="unverified", diagnostics=(map_diagnostic("format"),)
+                    publication_receipts[card_id] = receipt_from_native(
+                        {
+                            "status": "unverified",
+                            "validator_version": READER_VALIDATOR_VERSION,
+                            "source_sha256": reader_source_hash(sources),
+                            "fields_sha256": reader_source_hash(final),
+                            "reason": "format",
+                        },
+                        final,
+                        sources,
+                        upstream_card=original_cards.get(card_id),
                     )
                 previous = cached_reviews.get(card_id)
                 placement = previous.get("placement") if isinstance(previous, dict) else None

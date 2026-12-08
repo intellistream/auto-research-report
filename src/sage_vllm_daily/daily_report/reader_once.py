@@ -10,7 +10,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 import httpx
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from sage_vllm_daily.agents.harness import (
     ISOLATION_PROMPT,
@@ -30,7 +30,6 @@ from sage_vllm_daily.daily_report.publication import (
     ReaderReceipt,
     aggregate_publication,
     decide_publication,
-    map_diagnostic,
     receipt_from_native,
     upstream_alerts,
     upstream_history_hash,
@@ -61,6 +60,109 @@ class ReaderOnceReply(Contract):
     review: ReaderReview
     upstream_history_hash: str
     upstream_resolutions: list[AlertResolution] = Field(default_factory=list)
+
+
+def _normalize_reply(reply, *, expected_prior_claims):
+    """Only repair known wire shapes; keep the original replay response intact."""
+    reply = copy.deepcopy(reply)
+    changes = []
+    review = reply.get("review") if isinstance(reply, dict) else None
+    if not isinstance(review, dict):
+        return reply, changes
+    if not expected_prior_claims and review.get("prior_claim_reviews") == []:
+        review["prior_claim_reviews"] = {}
+        changes.append("empty_prior_claim_reviews_object")
+    if "review_scope" in review:
+        del review["review_scope"]
+        changes.append("removed_review_scope_echo")
+    flat_fields = set(FIELDS) & review.keys()
+    if (
+        "fields" not in review
+        and flat_fields == set(FIELDS)
+        and review.keys() <= (set(ReaderReview.model_fields) | set(FIELDS))
+    ):
+        review["fields"] = {key: review.pop(key) for key in FIELDS}
+        changes.append("wrapped_display_fields")
+    return reply, changes
+
+
+def _validation_errors(error):
+    """Persist schema paths and types only, redacting arbitrary echoed key names."""
+    schema = ReaderOnceReply.model_json_schema()
+    safe_keys = set(FIELDS) | {"field", "link", "linked_fields"}
+    for definition in [schema, *schema.get("$defs", {}).values()]:
+        safe_keys.update(definition.get("properties", {}))
+    return [
+        {
+            "loc": [
+                part if isinstance(part, int) or part in safe_keys else "<unknown>"
+                for part in row["loc"]
+            ],
+            "type": row["type"],
+        }
+        for row in error.errors(include_input=False, include_context=False, include_url=False)
+    ]
+
+
+def _reply_instruction(card, *, prior_claims, required):
+    example = {
+        "review": {
+            "fields": {key: {"ok": True, "note": "", "citations": ["p1"]} for key in FIELDS},
+            "key_facts": [
+                {
+                    "kind": "result",
+                    "present": True,
+                    "fact": "该结果及其条件。",
+                    "display_refs": ["d4"],
+                    "citations": ["p1"],
+                }
+            ],
+            "prior_claim_reviews": {
+                "r1": {"disposition": "corrected", "display_ref": "d4", "citations": ["p1"]}
+            }
+            if prior_claims
+            else {},
+        },
+        "upstream_history_hash": upstream_history_hash(card),
+        "upstream_resolutions": [
+            {
+                "alert_id": "INPUT_ALERT_ID",
+                "status": "resolved_by_reader_evidence",
+                "basis": "reader_evidence",
+                "claim_check_ids": ["field:" + key for key in FIELDS],
+                "reason": "当前证据逐栏支持更正后的断言，且已逐项核对该告警。",
+            }
+        ],
+    }
+    instruction = (
+        "\nReturn the complete ReaderOnceReply JSON object in this example, replacing all "
+        "sample facts, passage IDs and alert IDs with actual input values:\n"
+        + json.dumps(example, ensure_ascii=False)
+        + "\nreview.fields must contain exactly title_zh, problem, optimization, effects_and_limits. "
+        "review_scope is input context only; never return it in review. "
+        "Review every upstream_alert independently; never auto-clear alerts or invent alert IDs. "
+        "If there are no alerts, upstream_resolutions must be []. Each resolution allows only "
+        "alert_id, status, basis, claim_check_ids, reason. Status must be "
+        "resolved_by_reader_evidence, still_applicable, or unresolved; basis must be "
+        "reader_evidence or not_in_display. resolved_by_reader_evidence requires a nonempty "
+        "reason and claim_check_ids bound to existing supported checks in this review: "
+        "field:title_zh, field:problem, field:optimization, field:effects_and_limits, fact:1 etc. "
+        "Do not substitute field, link, or linked_fields for claim_check_ids. The example's "
+        "resolved status is not a default verdict. Cite exact current evidence. For failed "
+        "fields set diagnostic_code to fact_conflict/number_mismatch for hardware or numeric "
+        "errors, or evidence_gap/binding/format as applicable. Do not edit prose or request tools."
+    )
+    if prior_claims:
+        instruction += (
+            " Return review.prior_claim_reviews as an object keyed by every supplied r ID, "
+            'never an array: {"r1":{"disposition":"removed"}} or '
+            '{"r1":{"disposition":"corrected","display_ref":"d4","citations":["p1"]}}. '
+            "disposition is removed, corrected, or retained. Removal means the assertion is "
+            "gone, not rephrased; corrected assertions require current source evidence."
+        )
+    if required:
+        instruction += " Return every required_key_facts item with kind and fact verbatim."
+    return instruction
 
 
 def _unique_object(pairs):
@@ -292,20 +394,6 @@ def validate_reader_once(
     result_receipts = copy.deepcopy(saved_receipts)
     decisions, audit, replay_entries = {}, {}, {}
     template = Path(__file__).with_name("reader_delivery_review.md").read_text(encoding="utf-8")
-    instruction = (
-        '\nReturn {"review": <the reader review object>, "upstream_history_hash": <input hash>, '
-        '"upstream_resolutions": [<alert_id, status, basis, claim_check_ids, reason>]} instead. '
-        "Review every upstream_alert independently; never auto-clear alerts. Status is "
-        "resolved_by_reader_evidence, still_applicable, or unresolved; basis is reader_evidence "
-        "or not_in_display. Link supported field:title_zh/field:problem/field:optimization/"
-        "field:effects_and_limits or fact:1 etc. Cite exact current evidence. For failed fields "
-        "set diagnostic_code to fact_conflict/number_mismatch for hardware or numeric errors, "
-        "or evidence_gap/binding/format as applicable. Do not edit prose or request tools."
-        " If prior_claims are supplied, return review.prior_claim_reviews for every r ID: "
-        '{"disposition":"removed"} or {"disposition":"corrected"|"retained", "display_ref":"dN", "citations":["pN"]}. '
-        "Removal means the factual assertion is gone, not just rephrased. Corrected assertions "
-        "require current source evidence. Required key facts must all be returned verbatim."
-    )
     with ExitStack() as stack:
         if config is not None:
             client = stack.enter_context(LLMClient(config))
@@ -313,6 +401,7 @@ def validate_reader_once(
             started = time.monotonic()
             source, fields, card = sources_by_id[card_id], finals[card_id], cards[card_id]
             receipt, failure, calls, replay_calls, native = old_receipts[card_id], None, 0, 0, None
+            normalizations, validation_errors = [], []
             exit_reason = "reused"
             if card_id in targets:
                 receipt = None
@@ -339,39 +428,41 @@ def validate_reader_once(
                             raise ValueError("Frozen invalid review")
                         reply = entry["reply"]
                     else:
+                        payload = {
+                            "card_id": card_id,
+                            "fields": fields,
+                            "sources": source_wire,
+                            "display_passages": display_wire,
+                            "upstream_alerts": [
+                                a.model_dump(mode="json") for a in upstream_alerts(card)
+                            ],
+                            "upstream_history_hash": upstream_history_hash(card),
+                        }
+                        if prior_claims:
+                            payload["prior_claims"] = {
+                                f"r{i}": finding for i, finding in enumerate(prior_claims, 1)
+                            }
+                        if required:
+                            payload["required_key_facts"] = [
+                                {"kind": kind, "fact": fact} for kind, fact in required
+                            ]
                         budget.before_llm()
                         response = client.complete(
                             "review",
                             [
                                 {
                                     "role": "system",
-                                    "content": ISOLATION_PROMPT + template + instruction,
+                                    "content": ISOLATION_PROMPT
+                                    + template
+                                    + _reply_instruction(
+                                        card, prior_claims=prior_claims, required=required
+                                    ),
                                 },
                                 {
                                     "role": "user",
                                     "content": untrusted_source(
                                         json.dumps(
-                                            {
-                                                "card_id": card_id,
-                                                "fields": fields,
-                                                "sources": source_wire,
-                                                "display_passages": display_wire,
-                                                "upstream_alerts": [
-                                                    a.model_dump(mode="json")
-                                                    for a in upstream_alerts(card)
-                                                ],
-                                                "upstream_history_hash": upstream_history_hash(
-                                                    card
-                                                ),
-                                                "prior_claims": {
-                                                    f"r{i}": finding
-                                                    for i, finding in enumerate(prior_claims, 1)
-                                                },
-                                                "required_key_facts": [
-                                                    {"kind": kind, "fact": fact}
-                                                    for kind, fact in required
-                                                ],
-                                            },
+                                            payload,
                                             ensure_ascii=False,
                                         ),
                                         card_id,
@@ -390,7 +481,10 @@ def validate_reader_once(
                         "fields_hash": reader_source_hash(fields),
                         "reply": reply,
                     }
-                    checked = ReaderOnceReply.model_validate(reply)
+                    normalized, normalizations = _normalize_reply(
+                        reply, expected_prior_claims=prior_claims
+                    )
+                    checked = ReaderOnceReply.model_validate(normalized)
                     if checked.upstream_history_hash != upstream_history_hash(card):
                         raise ReaderReviewProtocol("binding")
                     native = bind_reader_review(
@@ -423,6 +517,9 @@ def validate_reader_once(
                     }
                 except ReaderReviewProtocol as error:
                     failure, exit_reason = str(error), str(error)
+                except ValidationError as error:
+                    validation_errors = _validation_errors(error)
+                    failure, exit_reason = "format", "invalid_review"
                 except ModelRateLimited:
                     failure, exit_reason = "runtime_budget", "rate_limited"
                 except _InvalidFinalJSON:
@@ -448,9 +545,6 @@ def validate_reader_once(
                         "fields_sha256": reader_source_hash(fields),
                     }
                     receipt = receipt_from_native(native, fields, source, upstream_card=card)
-                    receipt = receipt.model_copy(
-                        update={"diagnostics": (*receipt.diagnostics, map_diagnostic(failure))}
-                    )
                 drafts[card_id]["fields"] = fields
                 placement = reviews.get(card_id, {}).get("placement")
                 try:
@@ -493,6 +587,8 @@ def validate_reader_once(
                 "replay_calls": replay_calls,
                 "elapsed_seconds": round(time.monotonic() - started, 6),
                 "exit_reason": exit_reason,
+                "normalizations": normalizations,
+                "validation_errors": validation_errors,
                 "reasons": list(decision.reasons),
                 "old_fields_hash": reader_source_hash(baselines[card_id]),
                 "fields_hash": reader_source_hash(fields),
