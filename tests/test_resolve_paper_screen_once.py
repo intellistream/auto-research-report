@@ -38,18 +38,22 @@ from sage_vllm_daily.orchestration import paper_screening as recovery
 CONFIG = ModelConfig(BACKENDS["opencode-go"], "synthetic-offline-model", provider="opencode-go")
 TEXT = "The scheduler prepares cache before dispatch. Measured latency is 100 ms on one device."
 _HTTP_HANDLE_REQUEST = httpx.HTTPTransport.handle_request
+LEGACY_NO_MATERIAL_REASON = "只有摘要或同版方法与验证材料不可用，不能按宣传判定价值。"
+LEGACY_FAILED_REASON = "模型回复或逐字来源绑定未通过，保留原失败记录待核。"
 
 
-def test_legacy_no_material_journal_can_refresh(tmp_path, monkeypatch):
-    from test_daily_guidance_entrypoint import scheduler
-
-    path = original(tmp_path, monkeypatch, missing=(0,))
-    audit, _ = validate(path)
-    ref = audit["decisions"][0]["attempt_journal_refs"][0]
+def legacy_pending_journal(tmp_path, monkeypatch, *, no_material=True, day="2026-12-07"):
+    path = original(tmp_path, monkeypatch, missing=(0,) if no_material else (), day=day)
+    audit, inputs = validate(path)
+    row = audit["decisions"][0]
+    ref = row["attempt_journal_refs"][0]
     journal_path = Path(ref["path"])
     journal = json.loads(journal_path.read_bytes())
-    assert not journal["calls"]
+    assert bool(journal["calls"]) == (not no_material)
     del journal["reply_context"]
+    row["reason"] = journal["decision"]["reason"] = (
+        LEGACY_NO_MATERIAL_REASON if no_material else LEGACY_FAILED_REASON
+    )
     journal_path.write_bytes(canonical(journal))
     ref["sha256"] = sha(journal_path.read_bytes())
     for entry in audit["journal_refs"]:
@@ -57,12 +61,27 @@ def test_legacy_no_material_journal_can_refresh(tmp_path, monkeypatch):
             entry["sha256"] = ref["sha256"]
     audit["files_sha256"][ref["path"]] = ref["sha256"]
     path.write_bytes(canonical(audit))
+    return path, audit, inputs, ref, journal
+
+
+@pytest.mark.parametrize("day", ["2026-12-07", "2026-12-04", "2026-12-03"])
+@pytest.mark.parametrize("no_material", [True, False])
+def test_legacy_pending_journal_can_refresh(tmp_path, monkeypatch, day, no_material):
+    from test_daily_guidance_entrypoint import scheduler
+
+    path, audit, _, ref, journal = legacy_pending_journal(
+        tmp_path, monkeypatch, no_material=no_material, day=day
+    )
+    journal_path = Path(ref["path"])
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
     validate(path)
+    assert {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == before
     calls = model(monkeypatch)
     requests = http_sources(monkeypatch, lambda req: httpx.Response(200, content=html_body()))
     result = resolve(path, tmp_path, refresh_sources="missing")
     new, inputs = validate(result)
-    assert new["status"] == "complete" and len(calls) == len(requests) == 1
+    assert new["status"] == "complete" and len(calls) == 1
+    assert len(requests) == int(no_material)
     scheduler.validate_normal_paper_recovery(
         result,
         sha(result.read_bytes()),
@@ -78,17 +97,76 @@ def test_legacy_no_material_journal_can_refresh(tmp_path, monkeypatch):
         generator_src=Path(__file__).resolve().parents[1] / "src",
         data_root=tmp_path,
     )
-    # Rehashing a modified old decision still cannot make its historical replay valid.
-    historical_ref = new["decisions"][0]["superseded_usage_refs"][0]
-    assert historical_ref["candidate_inputs_ref"] == audit["inputs_ref"]
-    journal["decision"]["reason"] = "篡改历史判断。"
+    if no_material:
+        # Rehashing a modified old decision still cannot make its historical replay valid.
+        historical_ref = new["decisions"][0]["superseded_usage_refs"][0]
+        assert historical_ref["candidate_inputs_ref"] == audit["inputs_ref"]
+        journal["decision"]["reason"] = "篡改历史判断。"
+        journal_path.write_bytes(canonical(journal))
+        historical_ref["sha256"] = sha(journal_path.read_bytes())
+        with pytest.raises(ValueError, match="journal_reply_decision"):
+            _validate_journal(historical_ref, None, None)
+        forged = {**historical_ref, "candidate_inputs_ref": new["inputs_ref"]}
+        with pytest.raises(ValueError, match="journal_candidate_fingerprint"):
+            _validate_journal(forged, None, None)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"status": "exclude"},
+        {"status": "keep"},
+        {"impact": "local"},
+        {"support": "direct"},
+        {"novelty": "independent"},
+        {"citations": [{"quote": "forged"}]},
+        {"quotes": ["forged"]},
+        {"mechanism": "forged"},
+        {"boundary": "forged"},
+        {"reason": "随意篡改的理由。"},
+        {"reason": ""},
+    ],
+)
+@pytest.mark.parametrize("no_material", [True, False])
+def test_legacy_pending_journal_tampering_rejected(tmp_path, monkeypatch, change, no_material):
+    _, _, inputs, ref, journal = legacy_pending_journal(
+        tmp_path, monkeypatch, no_material=no_material
+    )
+    journal["decision"].update(change)
+    journal_path = Path(ref["path"])
     journal_path.write_bytes(canonical(journal))
-    historical_ref["sha256"] = sha(journal_path.read_bytes())
-    with pytest.raises(ValueError, match="journal_reply_decision"):
-        _validate_journal(historical_ref, None, None)
-    forged = {**historical_ref, "candidate_inputs_ref": new["inputs_ref"]}
-    with pytest.raises(ValueError, match="journal_candidate_fingerprint"):
-        _validate_journal(forged, None, None)
+    ref["sha256"] = sha(journal_path.read_bytes())
+    with pytest.raises(ValueError, match="^paper_selection_journal_reply_decision$"):
+        _validate_journal(ref, None, None, candidate=next(iter(inputs["candidates"].values())))
+
+
+def test_new_pending_journal_reason_stays_strict(tmp_path, monkeypatch):
+    path = original(tmp_path, monkeypatch, missing=(0,))
+    audit, inputs = validate(path)
+    ref = audit["decisions"][0]["attempt_journal_refs"][0]
+    journal_path = Path(ref["path"])
+    journal = json.loads(journal_path.read_bytes())
+    assert "reply_context" in journal
+    journal["decision"]["reason"] = LEGACY_NO_MATERIAL_REASON
+    journal_path.write_bytes(canonical(journal))
+    ref["sha256"] = sha(journal_path.read_bytes())
+    with pytest.raises(ValueError, match="^paper_selection_journal_reply_decision$"):
+        _validate_journal(ref, None, None, candidate=next(iter(inputs["candidates"].values())))
+
+
+@pytest.mark.parametrize("status", ["pending", "keep", "exclude"])
+def test_legacy_model_decision_reason_stays_strict(tmp_path, monkeypatch, status):
+    path = original(tmp_path, monkeypatch, pending={0: status})
+    audit, inputs = validate(path)
+    ref = audit["decisions"][0]["attempt_journal_refs"][0]
+    journal_path = Path(ref["path"])
+    journal = json.loads(journal_path.read_bytes())
+    del journal["reply_context"]
+    journal["decision"]["reason"] = LEGACY_FAILED_REASON
+    journal_path.write_bytes(canonical(journal))
+    ref["sha256"] = sha(journal_path.read_bytes())
+    with pytest.raises(ValueError, match="^paper_selection_journal_reply_decision$"):
+        _validate_journal(ref, None, None, candidate=next(iter(inputs["candidates"].values())))
 
 
 @pytest.mark.parametrize(

@@ -232,6 +232,15 @@ def pending_decision(cid, *, no_material=False):
     }
 
 
+# Pre-PR121 /1 fallback templates, verified in 461d5de2, 76333983 and 12a764f4.
+_LEGACY_PENDING_REASONS = frozenset(
+    {
+        "只有摘要或同版方法与验证材料不可用，不能按宣传判定价值。",
+        "模型回复或逐字来源绑定未通过，保留原失败记录待核。",
+    }
+)
+
+
 def _validate_journal(reference, fingerprint, base, bound=None, *, candidate=None):
     _, raw = _read_ref(reference, base, bound=bound)
     journal = json.loads(raw)
@@ -283,7 +292,7 @@ def _validate_journal(reference, fingerprint, base, bound=None, *, candidate=Non
     _require(journal["billing"] == billing_sum(billing), "journal_billing")
     _require(
         journal["decision"]["status"] == "pending" or journal["usage"]["requests"] > 0,
-        "judgment_never_ran",
+        "journal_reply_decision" if "reply_context" not in journal else "judgment_never_ran",
     )
     historical_ref = reference.get("candidate_inputs_ref")
     if historical_ref is not None:
@@ -310,6 +319,7 @@ def _validate_journal(reference, fingerprint, base, bound=None, *, candidate=Non
         journal["decision"]["card_id"],
         no_material=not context["substantive_sources"] and not journal["calls"],
     )
+    rebuilt_from_reply = False
     for call in journal["calls"]:
         try:
             rebuilt = decision_from_reply(call["reply"], journal["decision"]["card_id"], context)
@@ -318,9 +328,18 @@ def _validate_journal(reference, fingerprint, base, bound=None, *, candidate=Non
                 raise ValueError("paper_selection_journal_reply_invalid") from None
         else:
             expected_decision = rebuilt
-    _require(
-        canonical(journal["decision"]) == canonical(expected_decision), "journal_reply_decision"
-    )
+            rebuilt_from_reply = True
+    recorded = journal["decision"]
+    if (
+        "reply_context" not in journal
+        and not rebuilt_from_reply
+        and recorded["status"] == expected_decision["status"] == "pending"
+        and isinstance(recorded.get("reason"), str)
+        and recorded.get("reason") in _LEGACY_PENDING_REASONS
+    ):
+        # Only the fallback wording changed; all other fields and the ledger stay strict.
+        expected_decision = {**expected_decision, "reason": recorded["reason"]}
+    _require(canonical(recorded) == canonical(expected_decision), "journal_reply_decision")
     return journal
 
 
