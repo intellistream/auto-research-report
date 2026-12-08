@@ -348,6 +348,25 @@ PAPER_RELATIONS = {
     "comparison": "effects_and_limits",
 }
 
+# Keep this stdlib-only contract identical to daily_report/relation_audit.py.
+# Cross-module tests pin the patterns and exercise bound receipts through both gates.
+_FINAL_VERDICT = re.compile(
+    r"(?:结论\s*[=：:]|故为|最终判定为)\s*(supported|contradicted|not_established|not_applicable)\s*[。.！!]?\s*$",
+    re.IGNORECASE,
+)
+_NO_SEQUENCE_REVIEW = re.compile(
+    r"(?:^|[。；;，,\s])(?:原文|来源|论文)(?:与|和|及)(?:稿件|正文)"
+    r"均(?:未|没有|无)(?:声称)?(?:具体)?(?:执行|前后)?顺序(?:主张)?"
+)
+_SEQUENCE_CLAIM = re.compile(
+    r"先(?!进)|之前|之后|前后|随后|然后|顺序|同时|并行|重叠|"
+    r"(?:执行|处理|计算|搬运|加载|合并|完成|调度)(?:之)?[前后]|"
+    r"(?:当前|本轮|本块)[^。；]{0,80}(?:下一|下轮|下块)|"
+    r"(?:下一|下轮|下块)[^。；]{0,80}(?:当前|本轮|本块)|第[一二三四\d]+(?:步|阶段)|"
+    r"\b(?:before|after|then|first|next|overlap\w*|concurrent\w*|parallel\w*|sequen\w*)\b",
+    re.I,
+)
+
 
 def _paper_link(url, versioned_id, kinds=("abs", "html", "pdf")):
     if not isinstance(url, str):
@@ -556,6 +575,23 @@ def _paper_citations(refs, sources):
     )
 
 
+def _paper_relation_verdict(key, check, fields):
+    if check.get("verdict") == "supported":
+        return True
+    if key != "sequence" or check.get("verdict") != "not_applicable":
+        return False
+    reason = check.get("reason")
+    if not isinstance(reason, str):
+        return False
+    conclusion = _FINAL_VERDICT.search(reason)
+    return (
+        conclusion is not None
+        and conclusion[1].lower() == "not_applicable"
+        and _NO_SEQUENCE_REVIEW.search(reason) is not None
+        and not any(_SEQUENCE_CLAIM.search(text) for text in fields.values())
+    )
+
+
 def _validate_paper_delivery(identity, published, delivery, record, sources):
     content, final = published["content"], delivery.get("final", {})
     metadata = record["metadata"]
@@ -609,7 +645,7 @@ def _validate_paper_delivery(identity, published, delivery, record, sources):
         and relation.get("fields_sha256") == fields_sha
         and set(checks) == set(PAPER_RELATIONS)
         and all(
-            check["verdict"] == "supported"
+            _paper_relation_verdict(key, check, final)
             and check["display_quote"] == final[PAPER_RELATIONS[key]]
             and _paper_citations(check["citations"], sources)
             and check["source_quote"].strip()
