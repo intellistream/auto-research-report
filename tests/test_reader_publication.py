@@ -101,6 +101,7 @@ def receipt(card=None, *, resolved=True):
     [
         ("budget: tokens limit reached", "runtime_budget"),
         ("budget: seconds limit reached", "runtime_budget"),
+        ("node_error: ReviewAgentNode (RuntimeError)", "runtime_budget"),
         ("max_rounds: one targeted repair was already attempted", "runtime_budget"),
         ("no_progress: targeted repair did not change the card", "binding"),
         ("unanchored_repair: a blocking issue has no actionable source anchor", "binding"),
@@ -254,7 +255,7 @@ def test_receipt_invalidates_when_any_bound_input_changes(target):
 
 
 @pytest.mark.parametrize(
-    "reason", ["unknown_stop", "node_error: ReviewAgentNode (RuntimeError)", "", None]
+    "reason", ["unknown_stop", "unknown_node_error: ReviewAgentNode (RuntimeError)", "", None]
 )
 def test_unknown_reason_is_manual_review_even_with_fabricated_resolution(reason):
     card = old_card(reason)

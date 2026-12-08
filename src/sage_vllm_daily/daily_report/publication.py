@@ -71,6 +71,7 @@ _CATEGORIES = {
     "reader_review_result": DiagnosticCategory.EVIDENCE_GAP,
     "reader_review_unanchored_field": DiagnosticCategory.EVIDENCE_GAP,
     "reader_evidence_unanchored_number": DiagnosticCategory.EVIDENCE_GAP,
+    "reader_evidence_unrepairable": DiagnosticCategory.EVIDENCE_GAP,
     "reader_review_metric_fact": DiagnosticCategory.FACT_CONFLICT,
     "reader_citation_repair_budget": DiagnosticCategory.RUNTIME_BUDGET,
     "evidence_gap": DiagnosticCategory.EVIDENCE_GAP,
@@ -82,6 +83,7 @@ _CATEGORIES = {
     "overclaim": DiagnosticCategory.FACT_CONFLICT,
     "relevance_disputed": DiagnosticCategory.FACT_CONFLICT,
     "runtime_budget": DiagnosticCategory.RUNTIME_BUDGET,
+    "node_error": DiagnosticCategory.RUNTIME_BUDGET,
     "budget": DiagnosticCategory.RUNTIME_BUDGET,
     "max_rounds": DiagnosticCategory.RUNTIME_BUDGET,
 }
@@ -150,6 +152,13 @@ class AlertResolution(FrozenContract):
     basis: Literal["reader_evidence", "not_in_display"] = "reader_evidence"
     claim_check_ids: tuple[NonEmptyText, ...] = ()
     reason: str = ""
+
+
+class UpstreamResolutionReply(FrozenContract):
+    source_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    fields_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    upstream_history_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    upstream_resolutions: tuple[AlertResolution, ...]
 
 
 def _card_json(card):

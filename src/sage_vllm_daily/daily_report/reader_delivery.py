@@ -338,7 +338,8 @@ class ReaderEvidence(Contract):
 
 class CitationPatch(Contract):
     kind: Literal["result", "boundary"]
-    citations: list[NonEmptyText] = Field(min_length=1, max_length=8)
+    # An empty list is the explicit, fail-closed "no supporting passage" result.
+    citations: list[NonEmptyText] = Field(max_length=8)
 
 
 class CitationRepair(Contract):
@@ -718,6 +719,8 @@ def bind_reader_citation_repair(reply, previous, sources, *, catalog):
         or {r.kind for r in repair.repairs} != required
     ):
         raise ReaderReviewProtocol("reader_citation_repair_scope")
+    if any(not row.citations for row in repair.repairs):
+        raise ReaderReviewProtocol("reader_evidence_unrepairable")
     patched = ReaderEvidence.model_validate(previous).model_dump()
     for row in repair.repairs:
         refs = list(dict.fromkeys([*patched[row.kind]["citations"], *row.citations]))

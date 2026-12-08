@@ -356,12 +356,41 @@ def _numbers(value: JsonValue) -> set[str]:
     english = dict(
         zip("zero one two three four five six seven eight nine ten".split(), range(11), strict=True)
     )
-    words = {
-        str(english[w.lower()])
-        for w in re.findall(
-            r"\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)\b", text, re.I
-        )
-    }
+    words = set()
+    for match in re.finditer(
+        r"\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)\b", text, re.I
+    ):
+        prefix = text[max(0, match.start() - 16) : match.start()]
+        sign = "-" if re.search(r"(?:-|\bminus|\bnegative)\s*$", prefix, re.I) else ""
+        words.add(_canonical_number(sign + str(english[match[0].lower()])))
+    # Only standalone exact multipliers; never take the tail of twenty-threefold.
+    for match in re.finditer(
+        r"(?<![\w-])(?P<sign>[+-]?)(?P<word>two|three|four|five|six|seven|eight|nine|ten)fold(?![\w-])",
+        text,
+        re.I,
+    ):
+        prefix = text[max(0, match.start() - 40) : match.start()]
+        suffix = text[match.end() : match.end() + 40]
+        # These forms do not assert an exact multiplier. Keep their old failure
+        # behavior instead of turning a bound, negation or range into a result.
+        if (
+            re.search(
+                r"\b(?:not|no|never|about|approximately|roughly|nearly|almost|over|under|"
+                r"between|from|up to|at most|at least|less than|more than)\s+(?:a\s+)?$",
+                prefix,
+                re.I,
+            )
+            or re.search(r"(?:fold|\d)\s*(?:[-–—]|to|through|and)\s*$", prefix, re.I)
+            or re.match(
+                r"\s*(?:[-–—]|to\b|through\b|and\b)\s*(?:\d|two|three|four|five|six|seven|eight|nine|ten)",
+                suffix,
+                re.I,
+            )
+        ):
+            continue
+        negative = re.search(r"\b(?:minus|negative)\s+$", prefix, re.I)
+        sign = "-" if negative else match["sign"]
+        words.add(_canonical_number(sign + str(english[match["word"].lower()])))
     # A lone 一 before these classifiers can be the article "a" in prose.
     quantities = {
         _chinese_quantity(match, text)

@@ -657,7 +657,244 @@ def _validate_paper_delivery(identity, published, delivery, record, sources):
     )
 
 
-def _paper_coverage(collection, report, cards, deliveries, manifest, publication_selection=None):
+# Stdlib mirror of publication.py's closed diagnostic/alert contract. Cross-module
+# tests pin the whitelist, field mapping, history digest and alert occurrences.
+_KNOWN_UPSTREAM_DIAGNOSTICS = set(
+    """
+format reader_review_wire_shape reader_review_protocol reader_review_rate_limited
+reader_review_model_unavailable reader_fields_or_sources_missing binding unanchored_repair
+no_progress oscillation source_bound_reader_rework reader_review_disjoint_display_spans
+reader_review_unknown_display_span reader_review_unknown_span reader_review_source_mismatch
+reader_required_facts_mismatch reader_native_validation_failed reader_review_headline_actions
+reader_review_headline_method_refs reader_review_headline_overlapping_refs
+reader_review_prior_claims_missing_or_extra reader_review_prior_claim_unanchored_display
+reader_review_prior_claim_unanchored_correction reader_citation_repair_scope
+reader_evidence_plan_source_mismatch reader_evidence_plan_binding reader_citation_repair_shape
+reader_evidence_plan_shape reader_review_fields reader_evidence_duplicate_fact reader_review_result
+reader_review_unanchored_field reader_evidence_unanchored_number reader_evidence_unrepairable
+reader_review_metric_fact reader_citation_repair_budget evidence_gap unsupported condition_missing
+search_exhausted fact_conflict number_mismatch overclaim relevance_disputed runtime_budget node_error
+budget max_rounds
+""".split()
+)
+_PAPER_READER_VERSION = "reader-publication/1"
+_ALERT_FIELDS = {
+    "problem": {"problem"},
+    "mechanism": {"optimization"},
+    "performance": {"effects_and_limits"},
+    "conditions": {"optimization", "effects_and_limits"},
+    "limitations": {"effects_and_limits"},
+    "format": PAPER_FIELDS,
+}
+
+
+def _paper_upstream_alerts(card):
+    alerts = {}
+
+    def add(identity, code, field="", claim=""):
+        code = code.split(":", 1)[0].strip() if isinstance(code, str) else "unknown"
+        alerts[identity] = {"code": code or "unknown", "field": field, "claim": claim}
+
+    for index, review in enumerate(card.get("review_history", []), 1):
+        prefix = f"review:{index}"
+        if reason := review.get("escalate_reason"):
+            add(prefix + ":stop", reason)
+        for issue_index, issue in enumerate(review.get("issues", []), 1):
+            if issue.get("severity") != "minor":
+                add(
+                    f"{prefix}:issue:{issue_index}",
+                    issue.get("issue_type", "unknown"),
+                    issue.get("field", ""),
+                    issue.get("claim", ""),
+                )
+        for check_index, check in enumerate(review.get("claim_checks", []), 1):
+            if check.get("verdict") == "unsupported":
+                add(
+                    f"{prefix}:claim:{check_index}",
+                    "unsupported",
+                    check.get("field", ""),
+                    check.get("claim", ""),
+                )
+    if card.get("final_status") == "escalated" and not alerts:
+        add("upstream:unexplained", "unknown")
+    return alerts
+
+
+def _paper_upstream_checks(receipt, fields, sources):
+    """Reconstruct the native immutable check IDs from actual evidence/display spans."""
+
+    def evidence(refs):
+        return (
+            isinstance(refs, list)
+            and all(
+                isinstance(ref, dict)
+                and set(ref) == {"source_id", "quote", "start", "end"}
+                and isinstance(ref.get("source_id"), str)
+                and bool(ref["source_id"].strip())
+                and isinstance(ref.get("quote"), str)
+                and bool(ref["quote"].strip())
+                for ref in refs
+            )
+            and _paper_citations(refs, sources)
+        )
+
+    checks = {}
+    for field, row in receipt["fields"].items():
+        _require(
+            row.get("ok") is True
+            and not row.get("diagnostic_code")
+            and evidence(row.get("citations")),
+            "Upstream resolution references an unsupported field",
+        )
+        checks["field:" + field] = {field}
+    order = {
+        field: index
+        for index, field in enumerate(("title_zh", "problem", "optimization", "effects_and_limits"))
+    }
+    for index, row in enumerate(receipt["key_facts"], 1):
+        _require(
+            row.get("present") is True
+            and isinstance(row.get("fact"), str)
+            and bool(row["fact"].strip())
+            and row.get("kind") in {"result", "boundary"}
+            and evidence(row.get("citations")),
+            "Upstream resolution references an unsupported fact",
+        )
+        anchors = row.get("display_anchors")
+        if anchors is None:
+            field, quote = row.get("display_field"), row.get("display_quote")
+            text = fields.get(field, "")
+            start = text.find(quote) if isinstance(quote, str) and quote.strip() else -1
+            anchors = [
+                {
+                    "field": field,
+                    "quote": quote,
+                    "start": start,
+                    "end": start + len(quote) if isinstance(quote, str) else -1,
+                }
+            ]
+        _require(bool(anchors), "Upstream fact has no display anchor")
+        seen, source_ids = [], set()
+        for anchor in anchors:
+            field, quote = anchor.get("field"), anchor.get("quote")
+            start, end = anchor.get("start"), anchor.get("end")
+            text = fields.get(field, "")
+            _require(
+                field in PAPER_FIELDS
+                and isinstance(quote, str)
+                and bool(quote.strip())
+                and type(start) is int
+                and type(end) is int
+                and 0 <= start < end <= len(text)
+                and text[start:end] == quote
+                and (row["kind"] != "result" or field == "effects_and_limits"),
+                "Upstream fact has an invalid display quote or offset",
+            )
+            position = (order[field], start, end)
+            _require(
+                not seen
+                or (position > seen[-1] and (position[0] != seen[-1][0] or start >= seen[-1][2])),
+                "Upstream fact has duplicate or overlapping display anchors",
+            )
+            seen.append(position)
+            if "display_anchors" in row:
+                _require(
+                    set(anchor) == {"field", "quote", "start", "end", "citations"}
+                    and evidence(anchor.get("citations")),
+                    "Upstream display anchor has invalid source evidence",
+                )
+                source_ids.update(ref["source_id"] for ref in anchor["citations"])
+        if "display_anchors" in row:
+
+            def refs(rows):
+                return {(r["source_id"], r["start"], r["end"], r["quote"]) for r in rows}
+
+            _require(
+                len(source_ids) == 1
+                and refs(row["citations"])
+                == refs([ref for anchor in anchors for ref in anchor["citations"]]),
+                "Upstream display/source evidence differs",
+            )
+        checks[f"fact:{index}"] = {anchor["field"] for anchor in anchors}
+    return checks
+
+
+def _validate_paper_upstream(identity, card, delivery, sources, publication_decisions):
+    """Independently recheck all history, binding hashes, native checks and resolutions."""
+    try:
+        _require(
+            isinstance(publication_decisions, dict)
+            and publication_decisions.get("schema_version") == "publication-decision/1",
+            "Paper publication decisions are missing or invalid",
+        )
+        rows = [
+            row
+            for key in ("ready_items", "expert_required_items", "retryable_items", "blocked_items")
+            for row in publication_decisions.get(key, [])
+        ]
+        ids = [row["item_id"] for row in rows]
+        _require(len(ids) == len(set(ids)), "Duplicate paper publication decision")
+        decisions = {row["item_id"]: row for row in rows}
+        decision = decisions.get(identity, {})
+        _require(
+            decision.get("status") == "ready"
+            and decision.get("reasons") == []
+            and decision.get("unresolved_alert_ids") == []
+            and decision in publication_decisions.get("ready_items", []),
+            "Paper publication decision is not ready: " + identity,
+        )
+        receipt, fields = delivery["receipt"], delivery["final"]
+        digest = _sha(json.dumps(card, ensure_ascii=False, sort_keys=True).encode())
+        _require(
+            receipt.get("validator_version") == _PAPER_READER_VERSION
+            and receipt.get("upstream_history_hash") == digest,
+            "Paper upstream history or validator differs: " + identity,
+        )
+        alerts = _paper_upstream_alerts(card)
+        checks = _paper_upstream_checks(receipt, fields, sources)
+        resolutions = receipt.get("upstream_resolutions", [])
+        _require(
+            len(resolutions) == len(alerts)
+            and {row["alert_id"] for row in resolutions} == set(alerts),
+            "Paper upstream alert resolution coverage differs: " + identity,
+        )
+        for row in resolutions:
+            alert = alerts[row["alert_id"]]
+            linked = row.get("claim_check_ids", [])
+            required = _ALERT_FIELDS.get(alert["field"], PAPER_FIELDS)
+            _require(
+                set(row) <= {"alert_id", "status", "basis", "claim_check_ids", "reason"}
+                and row.get("status") == "resolved_by_reader_evidence"
+                and row.get("basis", "reader_evidence") in {"reader_evidence", "not_in_display"}
+                and isinstance(row.get("reason"), str)
+                and bool(row["reason"].strip())
+                and alert["code"] in _KNOWN_UPSTREAM_DIAGNOSTICS
+                and isinstance(linked, list)
+                and bool(linked)
+                and len(linked) == len(set(linked))
+                and set(linked) <= checks.keys()
+                and required <= set().union(*(checks[key] for key in linked)),
+                "Paper upstream alert remains unresolved: " + row["alert_id"],
+            )
+            if row.get("basis") == "not_in_display":
+                _require(
+                    bool(alert["claim"].strip())
+                    and all(alert["claim"] not in text for text in fields.values()),
+                    "Paper upstream claim remains in display: " + row["alert_id"],
+                )
+    except (KeyError, TypeError, AttributeError) as error:
+        raise CoverageError("Invalid paper upstream resolution: " + identity) from error
+
+
+def _paper_coverage(
+    collection,
+    report,
+    cards,
+    deliveries,
+    manifest,
+    publication_selection=None,
+    publication_decisions=None,
+):
     request, records = collection["request"], {}
     window = request["window"]
     start, end = _time(window["start"]), _time(window["end_exclusive"])
@@ -753,9 +990,20 @@ def _paper_coverage(collection, report, cards, deliveries, manifest, publication
     for identity, card in native.items():
         analysis = card.get("analysis", {})
         relevant = analysis.get("relevant")
+        resolved_reader = (
+            card.get("final_status") == card.get("review_status") == "escalated"
+            and relevant is True
+            and (selected_for_publication is None or identity in selected_for_publication)
+            and manifest.get("handoff_mode") in {"source_bound_reader", "paper_source_bound_reader"}
+        )
         _require(
-            card.get("final_status") == "passed"
-            and card.get("review_status") == "auto_passed"
+            (
+                resolved_reader
+                or (
+                    card.get("final_status") == "passed"
+                    and card.get("review_status") == "auto_passed"
+                )
+            )
             and type(relevant) is bool,
             "Paper review is pending: " + identity,
         )
@@ -788,6 +1036,10 @@ def _paper_coverage(collection, report, cards, deliveries, manifest, publication
         _validate_paper_delivery(
             identity, report[identity], deliveries[identity], records[identity], sources
         )
+        if resolved_reader:
+            _validate_paper_upstream(
+                identity, card, deliveries[identity], sources, publication_decisions
+            )
         included.add(identity)
     excluded.update(publication_excluded)
     delivery_ids = {identity for identity in deliveries if identity.startswith("arxiv:")}
@@ -1054,6 +1306,15 @@ def validate_coverage_files(report_dir, day_root, collection_dir, *, generator_s
                 "Paper publication selection counts differ from the bound audit",
             )
             blobs[selection_name] = selection_raw
+        publication_decisions = None
+        if any(
+            card.get("final_status") == "escalated"
+            and card.get("event", {}).get("subject_id", "").startswith("arxiv:")
+            for card in cards
+        ):
+            decision_name = "publication-decisions.json"
+            paper_files[decision_name] = _read_verified(report_dir, decision_name, artifacts)
+            publication_decisions = json.loads(paper_files[decision_name])
         paper_proof = _paper_coverage(
             collection,
             papers,
@@ -1061,6 +1322,7 @@ def validate_coverage_files(report_dir, day_root, collection_dir, *, generator_s
             json.loads(paper_files["reader-delivery.json"]),
             manifest,
             publication_selection,
+            publication_decisions,
         )
         blobs.update(paper_files)
     pr_collection = (
