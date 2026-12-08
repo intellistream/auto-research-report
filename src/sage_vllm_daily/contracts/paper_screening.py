@@ -660,6 +660,246 @@ def validate_decision(decision, candidate):
     return decision
 
 
+def analysis_failure_coverage(cards_path, selection_path, *, day, collection_path):
+    """Seal same-run artifacts, never a caller-supplied list of excused IDs."""
+    cards_path = _checked_path(_lexical_absolute(cards_path))
+    names = ("analysis-receipts.json", "events.jsonl", "manifest.json")
+    paths = {"cards": cards_path, "selection": _lexical_absolute(selection_path)}
+    paths.update({name: cards_path.with_name(name) for name in names})
+    if cards_path.with_name("pr-inventory.json").is_file():
+        paths["pr-inventory.json"] = cards_path.with_name("pr-inventory.json")
+    manifest = json.loads(_checked_path(paths["manifest.json"]).read_bytes())
+    _require(isinstance(manifest.get("analysis_progress_path"), str), "native_card_missing")
+    paths["initial"] = _lexical_absolute(manifest["analysis_progress_path"])
+    proof = {
+        "schema_version": "paper-analysis-failure-coverage/1",
+        "day": str(day),
+        "collection_path": str(_checked_path(_lexical_absolute(collection_path))),
+        "files": {
+            key: {"path": str(path), "sha256": sha(_checked_path(path).read_bytes())}
+            for key, path in paths.items()
+        },
+    }
+    validate_analysis_failure_coverage(proof, cards_path, day=day, collection_path=collection_path)
+    return proof
+
+
+def validate_analysis_failure_coverage(
+    proof,
+    cards,
+    *,
+    day,
+    collection_path=None,
+    selection_sha256=None,
+    analysis_failures=None,
+    failed_events=None,
+):
+    """Replay hash-bound failure coverage; default selection validation stays strict."""
+    _require(
+        isinstance(proof, dict)
+        and proof.get("schema_version") == "paper-analysis-failure-coverage/1"
+        and proof.get("day") == str(day),
+        "native_card_missing",
+    )
+    files = proof["files"]
+    contents = {key: _read_ref(ref)[1] for key, ref in files.items()}
+    native = load_items(cards)
+    _require(canonical(native) == canonical(load_items(files["cards"]["path"])), "coverage_cards")
+    root = Path(files["cards"]["path"]).parent
+    _require(
+        all(
+            Path(files[name]["path"]) == root / name
+            for name in (
+                *(("pr-inventory.json",) if "pr-inventory.json" in files else ()),
+                "analysis-receipts.json",
+                "events.jsonl",
+                "manifest.json",
+            )
+        ),
+        "coverage_run",
+    )
+    audit = json.loads(contents["selection"])
+    _require(audit["day"] == str(day) and audit["mode"] == "normal", "coverage_selection")
+    if selection_sha256 is not None:
+        _require(files["selection"]["sha256"] == selection_sha256, "coverage_selection")
+    _, raw = _read_ref(audit["inputs_ref"])
+    inputs = json.loads(raw)
+    archive = collection_binding(proof["collection_path"])
+    if "pr-inventory.json" not in contents:
+        _require(
+            all(paper_identity(row) for row in native)
+            and all(
+                source.get("source_type") == "arxiv"
+                for source in archive["bundle"]["request"]["sources"]
+            ),
+            "coverage_pr_inventory",
+        )
+    _require(
+        (
+            collection_path is None
+            or _checked_path(_lexical_absolute(collection_path)) == Path(archive["path"])
+        )
+        and inputs["collection"]["manifest_sha256"] == archive["manifest_sha256"]
+        and inputs["collection"]["payload_sha256"] == archive["payload_sha256"],
+        "coverage_collection",
+    )
+    parent, _ = _read_ref(inputs["parent_cards_ref"])
+    originals = {
+        paper_identity(row): row.get("event", row)
+        for row in load_items(parent)
+        if paper_identity(row)
+    }
+    manifest = json.loads(contents["manifest.json"])
+    inventory = (
+        json.loads(contents["pr-inventory.json"])
+        if "pr-inventory.json" in contents
+        else {
+            "day": manifest.get("report_date"),
+            "cards_sha256": files["cards"]["sha256"],
+            "collection_manifest_sha256": manifest.get("source_sha256"),
+            "analysis_failures": manifest.get("analysis_failures"),
+            "candidates": [],
+        }
+    )
+    failures = inventory["analysis_failures"]
+    receipts = json.loads(contents["analysis-receipts.json"])
+    events = [json.loads(line) for line in contents["events.jsonl"].splitlines() if line.strip()]
+    initial = json.loads(contents["initial"])
+    _require(
+        inventory["day"] == manifest.get("report_date") == str(day)
+        and inventory["cards_sha256"] == files["cards"]["sha256"]
+        and inventory["collection_manifest_sha256"]
+        == manifest.get("source_sha256")
+        == archive["manifest_sha256"]
+        and manifest.get("analysis_failures") == failures,
+        "coverage_run",
+    )
+    _require(
+        str(Path(files["initial"]["path"])) == manifest.get("analysis_progress_path")
+        and initial.get("analysis_fingerprint") == manifest.get("analysis_fingerprint")
+        and initial.get("analysis_receipts") == receipts
+        and initial.get("failures") == failures
+        and initial.get("events") == events,
+        "coverage_initial",
+    )
+    attachments = {}
+    for row in initial.get("evidence", []):
+        attachments.setdefault(row["event_id"], []).append(row["item"])
+    screening = {row["record_id"]: row for row in initial.get("screening", [])}
+    subjects = initial.get("subjects") or events
+    for event in subjects:
+        cid = event.get("subject_id") or event["event_id"]
+        items = attachments.get(cid, [])
+        input_hash = sha(
+            canonical(
+                {
+                    "event": {
+                        key: value
+                        for key, value in event.items()
+                        if key not in {"body", "abstract"}
+                    },
+                    "body_fallback": (
+                        event.get("body", event.get("abstract"))
+                        if initial.get("body_semantics", "single_material") == "single_material"
+                        and not items
+                        else None
+                    ),
+                    "evidence": items,
+                    "screening": screening.get(cid),
+                }
+            )
+        )
+        matched = [row for row in receipts if row["event_id"] == cid]
+        _require(len(matched) == 1 and matched[0]["input_sha256"] == input_hash, "coverage_initial")
+    if analysis_failures is not None:
+        _require([_mapping(row) for row in analysis_failures] == failures, "coverage_failures")
+    failure_ids = [row["event_id"] for row in failures]
+    receipt_ids = [row["event_id"] for row in receipts]
+    native_ids = [
+        row.get("event", row).get("subject_id") or row.get("event", row)["event_id"]
+        for row in native
+    ]
+    initial_cards = initial.get("cards", [])
+    _require(
+        len(initial_cards) == len(native_ids)
+        and {row["event"].get("subject_id") or row["event"]["event_id"] for row in initial_cards}
+        == set(native_ids)
+        and all(
+            row.get("final_status") == "pending"
+            and row.get("round") == 0
+            and not row.get("review_history")
+            and row.get("report_content") is None
+            for row in initial_cards
+        ),
+        "coverage_initial",
+    )
+    _require(
+        len(set(failure_ids + native_ids)) == len(failure_ids + native_ids)
+        and len(set(receipt_ids)) == len(receipt_ids)
+        and set(receipt_ids) == set(failure_ids + native_ids)
+        and all(
+            row.get("analysis_fingerprint") == manifest.get("analysis_fingerprint")
+            and _DIGEST.fullmatch(row.get("analysis_fingerprint", ""))
+            and _DIGEST.fullmatch(row.get("input_sha256", ""))
+            for row in receipts
+        ),
+        "coverage_receipts",
+    )
+    by_receipt = {row["event_id"]: row for row in receipts}
+    _require(
+        all(by_receipt[cid]["status"] in {"succeeded", "reused"} for cid in native_ids),
+        "coverage_receipts",
+    )
+    for failure in failures:
+        receipt = by_receipt[failure["event_id"]]
+        _require(
+            failure.get("stage", "analysis") == "analysis"
+            and receipt["status"] == "failed"
+            and receipt.get("error_type") == failure["error_type"]
+            and receipt.get("retryable") == failure.get("retryable", False),
+            "coverage_receipts",
+        )
+    event_ids = [row["event_id"] for row in events]
+    _require(len(event_ids) == len(set(event_ids)), "coverage_events")
+    paper_events = {}
+    for event in events:
+        if event.get("source_type") != "arxiv":
+            continue
+        cid = paper_identity(event)
+        _require(cid not in paper_events, "coverage_events")
+        paper_events[cid] = event
+    pr_ids = [row.get("event_id") for row in inventory["candidates"] if row.get("event_id")]
+    pr_keys = [(row["repository"], row["pr_number"]) for row in inventory["candidates"]]
+    _require(
+        len(set(pr_ids)) == len(pr_ids)
+        and len(set(pr_keys)) == len(pr_keys)
+        and not (set(pr_ids) & (set(originals) | set(paper_events))),
+        "coverage_pr_inventory",
+    )
+    failed_papers = set()
+    for cid in failure_ids:
+        if cid in pr_ids:
+            continue
+        event = paper_events.get(cid)
+        original = originals.get(cid, {})
+        _require(
+            event is not None
+            and cid in audit["selected_card_ids"]
+            and cid in archive["archive_paper_ids"]
+            and event in original.get("activity_events", [original]),
+            "native_card_missing",
+        )
+        failed_papers.add(cid)
+    if failed_events is not None:
+        supplied_rows = [
+            (cid, _mapping(event)) for cid, event in failed_events if cid in failed_papers
+        ]
+        supplied = dict(supplied_rows)
+        _require(len(supplied_rows) == len(supplied), "coverage_events")
+        _require(supplied == {cid: paper_events[cid] for cid in failed_papers}, "coverage_events")
+    return failed_papers
+
+
 def validate_selection(
     audit_or_path,
     cards_or_path,
@@ -670,6 +910,7 @@ def validate_selection(
     evidence_packet=None,
     history=None,
     source_snapshot_replay=None,
+    coverage_disposition=None,
 ):
     """Verify sealed selection inputs and locators; never re-run or change a judgment."""
     if isinstance(audit_or_path, (str, Path)):
@@ -923,7 +1164,21 @@ def validate_selection(
         audit["archive_paper_ids"] if audit["mode"] == "recovery" else audit["selected_card_ids"]
     )
     _require(audit.get("required_native_ids") == required, "required_native_inventory")
-    _require(set(required) <= set(native_papers), "native_card_missing")
+    covered = set()
+    if coverage_disposition is not None:
+        covered = validate_analysis_failure_coverage(
+            coverage_disposition,
+            native,
+            day=day,
+            collection_path=collection_path,
+            selection_sha256=sha(path.read_bytes())
+            if isinstance(audit_or_path, (str, Path))
+            else None,
+        )
+        _require(audit["mode"] == "normal", "native_card_missing")
+        _, covered_raw = _read_ref(coverage_disposition["files"]["selection"])
+        _require(canonical(json.loads(covered_raw)) == canonical(audit), "coverage_selection")
+    _require(set(required) <= set(native_papers) | covered, "native_card_missing")
     if evidence_packet is not None:
         packet = (
             json.loads(Path(evidence_packet).read_bytes())

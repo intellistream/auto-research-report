@@ -499,17 +499,36 @@ class EvidenceCard(ReviewState):
                 r"\s+faster\s+than\b",
                 re.I,
             )
+            reported_performance = re.compile(
+                r"\b(?:delivers?|delivered|sustains?|sustained|attains?|attained)\b"
+                r"\s+(?:up\s+to\s+)?(?<![\w.])\d+(?:\.\d+)?\s*(?:x|×|%)"
+                r"\s+(?:of\s+)?(?:the\s+)?(?:serving\s+|inference\s+)?"
+                r"(?:throughput|performance|speed)\s+(?:of|over|versus|vs\.?)\s+\S",
+                re.I,
+            )
             prospective = re.compile(
                 r"\b(?:aims?|goals?|objectives?|plans?|expects?|expected|hopes?|"
                 r"intends?|intended|seeks?|designed\s+to|potentially|"
-                r"hypothesiz(?:e[sd]?|ing)|may|might|could|would|should|will)\b",
+                r"if|unless|assuming|suppos(?:e[sd]?|ing)|"
+                r"hypothesiz(?:e[sd]?|ing)|propos(?:e[sd]?|ing)|may|might|could|would|should|will)\b",
+                re.I,
+            )
+            negated_performance = re.compile(
+                r"\b(?:not|never|cannot|can't|doesn't|don't|didn't|fail(?:s|ed)?\s+to)"
+                r"\s+(?:deliver(?:s|ed)?|sustain(?:s|ed)?|attain(?:s|ed)?)\b",
                 re.I,
             )
             if not any(
-                result_cue.search(quote)
-                or any(
-                    quantified_faster.search(sentence) and not prospective.search(sentence)
-                    for sentence in re.split(r"(?<=[.!?。！？])\s+|\n+", quote)
+                any(
+                    (
+                        result_cue.search(sentence)
+                        or quantified_faster.search(sentence)
+                        or reported_performance.search(sentence)
+                    )
+                    and not prospective.search(sentence)
+                    and not negated_performance.search(sentence)
+                    # Layout breaks must not detach a result from its plan or condition.
+                    for sentence in re.split(r"(?<=[.!?。！？])\s+", re.sub(r"\s+", " ", quote))
                 )
                 for quote in self.analysis.evidence_quotes
             ):

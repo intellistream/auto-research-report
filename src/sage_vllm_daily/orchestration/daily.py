@@ -35,6 +35,129 @@ from sage_vllm_daily.runtime.card import CardGraphResources
 from sage_vllm_daily.schemas import LoopGuardConfig
 
 
+def _validate_selection_analysis_resume(
+    prior,
+    terminal,
+    *,
+    collection,
+    collection_path,
+    day,
+    max_events,
+    one_event_per_work,
+    config,
+    guard,
+    selection,
+    paper_selection_checkpoint,
+    selection_sha256,
+    reader_checkpoint,
+):
+    """S+A must describe the exact frozen INITIAL, including failed inputs."""
+    from sage_vllm_daily.contracts.stages import PreparedInput
+    from sage_vllm_daily.operators.analysis.analyze import (
+        analysis_input_digest,
+        analysis_policy_fingerprint,
+    )
+    from sage_vllm_daily.operators.search.events import SearchEvents
+    from sage_vllm_daily.schemas import card_paper
+
+    if terminal is None or prior.analysis_fingerprint != analysis_policy_fingerprint(
+        None, config, guard, None
+    ):
+        raise ValueError(
+            "Paper selection analysis recovery requires its hash-bound original INITIAL and terminal lineage"
+        )
+    bound_sha = terminal.manifest.get("paper_selection", {}).get("sha256")
+    binding = {"source": "parent_manifest", "sha256": bound_sha}
+    if bound_sha is None:
+        # Older native runs kept S/SHA in the scheduler job rather than SaveRun's
+        # manifest. Require that original job; matching keep IDs alone is not proof.
+        from sage_vllm_daily.contracts.scheduled_analysis import validate_scheduled_analysis_job
+        from sage_vllm_daily.orchestration.analysis_recovery import read
+
+        root = terminal.root
+        if root.parent.name != str(day) or root.parent.parent.name != "generate":
+            raise ValueError("Analysis recovery lacks its original paper selection binding")
+        job_path = root.parents[2] / "job.json"
+        raw_job = read(job_path)
+        job = json.loads(raw_job)
+        validate_scheduled_analysis_job(
+            job,
+            day=day,
+            attempt_dir=job_path.parent,
+            collection_path=collection_path,
+            selection_path=paper_selection_checkpoint,
+            selection_sha256=selection_sha256,
+        )
+        bound_sha = job.get("paper_selection_sha256")
+        selection_path = job.get("paper_selection_checkpoint")
+        if hashlib.sha256(read(selection_path)).hexdigest() != bound_sha:
+            raise ValueError("Analysis recovery scheduled selection binding changed")
+        terminal.snapshots[job_path] = hashlib.sha256(raw_job).hexdigest()
+        binding = {
+            "source": "scheduled_job",
+            "path": str(job_path),
+            "sha256": terminal.snapshots[job_path],
+        }
+    if bound_sha != selection_sha256:
+        raise ValueError("Paper selection differs from the original analysis run")
+    prepared = PreparedInput.from_batch(
+        SearchEvents(
+            collection,
+            day,
+            max_events,
+            one_event_per_work=one_event_per_work,
+        ).execute()
+    )
+    keep = set(selection["selected_card_ids"])
+    subjects = [s for s in prepared.subjects if not hasattr(s, "arxiv_id") or s.subject_id in keep]
+    ids = {s.subject_id for s in subjects}
+    expected = prepared.model_copy(
+        update={
+            "subjects": subjects,
+            "events": [
+                e
+                for e in prepared.events
+                if not hasattr(e, "arxiv_id") or f"arxiv:{e.arxiv_id}@{e.version}" in ids
+            ],
+            "evidence": [a for a in prepared.evidence if a.event_id in ids],
+            "evidence_gaps": [a for a in prepared.evidence_gaps if a.event_id in ids],
+            "omitted": [a for a in prepared.omitted if a.event_id in ids],
+        }
+    )
+    retained = PreparedInput.model_validate(
+        prior.model_dump(include=set(PreparedInput.model_fields))
+    )
+    if expected != retained or not prior.analysis_receipts:
+        raise ValueError("Paper selection analysis checkpoint events or evidence changed")
+    evidence, screening = retained.evidence_index(), retained.screening_index()
+    receipts = {r.event_id: r for r in prior.analysis_receipts}
+    for event in retained.analysis_inputs():
+        if receipts[event.event_id].input_sha256 != analysis_input_digest(
+            event,
+            evidence.get(event.event_id, ()),
+            screening.get(event.event_id),
+            body_fallback=retained.body_semantics == "single_material",
+        ):
+            raise ValueError("Paper selection analysis checkpoint input fingerprint changed")
+    if {card.card_id for card in prior.cards if card_paper(card)} | {
+        failure.event_id for failure in prior.failures if failure.event_id in keep
+    } != keep:
+        raise ValueError("Paper selection analysis success and failure coverage differ")
+    if reader_checkpoint is not None:
+        reader = Path(reader_checkpoint).resolve()
+        if reader != terminal.root / "daily-report" or not all(
+            (reader / name).is_file()
+            and isinstance(json.loads((reader / name).read_bytes()), dict)
+            and json.loads((reader / name).read_bytes())
+            for name in ("reader-entries.json", "reader-delivery.json")
+        ):
+            raise ValueError("Paper selection recovery cannot reuse a foreign or empty Reader")
+        manifest = json.loads((reader / "manifest.json").read_bytes())
+        if manifest.get("paper_selection_sha256") != selection_sha256:
+            raise ValueError("Reader checkpoint belongs to a different paper selection")
+    return binding
+
+
 def run_pipeline(
     snapshot_path: Path | None,
     day: date,
@@ -99,11 +222,10 @@ def run_pipeline(
             or synthetic
             or snapshot_path is not None
             or annotations_path is not None
-            or analysis_checkpoint is not None
-            or reader_checkpoint is not None
+            or (reader_checkpoint is not None and analysis_checkpoint is None)
         ):
             raise ValueError(
-                "Paper selection consumption requires a native first-analysis daily run"
+                "Paper selection consumption requires a native daily run with bound analysis reuse only"
             )
         from sage_vllm_daily.operators.search._paper_screen_sources import (
             make_source_snapshot_replay,
@@ -364,6 +486,11 @@ def run_pipeline(
     }
     if analysis_progress is not None:
         metadata["analysis_progress_path"] = str(analysis_progress)
+    if paper_selection_checkpoint is not None:
+        metadata["paper_selection"] = {
+            "path": str(paper_selection_checkpoint),
+            "sha256": paper_selection_sha256,
+        }
     terminal_reuse = None
     if analysis_checkpoint is not None:
         from sage_vllm_daily.contracts.stages import AnalysisCheckpoint
@@ -394,6 +521,24 @@ def run_pipeline(
                 metadata["initial_analysis_reuse"]["mode"] = (
                     "reuse_initial_and_hash_bound_terminal_cards"
                 )
+        if paper_selection_checkpoint is not None:
+            metadata["initial_analysis_reuse"]["paper_selection_binding"] = (
+                _validate_selection_analysis_resume(
+                    prior_analysis,
+                    terminal_reuse,
+                    collection=collection,
+                    collection_path=collection_path,
+                    day=day,
+                    max_events=max_events,
+                    one_event_per_work=one_event_per_work,
+                    config=config,
+                    guard=guard,
+                    selection=json.loads(paper_selection_checkpoint.read_bytes()),
+                    paper_selection_checkpoint=paper_selection_checkpoint,
+                    selection_sha256=paper_selection_sha256,
+                    reader_checkpoint=reader_checkpoint,
+                )
+            )
     env = LocalEnvironment(f"sage-vllm-daily-{run_id}")
     resources = CardGraphResources()
     try:

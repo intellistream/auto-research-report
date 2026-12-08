@@ -322,12 +322,11 @@ def main() -> int:
             or not args.daily_report
             or not args.direct_reader_writing
             or not args.paper_high_value_screen
-            or args.analysis_checkpoint is not None
-            or args.reader_checkpoint is not None
+            or (args.reader_checkpoint is not None and args.analysis_checkpoint is None)
         ):
             raise ValueError(
                 "Paper selection requires native --collection --daily-report "
-                "--direct-reader-writing --paper-high-value-screen without analysis/reader reuse"
+                "--direct-reader-writing --paper-high-value-screen with bound analysis reuse only"
             )
         if annotations is None and not args.daily_report:
             ModelConfig.for_report(args.backend)

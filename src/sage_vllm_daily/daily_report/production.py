@@ -605,6 +605,7 @@ def production_input(
     select_body=None,
     body_history=None,
     paper_selected_card_ids=None,
+    paper_failure_coverage=None,
 ):
     """Return full selected cards plus a separately named display projection and audit."""
     # A caller flag may add a synthetic warning, but cannot erase known provenance.
@@ -625,7 +626,18 @@ def production_input(
         # its relevance/review decision in the upstream archive.
         paper_ids = {card.card_id for card in cards if card_paper(card) is not None}
         keep = set(paper_selected_card_ids)
-        if not keep <= paper_ids:
+        covered = set()
+        if paper_failure_coverage is not None:
+            from sage_vllm_daily.contracts.paper_screening import validate_analysis_failure_coverage
+
+            covered = validate_analysis_failure_coverage(
+                paper_failure_coverage,
+                cards,
+                day=day,
+                analysis_failures=analysis_failures,
+                failed_events=failed_events,
+            )
+        if not keep <= paper_ids | covered:
             raise ValueError("Paper publication selection contains an unknown native paper")
         for section in selected.sections:
             section.entries = [
@@ -778,6 +790,26 @@ def production_input(
                         "measurement_ranges"
                     ]
             delivered.append(original)
+    source_bound_papers = (
+        set(paper_selected_card_ids or ()) & {card.card_id for card in cards if card_paper(card)}
+        if direct_reader_writing
+        else set()
+    )
+    delivered_ids = {row["card_id"] for row in delivered}
+    for card_id in sorted(source_bound_papers - delivered_ids):
+        card = by_id[card_id]
+        draft = pending_display_card(card=card)
+        delivered.append(
+            {
+                **card.model_dump(mode="json"),
+                "card_id": card_id,
+                "display_content": draft.content.model_dump(mode="json"),
+            }
+        )
+    for row in delivered:
+        if row["card_id"] in source_bound_papers:
+            row["display_source_bound_candidate"] = True
+            row["display_needs_review"] = True
     notice = ""
     if collection_complete is False:
         notice = "合入清单完整，部分详情采集失败。" if pr_candidates is not None else "采集不完整。"
@@ -819,6 +851,8 @@ def production_input(
         # daily report prints each PR once, preferring the selected event of its chain.
         by_work = {}
         for entry in selected.pending_entries:
+            if entry.card_id in source_bound_papers:
+                continue  # This native paper has one independent reader candidate.
             if pr_candidates is not None and card_pull_request(by_id[entry.card_id]):
                 continue  # Already represented by its merged inventory row.
             draft = pending_display_card(card=by_id[entry.card_id])
