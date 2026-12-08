@@ -83,7 +83,7 @@ def _mapping(value):
 
 def load_items(cards_or_path):
     if isinstance(cards_or_path, (str, Path)):
-        raw = Path(cards_or_path).read_bytes()
+        raw = _checked_path(_lexical_absolute(cards_or_path)).read_bytes()
         try:
             rows = json.loads(raw)
         except ValueError:
@@ -172,7 +172,67 @@ def billing_sum(rows):
     }
 
 
-def _validate_journal(reference, fingerprint, base, bound=None):
+def decision_from_reply(raw, cid, candidate):
+    """Replay the strict /1 output schema and the original, literal source mapping."""
+
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            _require(key not in result, "reply_schema")
+            result[key] = value
+        return result
+
+    answer = json.loads(raw, object_pairs_hook=unique_object)
+    fields = {"status", "impact", "support", "novelty", "reason", "mechanism", "boundary"}
+    _require(
+        isinstance(answer, dict) and fields <= set(answer) <= fields | {"citations"}, "reply_schema"
+    )
+    citations = answer.get("citations", [])
+    _require(isinstance(citations, list) and len(citations) <= 3, "reply_schema")
+    refs = {f"s{i}": sid for i, sid in enumerate(candidate["source_order"], 1)}
+    row = {key: answer[key] for key in fields} | {"card_id": cid, "citations": []}
+    for citation in citations:
+        _require(
+            isinstance(citation, dict) and set(citation) == {"source_ref", "quote"}, "reply_schema"
+        )
+        alias, quote = citation["source_ref"], citation["quote"]
+        _require(isinstance(alias, str) and 1 <= len(alias) <= 16 and alias.strip(), "reply_schema")
+        _require(
+            isinstance(quote, str) and 8 <= len(quote) <= 1200 and quote.strip(), "reply_schema"
+        )
+        _require(alias in refs, "citation_source")
+        sid = refs[alias]
+        start = candidate["sources"][sid].find(quote)
+        _require(start >= 0, "citation_literal")
+        row["citations"].append(
+            {
+                "source_id": sid,
+                "quote": quote,
+                "start": start,
+                "end": start + len(quote),
+                "sha256": sha(quote.encode()),
+            }
+        )
+    return validate_decision(row, candidate)
+
+
+def pending_decision(cid, *, no_material=False):
+    return {
+        "card_id": cid,
+        "status": "pending",
+        "impact": "unclear",
+        "support": "partial",
+        "novelty": "unclear",
+        "reason": "只有摘要或同版方法与验证材料不可用，保持待核。"
+        if no_material
+        else "模型回复或逐字来源绑定未通过，保留原失败记录待核。",
+        "mechanism": "现有材料尚不足以完成独立价值判断。",
+        "boundary": "保持待核，不作为排除或事实审核通过。",
+        "citations": [],
+    }
+
+
+def _validate_journal(reference, fingerprint, base, bound=None, *, candidate=None):
     _, raw = _read_ref(reference, base, bound=bound)
     journal = json.loads(raw)
     _require(
@@ -214,6 +274,29 @@ def _validate_journal(reference, fingerprint, base, bound=None):
         calls.append(expected)
     _require(journal["usage"] == _usage_sum(calls), "journal_usage")
     _require(journal["billing"] == billing_sum(billing), "journal_billing")
+    _require(
+        journal["decision"]["status"] == "pending" or journal["usage"]["requests"] > 0,
+        "judgment_never_ran",
+    )
+    context = journal.get("reply_context", candidate)
+    _require(isinstance(context, dict), "journal_reply_context")
+    if candidate is not None and fingerprint is not None and "reply_context" in journal:
+        _require(all(context[key] == candidate[key] for key in context), "journal_reply_context")
+    expected_decision = pending_decision(
+        journal["decision"]["card_id"],
+        no_material=not context["substantive_sources"] and not journal["calls"],
+    )
+    for call in journal["calls"]:
+        try:
+            rebuilt = decision_from_reply(call["reply"], journal["decision"]["card_id"], context)
+        except (ValueError, TypeError, KeyError):
+            if call.get("error_code") is None:
+                raise ValueError("paper_selection_journal_reply_invalid") from None
+        else:
+            expected_decision = rebuilt
+    _require(
+        canonical(journal["decision"]) == canonical(expected_decision), "journal_reply_decision"
+    )
     return journal
 
 
@@ -231,8 +314,8 @@ def collection_binding(collection_path, *, bound=None):
     if isinstance(collection_path, dict):
         bundle = collection_path.get("collection", collection_path)
         return {"payload_sha256": digest(_mapping(bundle)), "bundle": _mapping(bundle)}
-    root = Path(collection_path).resolve()
-    manifest_path = root / "manifest.json"
+    root = _checked_path(_lexical_absolute(collection_path))
+    manifest_path = _checked_path(root / "manifest.json")
     if bound is None:
         raw = manifest_path.read_bytes()
     else:
@@ -243,7 +326,7 @@ def collection_binding(collection_path, *, bound=None):
     _require("collection.json" in manifest.get("files", {}), "collection_manifest")
     contents = {}
     for name, checksum in manifest["files"].items():
-        file = (root / name).resolve()
+        file = _checked_path(root / name)
         _require(file.is_relative_to(root) and file.is_file(), "collection_path")
         _, contents[name] = _read_ref({"path": str(file), "sha256": checksum}, bound=bound)
     bundle = json.loads(contents["collection.json"])
@@ -263,6 +346,31 @@ def collection_binding(collection_path, *, bound=None):
     }
 
 
+def _lexical_absolute(value):
+    path = Path(value)
+    return path if path.is_absolute() else Path.cwd() / path
+
+
+def _checked_path(value, base=None):
+    path = Path(value)
+    relative = not path.is_absolute()
+    if relative:
+        _require(base is not None, "relative_reference")
+        path = _lexical_absolute(base) / path
+    # Keep lexical components (including a link before '..') until every parent is checked.
+    _require(
+        not any(
+            part.is_symlink() or (hasattr(part, "is_junction") and part.is_junction())
+            for part in (path, *path.parents)
+        ),
+        "reference_symlink",
+    )
+    path = path.resolve()
+    if relative:
+        _require(path.is_relative_to(Path(base).resolve()), "reference_escape")
+    return path
+
+
 def _read_ref(reference, base=None, *, bound=None):
     _require(
         isinstance(reference, dict) and set(reference) >= {"path", "sha256"}, "reference_shape"
@@ -272,18 +380,7 @@ def _read_ref(reference, base=None, *, bound=None):
         "reference_sha256",
     )
     _require(isinstance(reference["path"], str) and reference["path"], "reference_path")
-    path = Path(reference["path"])
-    if not path.is_absolute():
-        _require(base is not None, "relative_reference")
-        path = (base / path).resolve()
-        _require(path.is_relative_to(base.resolve()), "reference_escape")
-    _require(
-        not any(
-            part.is_symlink() or (hasattr(part, "is_junction") and part.is_junction())
-            for part in (path, *path.parents)
-        ),
-        "reference_symlink",
-    )
+    path = _checked_path(reference["path"], base)
     if bound is not None:
         key = str(path.resolve())
         _require(bound[0].get(key) == reference["sha256"], "file_manifest_reference_missing")
@@ -531,7 +628,7 @@ def validate_selection(
 ):
     """Verify sealed selection inputs and locators; never re-run or change a judgment."""
     if isinstance(audit_or_path, (str, Path)):
-        path = Path(audit_or_path).resolve()
+        path = _checked_path(_lexical_absolute(audit_or_path))
         audit = json.loads(path.read_bytes())
         base = path.parent
     else:
@@ -556,7 +653,10 @@ def validate_selection(
     if isinstance(collection_path, dict):
         supplied = collection_binding(collection_path)
     else:
-        _require(Path(collection_path).resolve() == Path(archive["path"]), "archive_path_mismatch")
+        _require(
+            _checked_path(_lexical_absolute(collection_path)) == Path(archive["path"]),
+            "archive_path_mismatch",
+        )
         supplied = archive
     _require(supplied["payload_sha256"] == archive["payload_sha256"], "archive_mismatch")
     _require(audit["archive_paper_ids"] == archive["archive_paper_ids"], "archive_inventory")
@@ -698,8 +798,14 @@ def validate_selection(
         superseded_refs = row.get("superseded_usage_refs", [])
         all_paths = [ref["path"] for ref in [*prior_refs, *superseded_refs, *attempt_refs]]
         _require(len(all_paths) == len(set(all_paths)), "duplicate_usage_journal")
-        old = [_validate_journal(ref, fingerprint, base, bound=bound) for ref in prior_refs]
-        superseded = [_validate_journal(ref, None, base, bound=bound) for ref in superseded_refs]
+        old = [
+            _validate_journal(ref, fingerprint, base, bound=bound, candidate=candidates[cid])
+            for ref in prior_refs
+        ]
+        superseded = [
+            _validate_journal(ref, None, base, bound=bound, candidate=candidates[cid])
+            for ref in superseded_refs
+        ]
         _require(
             all(
                 j["decision"]["card_id"] == cid and j["fingerprint"] != fingerprint
@@ -707,7 +813,10 @@ def validate_selection(
             ),
             "superseded_usage_identity",
         )
-        current = [_validate_journal(ref, fingerprint, base, bound=bound) for ref in attempt_refs]
+        current = [
+            _validate_journal(ref, fingerprint, base, bound=bound, candidate=candidates[cid])
+            for ref in attempt_refs
+        ]
         expected_usage = {
             "prior": _usage_sum([j["usage"] for j in [*old, *superseded]]),
             "attempt": _usage_sum([j["usage"] for j in current]),
@@ -831,6 +940,6 @@ def selection_references(audit_or_path):
         ),
         "file_manifest_shape",
     )
-    normalized = {str(Path(path).resolve()): checksum for path, checksum in files.items()}
+    normalized = {str(_checked_path(path)): checksum for path, checksum in files.items()}
     _require(len(normalized) == len(files), "file_manifest_alias")
     return normalized

@@ -2,9 +2,11 @@
 
 import argparse
 import copy
+import gzip
 import html
 import io
 import json
+import socket
 import subprocess
 import time
 from dataclasses import replace
@@ -16,6 +18,8 @@ import pytest
 from sage_vllm_daily.agents.harness import LLMClient
 from sage_vllm_daily.config import BACKENDS, ModelConfig
 from sage_vllm_daily.contracts.paper_screening import (
+    _read_ref,
+    _validate_journal,
     _verified_source_snapshot,
     canonical,
     load_items,
@@ -404,6 +408,431 @@ def test_interrupted_after_journal_reuses_it_without_model_resend(tmp_path, monk
     result = resolve(path, tmp_path, output="recovered")
     audit, _ = validate(result)
     assert len(calls) == 1 and audit["status"] == "complete"
+
+
+def test_interrupted_journal_cannot_replace_pending_with_exclude(tmp_path, monkeypatch):
+    path = original(tmp_path, monkeypatch)
+    _, inputs = validate(path)
+    calls = model(monkeypatch, "pending")
+    actual = recovery.screen_one_candidate
+
+    def interrupted(*args, **kwargs):
+        actual(*args, **kwargs)
+        raise KeyboardInterrupt("after journal seal, before selection")
+
+    monkeypatch.setattr(recovery, "screen_one_candidate", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        resolve(path, tmp_path)
+    journal_path = next((tmp_path / "paper-screen-resolve").rglob("attempt-*.json"))
+    journal = json.loads(journal_path.read_bytes())
+    assert json.loads(journal["calls"][0]["reply"])["status"] == "pending"
+    journal["decision"].update(status="exclude", impact="local")
+    journal_path.write_bytes(canonical(journal))
+    # Even a new reference with the attacker's current digest must fail semantic replay.
+    with pytest.raises(ValueError, match="journal_reply_decision"):
+        _validate_journal(
+            {"path": str(journal_path), "sha256": sha(journal_path.read_bytes())},
+            journal["fingerprint"],
+            None,
+            candidate=next(iter(inputs["candidates"].values())),
+        )
+    monkeypatch.setattr(recovery, "screen_one_candidate", actual)
+    with pytest.raises(ValueError, match="reference_changed"):
+        resolve(path, tmp_path, output="after-tamper")
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "damage", ["missing-index", "missing-journal", "missing-both", "before-seal"]
+)
+def test_incomplete_recovery_seal_never_resends(tmp_path, monkeypatch, damage):
+    path = original(tmp_path, monkeypatch)
+    calls = model(monkeypatch)
+    actual = recovery.screen_one_candidate
+    actual_judge = operator._judge
+
+    def interrupted(*args, **kwargs):
+        if damage == "before-seal":
+            actual_judge(*args, **kwargs)
+        else:
+            actual(*args, **kwargs)
+        raise KeyboardInterrupt("synthetic crash")
+
+    monkeypatch.setattr(
+        operator if damage == "before-seal" else recovery,
+        "_judge" if damage == "before-seal" else "screen_one_candidate",
+        interrupted,
+    )
+    with pytest.raises(KeyboardInterrupt):
+        resolve(path, tmp_path)
+    operation = tmp_path / "paper-screen-resolve"
+    if damage in {"missing-index", "missing-both"}:
+        next(
+            p for p in operation.rglob("journal-index/*.json") if ".started." not in p.name
+        ).unlink()
+    if damage in {"missing-journal", "missing-both"}:
+        next(operation.rglob("attempt-*.json")).unlink()
+    monkeypatch.setattr(recovery, "screen_one_candidate", actual)
+    monkeypatch.setattr(operator, "_judge", actual_judge)
+    with pytest.raises(ValueError, match="recovery_index_incomplete"):
+        resolve(path, tmp_path, output="after-crash")
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("impact", "unclear"),
+        ("support", "partial"),
+        ("novelty", "unclear"),
+        ("reason", "篡改判断理由。"),
+        ("mechanism", "篡改机制。"),
+        ("boundary", "篡改边界。"),
+        ("citations", []),
+    ],
+)
+def test_contract_replays_every_pending_reply_field(tmp_path, monkeypatch, field, value):
+    path = original(tmp_path, monkeypatch)
+    calls = model(monkeypatch, "pending")
+    result = resolve(path, tmp_path)
+    audit, _ = validate(result)
+    ref = audit["decisions"][0]["attempt_journal_refs"][0]
+    journal_path = Path(ref["path"])
+    journal = json.loads(journal_path.read_bytes())
+    journal["decision"][field] = value
+    journal_path.write_bytes(canonical(journal))
+    checksum = sha(journal_path.read_bytes())
+    ref["sha256"] = checksum
+    for entry in audit["journal_refs"]:
+        if entry["path"] == ref["path"]:
+            entry["sha256"] = checksum
+    audit["files_sha256"][ref["path"]] = checksum
+    result.write_bytes(canonical(audit))
+    with pytest.raises(ValueError, match="journal_reply_decision"):
+        validate(result)
+    assert len(calls) == 1
+
+
+def _directory_alias(alias, real, kind):
+    if kind == "junction" and __import__("os").name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(real), str(alias))
+    else:
+        alias.symlink_to(real, target_is_directory=True)
+
+
+@pytest.mark.parametrize("kind", ["symlink", "junction"])
+def test_relative_reference_symlink_is_rejected(tmp_path, kind):
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "payload.json").write_bytes(b"{}")
+    _directory_alias(tmp_path / "alias", real, kind)
+    for name in ("alias/payload.json", "alias/../real/payload.json"):
+        with pytest.raises(ValueError, match="reference_symlink"):
+            _read_ref({"path": name, "sha256": sha(b"{}")}, tmp_path)
+
+
+@pytest.mark.parametrize("kind", ["symlink", "junction"])
+def test_full_checkpoint_with_relative_journal_symlink_is_rejected(tmp_path, monkeypatch, kind):
+    from test_daily_guidance_entrypoint import scheduler
+
+    path = original(tmp_path, monkeypatch)
+    model(monkeypatch)
+    result = resolve(path, tmp_path)
+    audit, inputs = validate(result)
+    ref = audit["decisions"][0]["attempt_journal_refs"][0]
+    old_path = Path(ref["path"])
+    real = result.parent / "real"
+    real.mkdir()
+    journal_path = real / old_path.name
+    journal_path.write_bytes(old_path.read_bytes())
+    audit["files_sha256"][str(journal_path)] = audit["files_sha256"].pop(str(old_path))
+    for entry in audit["journal_refs"]:
+        if entry["path"] == str(old_path):
+            entry["path"] = str(journal_path)
+    _directory_alias(result.parent / "journal-alias", real, kind)
+    ref["path"] = "journal-alias/" + journal_path.name
+    result.write_bytes(canonical(audit))
+    with pytest.raises(ValueError, match="symlink"):
+        validate(result)
+    with pytest.raises(ValueError, match="symlink"):
+        scheduler.validate_normal_paper_recovery(
+            result,
+            sha(result.read_bytes()),
+            {
+                "path": str(path),
+                "sha256": sha(path.read_bytes()),
+                "mode": "normal",
+                "status": "pending",
+                "pending_card_ids": json.loads(path.read_bytes())["pending_card_ids"],
+            },
+            day=audit["day"],
+            collection=Path(inputs["collection"]["path"]),
+            generator_src=Path(__file__).resolve().parents[1] / "src",
+            data_root=tmp_path,
+        )
+
+
+@pytest.mark.parametrize(
+    "metadata,visible",
+    [
+        ("Synthetic paper 0", "Entirely different paper title"),
+        ("Entirely different paper title", "Synthetic paper 0"),
+    ],
+)
+def test_pdf_metadata_cannot_mask_wrong_visible_title(metadata, visible):
+    from reportlab.pdfgen.canvas import Canvas
+
+    output = io.BytesIO()
+    canvas = Canvas(output, invariant=1)
+    canvas.setTitle(metadata)
+    canvas.drawString(30, 750, visible + " arXiv:2612.00001v1")
+    canvas.drawString(30, 720, TEXT)
+    canvas.save()
+    with pytest.raises(arxiv.ArxivSourceIntegrityError, match="fulltext_title_mismatch"):
+        arxiv.parse_fixed_version_source(
+            output.getvalue(),
+            arxiv_id="2612.00001",
+            version="v1",
+            title="Synthetic paper 0",
+            format="pdf",
+            deadline=time.monotonic() + 30,
+        )
+
+
+class _Trickle(httpx.SyncByteStream):
+    closed = False
+
+    def __iter__(self):
+        for _ in range(10):
+            time.sleep(0.04)
+            yield b" "
+        yield b"{}"
+
+    def close(self):
+        self.closed = True
+
+
+def test_model_trickle_response_obeys_absolute_deadline(tmp_path, monkeypatch):
+    path = original(tmp_path, monkeypatch)
+    _, inputs = validate(path)
+    cid, candidate = next(iter(inputs["candidates"].items()))
+    requests = []
+    stream = _Trickle()
+
+    def network(request):
+        requests.append(request)
+        return httpx.Response(200, stream=stream)
+
+    monkeypatch.setattr(
+        operator,
+        "LLMClient",
+        lambda config, **kwargs: LLMClient(
+            config, api_key="synthetic-credential", transport=httpx.MockTransport(network), **kwargs
+        ),
+    )
+    started = time.monotonic()
+    row, calls = operator._judge(
+        cid, candidate, CONFIG, [], tmp_path, max_attempts=1, deadline=started + 0.12
+    )
+    elapsed = time.monotonic() - started
+    assert elapsed < 0.20
+    assert row["status"] == "pending" and len(calls) == len(requests) == 1
+    assert calls[0]["billing"]["missing_request_count"] == 1
+    assert stream.closed
+
+
+def test_source_trickle_response_obeys_absolute_deadline():
+    requests = []
+    stream = _Trickle()
+
+    def network(request):
+        requests.append(request)
+        return httpx.Response(200, stream=stream)
+
+    with httpx.Client(transport=httpx.MockTransport(network)) as client:
+        started = time.monotonic()
+        acquired = arxiv.fetch_fixed_version_sources(
+            "2612.00001",
+            "v1",
+            "Synthetic paper 0",
+            deadline=started + 0.12,
+            client=client,
+            pacer=arxiv.RequestPacer(),
+        )
+        elapsed = time.monotonic() - started
+    assert elapsed < 0.20 and len(requests) == acquired["http_requests"] == 1
+    assert not acquired["items"] and stream.closed
+    receipt = acquired["receipts"][0]
+    assert receipt["error"] and not receipt["body_complete"]
+
+
+def test_deadline_allows_httpcore_cleanup_and_closes_late_connection():
+    from sage_vllm_daily.http_deadline import stream_before
+
+    closed = []
+
+    class LateConnection:
+        def close(self):
+            closed.append("late")
+
+    class Cleanup(_Trickle):
+        def close(self):
+            request.extensions["trace"]("http11.response_closed.started", {})
+            request.extensions["trace"]("http11.receive_response_body.failed", {})
+            closed.append("response")
+
+    def network(request):
+        return httpx.Response(200, stream=Cleanup())
+
+    with httpx.Client(transport=httpx.MockTransport(network)) as client:
+        request = client.build_request("GET", "https://arxiv.org/html/2612.00001v1")
+        with pytest.raises(httpx.ReadTimeout, match="absolute_deadline"):
+            with stream_before(client, request, time.monotonic() + 0.12) as (_, chunks):
+                list(chunks)
+        with pytest.raises(httpx.ReadTimeout, match="absolute_deadline"):
+            request.extensions["trace"](
+                "connection.connect_tcp.complete", {"return_value": LateConnection()}
+            )
+    assert "response" in closed and "late" in closed
+
+
+@pytest.mark.parametrize("stage", ["headers", "body", "pooled-headers"])
+def test_absolute_deadline_interrupts_blocked_first_network_read(tmp_path, monkeypatch, stage):
+    path = original(tmp_path, monkeypatch)
+    _, inputs = validate(path)
+    cid, candidate = next(iter(inputs["candidates"].items()))
+    requests = []
+    receiver, sender = socket.socketpair()
+
+    class Connection:
+        def get_extra_info(self, key):
+            assert key == "socket"
+            return receiver
+
+        def close(self):
+            receiver.close()
+
+    class Blocked(httpx.SyncByteStream):
+        def __iter__(self):
+            try:
+                yield receiver.recv(4096)
+            except OSError:
+                raise httpx.ReadError("cancelled socket") from None
+
+    connection = Connection()
+
+    def network(request):
+        requests.append(request)
+        # Offline substitute for httpcore's connection trace; recv really blocks
+        # with no idle timeout. The watchdog must shutdown the socket to unblock it.
+        if stage != "pooled-headers":
+            request.extensions["trace"](
+                "connection.connect_tcp.complete", {"return_value": connection}
+            )
+        if stage in {"headers", "pooled-headers"}:
+            try:
+                receiver.recv(4096)
+            except OSError:
+                pass
+        return httpx.Response(200, stream=Blocked(), extensions={"network_stream": connection})
+
+    transport = httpx.MockTransport(network)
+    if stage == "pooled-headers":
+        from types import SimpleNamespace
+
+        transport._pool = SimpleNamespace(
+            connections=[SimpleNamespace(is_idle=lambda: True, _network_stream=connection)]
+        )
+    monkeypatch.setattr(
+        operator,
+        "LLMClient",
+        lambda config, **kwargs: LLMClient(
+            config, api_key="synthetic-credential", transport=transport, **kwargs
+        ),
+    )
+    try:
+        started = time.monotonic()
+        row, calls = operator._judge(
+            cid, candidate, CONFIG, [], tmp_path, max_attempts=1, deadline=started + 0.12
+        )
+        assert time.monotonic() - started < 0.20
+        assert row["status"] == "pending" and len(calls) == len(requests) == 1
+        assert calls[0]["billing"]["missing_request_count"] == 1
+    finally:
+        sender.close()
+        receiver.close()
+
+
+@pytest.mark.parametrize("resolved", [False, True])
+def test_historical_journal_without_reply_context_still_replays(tmp_path, monkeypatch, resolved):
+    path = original(tmp_path, monkeypatch, pending=None if resolved else {})
+    old, old_inputs = validate(path)
+    if resolved:
+        model(monkeypatch)
+        path = resolve(path, tmp_path)
+    audit, _ = validate(path)
+    ref = audit["decisions"][0]["attempt_journal_refs"][0]
+    journal_path = Path(ref["path"])
+    journal = json.loads(journal_path.read_bytes())
+    del journal["reply_context"]
+    journal_path.write_bytes(canonical(journal))
+    checksum = sha(journal_path.read_bytes())
+    ref["sha256"] = checksum
+    for entry in audit["journal_refs"]:
+        if entry["path"] == ref["path"]:
+            entry["sha256"] = checksum
+    audit["files_sha256"][ref["path"]] = checksum
+    path.write_bytes(canonical(audit))
+    audit, inputs = validate(path)
+    if resolved:
+        receipt = json.loads((path.parent / "resolve-paper-screen-once.json").read_bytes())
+        receipt["new_journal_refs"][0]["sha256"] = checksum
+        receipt["new_selection_ref"]["sha256"] = sha(canonical(audit) + b"\n")
+        recovery.validate_resolve_receipt(receipt, old, audit, old_inputs, inputs)
+
+
+def test_absolute_deadline_keeps_compressed_model_reply_and_reported_billing(tmp_path, monkeypatch):
+    path = original(tmp_path, monkeypatch, pending={})
+    audit, inputs = validate(path)
+    cid, candidate = next(iter(inputs["candidates"].items()))
+    journal = json.loads(
+        Path(audit["decisions"][0]["attempt_journal_refs"][0]["path"]).read_bytes()
+    )
+    raw_reply = journal["calls"][0]["reply"]
+    requests = []
+
+    def network(request):
+        requests.append(request)
+        content = canonical(
+            {
+                "choices": [{"finish_reason": "stop", "message": {"content": raw_reply}}],
+                "usage": {
+                    "total_tokens": 30,
+                    "opencode": {"billing_source": "go", "allowance": 0.001},
+                },
+            }
+        )
+        return httpx.Response(
+            200,
+            stream=httpx.ByteStream(gzip.compress(content)),
+            headers={"Content-Encoding": "gzip"},
+        )
+
+    monkeypatch.setattr(
+        operator,
+        "LLMClient",
+        lambda config, **kwargs: LLMClient(
+            config, api_key="synthetic-credential", transport=httpx.MockTransport(network), **kwargs
+        ),
+    )
+    row, calls = operator._judge(
+        cid, candidate, CONFIG, [], tmp_path, max_attempts=1, deadline=time.monotonic() + 1
+    )
+    assert row["status"] == "keep" and len(calls) == len(requests) == 1
+    assert calls[0]["reply"] == raw_reply
+    assert calls[0]["billing"]["reported_go_allowance_usd"] == 0.001
 
 
 @pytest.mark.parametrize(

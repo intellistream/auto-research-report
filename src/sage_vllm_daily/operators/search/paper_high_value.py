@@ -24,9 +24,11 @@ from sage_vllm_daily.contracts.paper_screening import (
     candidate_fingerprint,
     canonical,
     collection_binding,
+    decision_from_reply,
     digest,
     load_items,
     paper_identity,
+    pending_decision,
     sha,
     validate_decision,
     validate_selection,
@@ -131,20 +133,6 @@ def _literal_citation_feedback(index, selected_ref, quote, candidate):
     ]
 
 
-def _pending(cid, reason):
-    return {
-        "card_id": cid,
-        "status": "pending",
-        "impact": "unclear",
-        "support": "partial",
-        "novelty": "unclear",
-        "reason": reason,
-        "mechanism": "现有材料尚不足以完成独立价值判断。",
-        "boundary": "保持待核，不作为排除或事实审核通过。",
-        "citations": [],
-    }
-
-
 def _judge(
     cid,
     candidate,
@@ -234,11 +222,11 @@ def _judge(
                         max_seconds=remaining,
                     ),
                     require_json=True,
+                    **({"deadline": deadline} if deadline is not None else {}),
                     **({"retry_rate_limit": False} if max_attempts == 1 else {}),
                 )
                 raw = response.message["content"]
                 answer = Judgment.model_validate_json(raw)
-                row = answer.model_dump(exclude={"citations"}) | {"card_id": cid, "citations": []}
                 for index, citation in enumerate(answer.citations):
                     if citation.source_ref not in refs:
                         raise ValueError("paper_selection_citation_source")
@@ -265,16 +253,7 @@ def _judge(
                                 }
                             ]
                         raise ValueError("paper_selection_citation_literal")
-                    row["citations"].append(
-                        {
-                            "source_id": sid,
-                            "quote": citation.quote,
-                            "start": start,
-                            "end": start + len(citation.quote),
-                            "sha256": sha(citation.quote.encode()),
-                        }
-                    )
-                latest = validate_decision(row, candidate)
+                latest = decision_from_reply(raw, cid, candidate)
                 last_error = None
                 feedback = []
             except ValidationError as error:
@@ -304,7 +283,7 @@ def _judge(
             calls.append(record)
         if latest is not None:
             break
-    return latest or _pending(cid, "模型回复或逐字来源绑定未通过，保留原失败记录待核。"), calls
+    return latest or pending_decision(cid), calls
 
 
 def _cache_location(state, cid, candidate, history_sha256, model_fingerprint):
@@ -345,6 +324,7 @@ def screen_one_candidate(
     max_attempts=2,
     deadline=None,
     recover=False,
+    recovery_index=None,
     previous_error=None,
 ):
     """Shared single-paper judgment, immediate journal seal and historical ledger."""
@@ -356,15 +336,31 @@ def screen_one_candidate(
     paths = [ref["path"] for ref in [*prior_refs, *superseded_refs]]
     if len(paths) != len(set(paths)):
         raise ValueError("paper_selection_duplicate_usage_journal")
-    prior = [_validate_journal(ref, fingerprint, None) for ref in prior_refs]
-    prior += [_validate_journal(ref, None, None) for ref in superseded_refs]
+    prior = [_validate_journal(ref, fingerprint, None, candidate=candidate) for ref in prior_refs]
+    prior += [_validate_journal(ref, None, None, candidate=candidate) for ref in superseded_refs]
     final_path = directory / "final.json"
     current_path = directory / f"attempt-{len(prior_refs) + 1:04}.json"
     cached = final_path.exists() and not recover
     current_ref, final_ref = None, None
-    if recover and current_path.exists():
-        current_ref = {"path": str(current_path), "sha256": sha(current_path.read_bytes())}
-        journal = _validate_journal(current_ref, fingerprint, None)
+    if recover and recovery_index is None:
+        raise ValueError("paper_screen_recovery_index_missing")
+    index_path = (
+        Path(recovery_index)
+        if recovery_index is not None
+        else directory.parent / "journal-index" / (digest(str(current_path.resolve())) + ".json")
+    )
+    started_path = index_path.with_suffix(".started.json")
+    if recover and started_path.exists() and not (current_path.exists() and index_path.exists()):
+        raise ValueError("paper_screen_recovery_index_incomplete")
+    if recover and (current_path.exists() or index_path.exists()):
+        if not index_path.is_file() or not current_path.is_file():
+            raise ValueError("paper_screen_recovery_index_incomplete")
+        current_ref = json.loads(index_path.read_bytes())
+        if not isinstance(current_ref, dict) or current_ref.get("path") != str(
+            current_path.resolve()
+        ):
+            raise ValueError("paper_screen_recovery_index_path")
+        journal = _validate_journal(current_ref, fingerprint, None, candidate=candidate)
         row = validate_decision(journal["decision"], candidate)
         calls = journal["calls"]
     elif cached:
@@ -373,8 +369,9 @@ def screen_one_candidate(
             raise ValueError("paper_screen_cache_fingerprint")
         row, calls = validate_decision(saved["decision"], candidate), []
     else:
+        write(started_path, {"path": str(current_path.resolve()), "fingerprint": fingerprint})
         if not candidate["substantive_sources"]:
-            row, calls = _pending(cid, "只有摘要或同版方法与验证材料不可用，保持待核。"), []
+            row, calls = pending_decision(cid, no_material=True), []
         else:
             row, calls = _judge(
                 cid,
@@ -390,12 +387,23 @@ def screen_one_candidate(
             current_path,
             {
                 "fingerprint": fingerprint,
+                "reply_context": {
+                    key: candidate[key]
+                    for key in (
+                        "sources",
+                        "source_order",
+                        "source_kinds",
+                        "substantive_sources",
+                        "omitted_source_ids",
+                    )
+                },
                 "decision": row,
                 "calls": calls,
                 "usage": _usage_sum([call["usage"] for call in calls]),
                 "billing": billing_sum([call["billing"] for call in calls]),
             },
         )
+        write(index_path, current_ref)
     if row["status"] != "pending":
         final_ref = (
             {"path": str(final_path), "sha256": sha(final_path.read_bytes())}

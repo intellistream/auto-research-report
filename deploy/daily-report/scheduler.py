@@ -105,10 +105,11 @@ def inside(path: Path, root: Path) -> Path:
 
 def persistent_file(path: Path, root: Path) -> Path:
     """Bind queued selection inputs to regular files in the persistent archive."""
+    path = path if path.is_absolute() else Path.cwd() / path
     if (
         any(
             part.is_symlink() or (hasattr(part, "is_junction") and part.is_junction())
-            for part in (path.absolute(), *path.absolute().parents)
+            for part in (path, *path.parents)
         )
         or not path.is_file()
         or not stat.S_ISREG(path.stat().st_mode)

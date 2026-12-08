@@ -99,7 +99,9 @@ def screen_cards(
 
 
 def _inside(path, root, *, file=False):
-    path = Path(os.path.abspath(path))
+    path = Path(path)
+    if not path.is_absolute():
+        path = Path.cwd() / path
     if any(
         p.is_symlink() or (hasattr(p, "is_junction") and p.is_junction())
         for p in (path, *path.parents)
@@ -311,7 +313,15 @@ def validate_resolve_receipt(receipt, old, new, old_inputs, new_inputs):
     ]
     if refs != expected_refs:
         raise ValueError("paper_screen_resolve_request_refs")
-    journals = [_validate_journal(ref, None, None) for ref in refs]
+    journal_candidates = {
+        ref["path"]: new_inputs["candidates"][cid]
+        for cid in processed
+        for ref in after[cid]["attempt_journal_refs"]
+    }
+    journals = [
+        _validate_journal(ref, None, None, candidate=journal_candidates[ref["path"]])
+        for ref in refs
+    ]
     if (
         receipt["new_request_count"] != sum(j["usage"]["requests"] for j in journals)
         or any(j["usage"]["requests"] > 1 for j in journals)
@@ -382,7 +392,9 @@ def resolve_paper_screen_once(
         title_normalizer=_fulltext_title,
         deadline=deadline,
     )
-    root = Path(os.path.abspath(data_root))
+    root = Path(data_root)
+    if not root.is_absolute():
+        root = Path.cwd() / root
     root = _inside(root, root.resolve())
     if not root.is_dir():
         raise ValueError("paper_screen_data_root")
@@ -535,6 +547,7 @@ def _resolve_locked(
             max_attempts=1,
             deadline=deadline,
             recover=True,
+            recovery_index=_inside(operation / "journal-index" / (fingerprint + ".json"), root),
             previous_error=previous_error,
         )
         inputs["candidates"][cid] = candidate
@@ -635,7 +648,10 @@ def add_resolve_command(commands):
 
 def run_resolve_command(args):
     try:
-        root = Path(args.data_root).resolve()
+        root = Path(args.data_root)
+        if not root.is_absolute():
+            root = Path.cwd() / root
+        root = _inside(root, root.resolve())
         # Read only the hash-bound model here. The core performs full validation
         # and source replay inside its shared monotonic deadline.
         selection = _inside(args.selection_checkpoint, root, file=True)

@@ -38,6 +38,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 import httpx
 
+from sage_vllm_daily.http_deadline import stream_before
 from sage_vllm_daily.schemas import EvidenceItem
 
 ALLOWED_DOMAINS = ("export.arxiv.org", "arxiv.org")
@@ -139,11 +140,17 @@ def parse_fixed_version_source(body, *, arxiv_id, version, title, format, deadli
     # The title's rendered spacing is an identity check, never citation normalization.
     from sage_vllm_daily.orchestration.source_review import _fulltext_title
 
-    title_text = parser.get("metadata_title", "") + " " + visible
+    metadata_title = parser.get("metadata_title", "").strip()
     if (
         format == "html"
         and not any(_fulltext_title(title) == _fulltext_title(heading) for heading in headings)
-    ) or (format == "pdf" and _fulltext_title(title) not in _fulltext_title(title_text)):
+    ) or (
+        format == "pdf"
+        and (
+            _fulltext_title(title) not in _fulltext_title(visible)
+            or (metadata_title and _fulltext_title(metadata_title) != _fulltext_title(title))
+        )
+    ):
         raise ArxivSourceIntegrityError("paper_screen_fulltext_title_mismatch")
     if time.monotonic() >= deadline:
         raise ArxivBudgetExceeded("source_parse_budget")
@@ -211,10 +218,10 @@ def fetch_fixed_version_sources(
                             "timeout": httpx.Timeout(min(20, reader._remaining())).as_dict()
                         },
                     )
-                    response = reader._client.send(
-                        request, stream=True, follow_redirects=False, auth=None
-                    )
-                    try:
+                    with stream_before(reader._client, request, deadline) as (
+                        response,
+                        response_chunks,
+                    ):
                         receipt.update(
                             final_url=str(response.url), http_status=response.status_code
                         )
@@ -225,7 +232,7 @@ def fetch_fixed_version_sources(
                         ):
                             receipt["error"] = "source_redirect"
                             integrity_failure = True
-                        for chunk in response.iter_bytes():
+                        for chunk in response_chunks:
                             receipt["received_bytes"] += len(chunk)
                             reader._remaining()
                             reader.bytes_used += len(chunk)
@@ -236,8 +243,6 @@ def fetch_fixed_version_sources(
                         receipt["body_complete"] = True
                         if response.status_code != 200 and receipt["error"] is None:
                             receipt["error"] = "http_" + str(response.status_code)
-                    finally:
-                        response.close()
                 except httpx.HTTPError:
                     receipt["error"] = "transport_error"
                 except ArxivBudgetExceeded as error:

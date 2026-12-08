@@ -25,6 +25,7 @@ from pydantic import BaseModel, ValidationError
 
 from sage_vllm_daily.agents.tools import ToolError, ToolRegistry, untrusted_source
 from sage_vllm_daily.config import ModelConfig, personal_api_key
+from sage_vllm_daily.http_deadline import stream_before
 from sage_vllm_daily.schemas import LoopGuardConfig
 
 Role = Literal["research", "review", "search"]
@@ -379,9 +380,12 @@ class LLMClient:
         tools: list[dict] | None = None,
         require_json: bool = True,
         retry_rate_limit: bool = True,
+        deadline: float | None = None,
     ) -> LLMResponse:
         try:
-            return self._complete(role, messages, budget, tools=tools, require_json=require_json)
+            return self._complete(
+                role, messages, budget, tools=tools, require_json=require_json, deadline=deadline
+            )
         except ModelRateLimited as error:
             delay = error.retry_after
             if (
@@ -392,7 +396,9 @@ class LLMClient:
             ):
                 raise
             time.sleep(delay)
-        return self._complete(role, messages, budget, tools=tools, require_json=require_json)
+        return self._complete(
+            role, messages, budget, tools=tools, require_json=require_json, deadline=deadline
+        )
 
     def _complete(
         self,
@@ -402,6 +408,7 @@ class LLMClient:
         *,
         tools: list[dict] | None,
         require_json: bool,
+        deadline: float | None = None,
     ) -> LLMResponse:
         if role not in self.roles:
             raise ValueError("Unknown agent role")
@@ -453,13 +460,30 @@ class LLMClient:
             headers["x-opencode-session"] = self._opencode_session
         invalid_json_error = None
         try:
-            response = self._client.post(
+            request = self._client.build_request(
+                "POST",
                 self.config.base_url.rstrip("/") + "/chat/completions",
                 headers=headers,
                 json=payload,
-                follow_redirects=False,
                 timeout=min(self.config.timeout_seconds, budget.remaining_seconds),
             )
+            if deadline is None:
+                response = self._client.send(request, follow_redirects=False)
+            else:
+                request_deadline = min(deadline, time.monotonic() + budget.remaining_seconds)
+                with stream_before(self._client, request, request_deadline) as (response, chunks):
+                    content = b"".join(chunks)
+                # Preserve the buffered Response interface for all existing protocol checks.
+                response = httpx.Response(
+                    response.status_code,
+                    headers={
+                        key: value
+                        for key, value in response.headers.items()
+                        if key not in {"content-encoding", "content-length", "transfer-encoding"}
+                    },
+                    content=content,
+                    request=request,
+                )
             if response.status_code != 200:
                 if self._opencode_session:
                     opencode_usage["http_status"] = response.status_code
