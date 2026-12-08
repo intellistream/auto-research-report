@@ -1503,7 +1503,15 @@ class Scheduler:
             raise ValueError(
                 "Paper selection recovery requires retained Cards, reader and complete sources"
             )
-        normal_selection = paper_selection_checkpoint is not None and record.get("resume") == {}
+        normal_analysis_resume = (
+            paper_selection_checkpoint is not None
+            and not resume.get("cards")
+            and bool(resume.get("analysis_checkpoint"))
+            and read_json(paper_selection_checkpoint).get("mode") == "normal"
+        )
+        normal_selection = paper_selection_checkpoint is not None and (
+            record.get("resume") == {} or normal_analysis_resume
+        )
         if paper_selection_checkpoint is not None:
             if collection is None or not (
                 normal_selection or (resume.get("cards") and resume.get("reader_checkpoint"))
@@ -1525,6 +1533,12 @@ class Scheduler:
                     generator_src=config.source_dir / "src",
                     data_root=self.root,
                 )
+                if normal_analysis_resume:
+                    if record.get("paper_selection_sha256") != paper_selection_sha256:
+                        raise ValueError(
+                            "Analysis recovery must retain its original paper selection checksum"
+                        )
+                    persistent_file(Path(resume["analysis_checkpoint"]), self.root)
         if collection is not None and resume.get("cards") and resume.get("reader_checkpoint"):
             output = attempt / "assemble"
             destination = output / day / "live-recovered" / "daily-report"
@@ -1622,6 +1636,48 @@ class Scheduler:
             and resume.get("analysis_checkpoint")
             and resume.get("reader_checkpoint")
         )
+        if normal_analysis_resume and initial_reader_recovery:
+            reader = Path(resume["reader_checkpoint"])
+            if reader.is_symlink() or not reader.resolve().is_relative_to(self.root.resolve()):
+                raise ValueError("Reader recovery must stay in its retained data archive")
+            initial_parent = Path(resume["analysis_checkpoint"]).parent
+            terminal_name = initial_parent.name.removesuffix(".analysis").removesuffix(".failed")
+            if (
+                reader.resolve()
+                != (initial_parent.with_name(terminal_name) / "daily-report").resolve()
+            ):
+                raise ValueError("Reader recovery must belong to its original analysis run")
+            initial_reader_recovery = all(
+                (reader / name).is_file()
+                and isinstance(read_json(reader / name), dict)
+                and read_json(reader / name)
+                for name in ("reader-entries.json", "reader-delivery.json")
+            )
+            if initial_reader_recovery:
+                initial_reader_recovery = (
+                    read_json(reader / "manifest.json").get("paper_selection_sha256")
+                    == paper_selection_sha256
+                )
+            if initial_reader_recovery:
+                entries, deliveries = (
+                    read_json(persistent_file(reader / name, self.root))
+                    for name in ("reader-entries.json", "reader-delivery.json")
+                )
+                initial_reader_recovery = any(
+                    isinstance(entry, dict)
+                    and isinstance(entry.get("source_sha256"), str)
+                    and re.fullmatch(r"[0-9a-f]{64}", entry.get("source_sha256", ""))
+                    and isinstance(entry.get("fields"), dict)
+                    and all(
+                        isinstance(entry["fields"].get(key), str) and entry["fields"][key].strip()
+                        for key in ("title_zh", "problem", "optimization", "effects_and_limits")
+                    )
+                    and isinstance(deliveries.get(cid), dict)
+                    and isinstance(deliveries[cid].get("receipt"), dict)
+                    and deliveries[cid].get("receipt", {}).get("source_sha256")
+                    == entry["source_sha256"]
+                    for cid, entry in entries.items()
+                )
         if guidance_seed is not None and not initial_reader_recovery:
             raise ValueError(
                 "Guidance requires retained Cards, reader checkpoint and complete sources"

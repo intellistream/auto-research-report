@@ -1168,6 +1168,7 @@ def apply_reader_projection(
     isolate_paper_failures=False,
     replayed_paper_failures=None,
     isolate_entry_failures=False,
+    selected_paper_ids=(),
 ):
     """Keep the upstream status and placement while replacing display prose only."""
     blockers = {}
@@ -1197,6 +1198,16 @@ def apply_reader_projection(
             blockers[card_id] = {
                 "source_sha256": reader_source_hash(sources),
                 "error_code": code,
+            }
+            return content
+        except (HarnessError, ReportModelUnavailable, ValueError) as error:
+            if card_id not in selected_paper_ids:
+                raise
+            blockers[card_id] = {
+                "source_sha256": reader_source_hash(sources),
+                "error_code": "reader_model_unavailable"
+                if isinstance(error, (HarnessError, ReportModelUnavailable))
+                else "reader_entry_failed",
             }
             return content
 
@@ -1241,8 +1252,9 @@ def apply_reader_projection(
             }
         )
 
-    from sage_vllm_daily.agents.harness import BudgetExceeded
+    from sage_vllm_daily.agents.harness import BudgetExceeded, HarnessError
     from sage_vllm_daily.contracts.daily_report import ReportContent
+    from sage_vllm_daily.daily_report.generation import ReportModelUnavailable
     from sage_vllm_daily.daily_report.reader_delivery import ReaderReviewProtocol
     from sage_vllm_daily.daily_report.relation_audit import RelationAuditError
 

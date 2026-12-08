@@ -7,6 +7,9 @@ REPOSITORIES = {"vllm-project/vllm": "upstream", "vllm-project/vllm-ascend": "as
 
 def adapt_cards(batch: DailyReportInput) -> list[DisplayCard]:
     result = list(batch.pending_cards)
+    source_bound_candidates = {
+        raw["card_id"] for raw in batch.cards if raw.get("display_source_bound_candidate")
+    }
     for raw in batch.cards:
         content = ReportContent.model_validate(
             raw["display_content"] if "display_content" in raw else raw["report_content"],
@@ -121,6 +124,7 @@ def adapt_cards(batch: DailyReportInput) -> list[DisplayCard]:
             for c in result
             if (
                 not c.needs_review
+                or c.card_id in source_bound_candidates
                 or (
                     batch.pending_in_body
                     and (c.source_type != "paper" or batch.pending_papers_in_body)

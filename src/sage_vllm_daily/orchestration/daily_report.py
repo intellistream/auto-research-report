@@ -188,6 +188,8 @@ def run_daily_report(
         ]
         if pending or paper_selection_checkpoint is not None:
             manifest["pending_papers"] = len(pending)
+            if paper_selection_checkpoint is not None:
+                manifest["pending_cards"] = len(batch.pending_cards)
             write_json(output / "pending-papers.json", pending)
 
     try:
@@ -226,6 +228,15 @@ def run_daily_report(
                 raise ValueError("Analysis failures do not match the merged inventory checkpoint")
             (output / "pr-inventory.json").write_bytes(raw_inventory)
             manifest["pr_inventory_sha256"] = hashlib.sha256(raw_inventory).hexdigest()
+        if (
+            analysis_failures is None
+            and paper_selection_checkpoint is not None
+            and input_path.suffix == ".jsonl"
+        ):
+            adjacent_failures = input_path.with_name("analysis-failures.json")
+            if adjacent_failures.is_file():
+                analysis_failures = json.loads(adjacent_failures.read_bytes())
+                diagnostics["analysis_failures"] = analysis_failures
         failures = [AnalysisFailure.model_validate(f) for f in (analysis_failures or [])]
         write_json(output / "analysis-failures.json", [f.model_dump(mode="json") for f in failures])
         manifest["analysis_failures"] = len(failures)
@@ -389,8 +400,12 @@ def run_daily_report(
                     encoding="utf-8",
                 )
             paper_selection = None
+            paper_coverage = None
             if paper_selection_checkpoint is not None:
-                from sage_vllm_daily.contracts.paper_screening import validate_selection
+                from sage_vllm_daily.contracts.paper_screening import (
+                    analysis_failure_coverage,
+                    validate_selection,
+                )
                 from sage_vllm_daily.operators.search._paper_screen_sources import (
                     make_source_snapshot_replay,
                 )
@@ -417,6 +432,34 @@ def run_daily_report(
                     and selection_digest != paper_selection_sha256
                 ):
                     raise ValueError("Paper selection checksum differs from the scheduled attempt")
+                selection_value = json.loads(selection_raw)
+                native_paper_ids = {card.card_id for card in originals if is_paper_source(card)}
+                missing_papers = sorted(
+                    set(selection_value.get("selected_card_ids", [])) - native_paper_ids
+                )
+                diagnostics["missing_paper_ids"] = [
+                    cid
+                    for cid in missing_papers
+                    if re.fullmatch(r"arxiv:(?:\d{4}\.\d{4,5}|[a-z][a-z.-]*/\d{7})@v[1-9]\d*", cid)
+                ]
+                if (
+                    missing_papers
+                    and selection_value.get("mode") == "normal"
+                    and all(
+                        input_path.with_name(name).is_file()
+                        for name in (
+                            "manifest.json",
+                            "analysis-receipts.json",
+                            "events.jsonl",
+                        )
+                    )
+                ):
+                    paper_coverage = analysis_failure_coverage(
+                        input_path,
+                        selection_path,
+                        day=day,
+                        collection_path=source_collection_path,
+                    )
                 paper_selection = validate_selection(
                     selection_path,
                     input_path,
@@ -426,6 +469,7 @@ def run_daily_report(
                         source_supplement_reader=read_source_supplement,
                         title_normalizer=_fulltext_title,
                     ),
+                    coverage_disposition=paper_coverage,
                 )
                 if paper_selection["status"] != "complete" or paper_selection["pending_card_ids"]:
                     raise ValueError("Pending high-value paper decisions cannot be published")
@@ -453,6 +497,22 @@ def run_daily_report(
                 manifest["checks"]["paper_high_value_selection"] = "passed"
                 responses["paper_selection_sha256"] = selection_digest
                 diagnostics["paper_selection_checkpoint"] = str(selection_path.resolve())
+                diagnostics["failed_paper_ids"] = diagnostics["missing_paper_ids"]
+                manifest["failed_paper_ids"] = diagnostics["failed_paper_ids"]
+                conflict_ids = [
+                    card.card_id
+                    for card in originals
+                    if card.card_id in paper_selection["selected_card_ids"]
+                    and not card.analysis.relevant
+                ]
+                manifest["paper_coverage"] = {
+                    "selected": len(paper_selection["selected_card_ids"]),
+                    "ready": 0,
+                    "pending": len(paper_selection["selected_card_ids"]),
+                    "conflict": len(conflict_ids),
+                }
+                diagnostics["paper_coverage"] = manifest["paper_coverage"]
+                diagnostics["paper_conflict_ids"] = conflict_ids
             body_history = {}
             if select_report_body:
                 from collections import Counter
@@ -506,6 +566,7 @@ def run_daily_report(
                 paper_selected_card_ids=(
                     paper_selection["selected_card_ids"] if paper_selection is not None else None
                 ),
+                paper_failure_coverage=paper_coverage,
             )
             if paper_selection is not None:
                 notice = (
@@ -904,8 +965,10 @@ def run_daily_report(
                 protect_benchmarks=protect_benchmarks,
                 audit=audit_entry if audit_reader is not None else None,
                 isolate_paper_failures=direct_reader_writing
-                and paper_only is False
-                and pr_candidates is not None,
+                and (
+                    (paper_only is False and pr_candidates is not None)
+                    or paper_selection is not None
+                ),
                 replayed_paper_failures={
                     card_id: {
                         "source_sha256": entry["source_sha256"],
@@ -915,6 +978,7 @@ def run_daily_report(
                     if isinstance(entry, dict) and "error_code" in entry
                 },
                 isolate_entry_failures=isolate_reader_failures,
+                selected_paper_ids=paper_selection["selected_card_ids"] if paper_selection else (),
             )
             diagnostics["reader_blockers"] = blockers
             if isolate_reader_failures:
@@ -937,7 +1001,9 @@ def run_daily_report(
                 for card_id, entry in responses.get("reader_delivery", {}).items()
                 if direct_reader_writing and entry["receipt"]["status"] != "verified"
             }
-            if direct_reader_writing and not paper_only and pr_candidates is not None:
+            if direct_reader_writing and (
+                (not paper_only and pr_candidates is not None) or paper_selection is not None
+            ):
                 deferred = {
                     card_id
                     for card_id in blockers.keys() | unverified.keys()
@@ -955,9 +1021,10 @@ def run_daily_report(
                         diagnostics["deferred_reader_papers"][card_id] = record or {
                             "review_status": unverified[card_id]
                         }
-                        batch.pending_cards.append(
-                            pending_display_card(card=original_cards[card_id])
-                        )
+                        if not any(item.card_id == card_id for item in batch.pending_cards):
+                            batch.pending_cards.append(
+                                pending_display_card(card=original_cards[card_id])
+                            )
                     batch.cards = [item for item in batch.cards if item["card_id"] not in deferred]
                     batch.pending_papers_in_body = False
                     manifest["selected_cards"] = len(batch.cards)
@@ -997,11 +1064,35 @@ def run_daily_report(
                         for key, receipt in publication_receipts.items()
                     },
                 )
-                if isolate_reader_failures:
+                if isolate_reader_failures or paper_selection is not None:
                     batch.reader_ready_ids = [
                         row.item_id for row in initial_publication.ready_items
                     ]
-                    diagnostics["isolated_reader_failures"] = manifest["publication_decision"]
+                    if paper_selection is not None:
+                        # Preserve verified prose and its receipt even when an upstream
+                        # conflict still prevents publication. One display row per work.
+                        missing_ids = {row.item_id for row in initial_publication.missing_items}
+                        withheld = [
+                            item
+                            for item in adapt_cards(
+                                batch.model_copy(update={"reader_ready_ids": None})
+                            )
+                            if item.source_type == "paper"
+                            and item.card_id in missing_ids
+                            and not any(p.card_id == item.card_id for p in batch.pending_cards)
+                        ]
+                        batch.pending_cards.extend(
+                            item.model_copy(update={"needs_review": True}) for item in withheld
+                        )
+                        batch.cards = [
+                            row
+                            for row in batch.cards
+                            if row["card_id"] not in {item.card_id for item in withheld}
+                        ]
+                        batch.pending_papers_in_body = False
+                        save_pending_papers(batch)
+                    if isolate_reader_failures:
+                        diagnostics["isolated_reader_failures"] = manifest["publication_decision"]
             if blockers or unverified:
                 if batch.pr_outcomes is not None:
                     write_json(
@@ -1209,7 +1300,7 @@ def run_daily_report(
             manifest["publication_decision"] = publication.model_dump(mode="json")
             write_json(output / "reader-receipts.json", responses["reader_receipts"])
             write_json(output / "publication-decisions.json", manifest["publication_decision"])
-            if isolate_reader_failures:
+            if isolate_reader_failures or paper_selection is not None:
                 batch.reader_ready_ids = [row.item_id for row in publication.ready_items]
                 manifest["selected_cards"] = len(adapt_cards(batch))
                 if publication.missing_items:
@@ -1220,6 +1311,14 @@ def run_daily_report(
                     batch.coverage_notice = "\n\n".join(
                         filter(None, [batch.coverage_notice, "读者稿缺项：" + missing + "。"])
                     )
+        if paper_selection_checkpoint is not None and "paper_coverage" in manifest:
+            selected_papers = set(paper_selection["selected_card_ids"])
+            ready_papers = selected_papers & set(batch.reader_ready_ids or ())
+            manifest["paper_coverage"].update(
+                ready=len(ready_papers),
+                pending=len(selected_papers - ready_papers),
+            )
+            diagnostics["paper_coverage"] = manifest["paper_coverage"]
         save_diagnostics()
         if batch.pr_outcomes is not None:
             outcomes = batch.pr_outcomes
@@ -1449,6 +1548,33 @@ def run_daily_report(
     except Exception as error:
         manifest["status"] = "failed"
         manifest["error_type"] = type(error).__name__
+        safe_selection_codes = {
+            "paper_selection_native_card_missing",
+            "paper_selection_day",
+            "paper_selection_sha256",
+            "paper_selection_archive_changed",
+            "paper_selection_archive_path_mismatch",
+            "paper_selection_archive_mismatch",
+            "paper_selection_required_native_inventory",
+            *(
+                "paper_selection_coverage_" + suffix
+                for suffix in (
+                    "cards",
+                    "run",
+                    "selection",
+                    "collection",
+                    "initial",
+                    "failures",
+                    "receipts",
+                    "events",
+                    "pr_inventory",
+                )
+            ),
+        }
+        if type(error) is ValueError and str(error) in safe_selection_codes:
+            manifest["error_code"] = diagnostics["error_code"] = str(error)
+            manifest["missing_paper_ids"] = diagnostics.get("missing_paper_ids", [])
+            save_diagnostics()
         from sage_vllm_daily.daily_report.reader_delivery import ReaderReviewProtocol
         from sage_vllm_daily.daily_report.relation_audit import RelationAuditError
 

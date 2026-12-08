@@ -185,7 +185,6 @@ def test_paper_evidence_checked_again_before_screening(tmp_path, monkeypatch):
         "daily",
         "direct",
         "screen",
-        "analysis",
         "reader",
     ],
 )

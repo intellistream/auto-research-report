@@ -18,7 +18,9 @@ from sage_vllm_daily.orchestration.paper_screening import screen_cards
 CONFIG = ModelConfig("https://model.invalid/v1", "synthetic-paper-screen")
 
 
-def normal_checkpoint(tmp_path, monkeypatch, *, count=2, prs=2, day="2026-12-07", batches=1):
+def normal_checkpoint(
+    tmp_path, monkeypatch, *, count=2, prs=2, day="2026-12-07", batches=1, paper_only=False
+):
     """Native archived inputs; every external response is a labeled offline fixture."""
     import test_resolve_paper_screen_once as resolver
     from test_arxiv_adapter import entry, feed
@@ -65,7 +67,9 @@ def normal_checkpoint(tmp_path, monkeypatch, *, count=2, prs=2, day="2026-12-07"
     )
     request = RetrievalRequest(
         window=Window.for_day(date.fromisoformat(day)),
-        sources=[
+        sources=[ArxivSource(queries=['all:"KV cache"'])]
+        if paper_only
+        else [
             GitHubSource(repositories=["vllm-project/vllm"], discovery_scope="merged"),
             ArxivSource(queries=['all:"KV cache"']),
         ],
