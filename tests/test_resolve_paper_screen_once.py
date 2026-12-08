@@ -308,6 +308,68 @@ def test_child_dns_success_never_calls_parent_dns(monkeypatch):
     assert set(threading.enumerate()) == baseline
 
 
+def test_child_dns_does_not_inherit_credentials_or_proxies(monkeypatch):
+    names = (
+        "OPENCODE_GO_API_KEY",
+        "LONGCAT_API_KEY",
+        "SAGE_CODEX_API_KEY",
+        "SYNTHETIC_API_KEY",
+        "SYNTHETIC_TOKEN",
+        "SYNTHETIC_SECRET",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+    )
+    for name in names:
+        monkeypatch.setenv(name, "synthetic-sentinel")
+    monkeypatch.setattr(
+        http_deadline,
+        "_DNS_PROGRAM",
+        "import json, os, sys\n"
+        "assert sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode\n"
+        f"print(json.dumps({{name: name in os.environ for name in {names!r}}}))",
+    )
+    child_environment = http_deadline._resolve_addresses(
+        "offline.invalid", 80, time.monotonic() + 1
+    )
+    assert child_environment == dict.fromkeys(names, False)
+
+
+def test_timer_start_failure_restores_backend_for_next_serial_request(monkeypatch):
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", _HTTP_HANDLE_REQUEST)
+    reached = []
+
+    def connect(backend, *args, **kwargs):
+        reached.append(backend)
+        raise http_deadline.ConnectError("original backend reached")
+
+    def start(timer):
+        raise RuntimeError("synthetic thread alloc failure")
+
+    monkeypatch.setattr(http_deadline.SyncBackend, "connect_tcp", connect)
+    monkeypatch.setattr(threading.Timer, "start", start)
+    for method in ("cancel", "join"):
+        monkeypatch.setattr(
+            threading.Timer, method, lambda *a: pytest.fail("unstarted timer cleanup")
+        )
+    baseline = set(threading.enumerate())
+    with httpx.Client(trust_env=False) as client:
+        pool = client._transport._pool
+        backend = pool._network_backend
+        request = client.build_request("GET", "http://offline.invalid/", timeout=1)
+        deadline = time.monotonic() + 0.03
+        with pytest.raises(RuntimeError, match="synthetic thread alloc failure"):
+            with http_deadline.stream_before(client, request, deadline):
+                pytest.fail("request must not start")
+        pool_restored = pool._network_backend is backend
+        assert pool_restored and not reached
+        time.sleep(max(0, deadline - time.monotonic()) + 0.01)
+        with pytest.raises(httpx.ConnectError, match="original backend reached"):
+            client.get("http://offline.invalid/", timeout=1)
+        assert reached == [backend]
+    assert set(threading.enumerate()) == baseline
+
+
 @pytest.mark.parametrize(
     "proxy,scheme,expected_sni",
     [

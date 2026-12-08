@@ -1,6 +1,7 @@
 """Synchronous HTTP streaming with a monotonic, connection-closing deadline."""
 
 import json
+import os
 import socket
 import ssl
 import subprocess
@@ -26,6 +27,22 @@ print(json.dumps(socket.getaddrinfo(sys.argv[1], int(sys.argv[2]), 0, socket.SOC
 def _resolve_addresses(host, port, deadline):
     if time.monotonic() >= deadline:
         raise ConnectTimeout("absolute_deadline")
+    allowed_env = (
+        ("SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "PATH", "COMSPEC", "TEMP", "TMP", "PATHEXT")
+        if os.name == "nt"
+        else (
+            "PATH",
+            "LANG",
+            "LC_ALL",
+            "LC_CTYPE",
+            "RES_OPTIONS",
+            "HOSTALIASES",
+            "LOCALDOMAIN",
+            "TZ",
+            "TMPDIR",
+        )
+    )
+    env = {key: os.environ[key] for key in allowed_env if key in os.environ}
     # File-backed stdout avoids communicate()'s Windows reader threads. Kill and
     # wait on every unfinished exit, including cancellation and malformed output.
     with tempfile.TemporaryFile() as output:
@@ -34,6 +51,7 @@ def _resolve_addresses(host, port, deadline):
             stdin=subprocess.DEVNULL,
             stdout=output,
             stderr=subprocess.DEVNULL,
+            env=env,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         try:
@@ -230,46 +248,49 @@ def stream_before(client, request, deadline):
         if stopped.is_set() or time.monotonic() >= deadline:
             raise httpx.ReadTimeout("absolute_deadline", request=request)
 
-    request.extensions["trace"] = trace
-    # Do not keep a deadline-controlled connection for a later, unguarded send.
-    request.headers["Connection"] = "close"
-    # Injected serial clients can already have a keep-alive connection. Its
-    # connect trace will not fire again, so register that socket before waiting
-    # for headers too. HTTPX/httpcore expose no public pre-header stream hook.
-    transport = client._transport_for_url(request.url)
-    pool = getattr(transport, "_pool", None)
     bindings = []
-    if isinstance(transport, httpx.HTTPTransport):
-        backend = _DeadlineBackend(deadline, register)
-        # These clients are used serially. Restore the pool and existing wrapper
-        # connections even on failure; preserve proxy routing and SSL contexts.
-        objects = [pool, *getattr(pool, "connections", ())]
-        seen = set()
-        while objects:
-            obj = objects.pop()
-            if obj is None or id(obj) in seen:
-                continue
-            seen.add(id(obj))
-            objects.append(getattr(obj, "_connection", None))
-            if hasattr(obj, "_network_backend"):
-                bindings.append((obj, obj._network_backend))
-                obj._network_backend = backend
-    timeouts = request.extensions.setdefault("timeout", {})
-    for phase in ("connect", "pool", "read", "write"):
-        timeout = timeouts.get(phase)
-        timeouts[phase] = min(
-            deadline - time.monotonic(), timeout if timeout is not None else remaining
-        )
-    for connection in getattr(pool, "connections", ()):
-        if connection.is_idle():
-            while connection is not None:
-                register(getattr(connection, "_network_stream", None))
-                connection = getattr(connection, "_connection", None)
     response = None
-    timer = threading.Timer(max(0, deadline - time.monotonic()), expire)
-    timer.daemon = True
-    timer.start()
+    timer = None
+    timer_started = False
     try:
+        request.extensions["trace"] = trace
+        # Do not keep a deadline-controlled connection for a later, unguarded send.
+        request.headers["Connection"] = "close"
+        # Injected serial clients can already have a keep-alive connection. Its
+        # connect trace will not fire again, so register that socket before waiting
+        # for headers too. HTTPX/httpcore expose no public pre-header stream hook.
+        transport = client._transport_for_url(request.url)
+        pool = getattr(transport, "_pool", None)
+        if isinstance(transport, httpx.HTTPTransport):
+            backend = _DeadlineBackend(deadline, register)
+            # These clients are used serially. Restore the pool and existing wrapper
+            # connections even on failure; preserve proxy routing and SSL contexts.
+            objects = [pool, *getattr(pool, "connections", ())]
+            seen = set()
+            while objects:
+                obj = objects.pop()
+                if obj is None or id(obj) in seen:
+                    continue
+                seen.add(id(obj))
+                objects.append(getattr(obj, "_connection", None))
+                if hasattr(obj, "_network_backend"):
+                    bindings.append((obj, obj._network_backend))
+                    obj._network_backend = backend
+        timeouts = request.extensions.setdefault("timeout", {})
+        for phase in ("connect", "pool", "read", "write"):
+            timeout = timeouts.get(phase)
+            timeouts[phase] = min(
+                deadline - time.monotonic(), timeout if timeout is not None else remaining
+            )
+        for connection in getattr(pool, "connections", ()):
+            if connection.is_idle():
+                while connection is not None:
+                    register(getattr(connection, "_network_stream", None))
+                    connection = getattr(connection, "_connection", None)
+        timer = threading.Timer(max(0, deadline - time.monotonic()), expire)
+        timer.daemon = True
+        timer.start()
+        timer_started = True
         check()
         response = client.send(request, stream=True, follow_redirects=False, auth=None)
         register(response.extensions.get("network_stream"))
@@ -291,13 +312,18 @@ def stream_before(client, request, deadline):
         yield response, chunks()
         check()
     finally:
-        timer.cancel()
-        timer.join()
         try:
-            if response is not None:
-                response.close()
+            if timer_started:
+                timer.cancel()
+                timer.join()
         finally:
-            for stream in streams:
-                close_stream(stream)
-            for obj, original in reversed(bindings):
-                obj._network_backend = original
+            try:
+                if response is not None:
+                    response.close()
+            finally:
+                try:
+                    for stream in streams:
+                        close_stream(stream)
+                finally:
+                    for obj, original in reversed(bindings):
+                        obj._network_backend = original
