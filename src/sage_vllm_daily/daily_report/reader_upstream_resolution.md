@@ -17,12 +17,45 @@ still_applicable, or unresolved. basis is reader_evidence or not_in_display. A r
 needs a nonempty, specific reason and supported claim_check_ids covering all affected display
 fields; alerts without a specific field require all four. not_in_display is allowed only when
 the old nonempty claim is absent from every display field AND the replacement has support.
+not_in_display is a basis, NEVER a status: use status="resolved_by_reader_evidence".
+For BOTH bases, claim_check_ids must be a nonempty list of distinct, actual supported checks
+covering ALL affected display fields, and reason must be nonempty and specific. Empty lists,
+invented IDs, unsupported checks, or partial field coverage cannot clear an alert.
 Never default to resolved, omit an alert, or claim unsupported evidence exists.
 
 Affected display fields follow the native contract exactly: problem -> problem;
 mechanism -> optimization; performance or limitations -> effects_and_limits;
 conditions -> BOTH optimization and effects_and_limits; format, empty or any other
 field -> ALL FOUR fields. Choose actual supported checks covering that entire set.
+
+Historical review:*:stop alerts have no specific field (empty / field=None) or claim.
+For recognized procedural/wrapper codes unanchored_repair, max_rounds, no_progress,
+runtime_budget, node_error, or relevance_disputed, use status="resolved_by_reader_evidence",
+basis="reader_evidence" ONLY when EVERY concrete content alert has been independently
+resolved and ALL FOUR native field checks are supported. Cite exactly these supported IDs:
+["field:title_zh", "field:problem", "field:optimization", "field:effects_and_limits"].
+Explain how the current frozen-source evidence addresses that historical stop. Do not treat
+its missing field as missing evidence: the complete four-field support is its anchor.
+Never use not_in_display for an empty stop claim. If any concrete conflict, missing experiment
+condition, or unsupported assertion remains, keep the stop still_applicable or unresolved.
+
+Old INITIAL schema alerts may concern internal fields no longer displayed: report_section,
+relevance, or format: missing required 'performance' field. direct_reader_writing replaces
+those old schema requirements with the four current fields. If the disputed old assertion
+is absent from EVERY display field and the verified current fields faithfully reflect frozen
+sources, use status="resolved_by_reader_evidence", basis="not_in_display", a specific reason,
+and all four supported field:* IDs above (these internal/format fields map to ALL FOUR).
+The native absence test requires alert.claim.strip() to be nonempty and the EXACT alert.claim
+string to be absent from every displayed value. A field-name-only claim such as "relevance"
+or "report_section" can satisfy that test only if that literal is absent. Empty claims cannot;
+use reader_evidence with all four supported checks only if the actual old issue is resolved,
+otherwise keep unresolved. Do not invent a claim, cite an internal field as a check ID, or
+return an empty claim_check_ids list just because the old field is not displayed.
+For missing performance, explicitly verify that effects_and_limits gives supported results
+or faithfully states that the source reports no performance data; missing legacy structure
+alone is not a missing real result. not_in_display cannot clear a condition_missing alert or
+numeric/factual conflict that still affects current prose, even if its old wording changed.
+Such real gaps/conflicts must stay still_applicable or unresolved and must block the stop too.
 
 JSON shape (replace every placeholder with input values; verdicts are your own):
 {"source_hash":"INPUT_SOURCE_HASH","fields_hash":"INPUT_FIELDS_HASH",

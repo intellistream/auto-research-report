@@ -2,6 +2,7 @@
 
 import re
 from decimal import ROUND_HALF_UP, Decimal
+from html import unescape
 from itertools import pairwise
 from typing import Literal, NamedTuple
 
@@ -1990,15 +1991,16 @@ def bind_reader_review(
             }.values()
         )
     _, display_catalog = display_passages(fields)
+    required_text = {(kind, unescape(text)): text for kind, text in required_facts}
     key_facts = []
     unattributed_experiments = []
     for fact_index, fact in enumerate(review.key_facts):
         citations = _bind_citations(fact.citations, catalog, groups)
         fact_text = _bind_fact_metric(
-            fact.fact,
+            required_text.get((fact.kind, unescape(fact.fact)), fact.fact),
             citations,
             catalog,
-            preserve=(fact.kind, fact.fact) in required_facts,
+            preserve=(fact.kind, unescape(fact.fact)) in required_text,
         )
         quote = fact.display_quote
         refs = fact.display_refs

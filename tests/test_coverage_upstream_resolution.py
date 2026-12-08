@@ -13,6 +13,7 @@ import pytest
 from test_coverage_arxiv_announcements import file_fixture, gate, put
 from test_coverage_paper_relations import relation_fixture
 from test_reader_publication import resolutions
+from test_upstream_resolution_stage import generator, reply_for
 
 from sage_vllm_daily.daily_report import publication
 from sage_vllm_daily.daily_report.publication import (
@@ -216,6 +217,153 @@ def test_resolved_escalated_paper_keeps_initial_frozen_and_passes_both_gates(tmp
     before = copy.deepcopy(data)
     assert gate._paper_coverage(**data)["paper_counts"]["included"] == 1
     assert data == before
+
+
+@pytest.mark.parametrize(
+    ("stop", "field", "claim"),
+    [
+        pytest.param("unanchored_repair", "performance", "旧稿错误的数字", id="2612.07395-stop"),
+        pytest.param("relevance_disputed", "relevance", "relevance", id="2612.06368-relevance"),
+        pytest.param("node_error", "report_section", "report_section", id="vllm-69994-section"),
+        pytest.param(
+            "unanchored_repair",
+            "format",
+            "format: missing required 'performance' field",
+            id="vllm-ascend-24855-performance",
+        ),
+    ],
+)
+def test_attempt7_legacy_alerts_pass_native_and_isolated_gate(tmp_path, stop, field, claim):
+    data = resolved_fixture(tmp_path)
+    card = data["cards"][0]
+    history = card["review_history"][0]
+    history["escalate_reason"] = stop
+    history["issues"][0].update(
+        issue_type="relevance_disputed" if field == "relevance" else "format",
+        field=field,
+        claim=claim,
+    )
+    identity, delivery = next(iter(data["deliveries"].items()))
+    fields = delivery["final"]
+    sources = gate._paper_sources(
+        card, data["collection"]["records"][0], abstract_locator=card["event"]["url"]
+    )
+    reply = reply_for(card, fields, sources)
+    # Stops have empty claims; only a nonempty, absent old schema claim may use this basis.
+    if field != "performance":
+        reply["upstream_resolutions"][1]["basis"] = "not_in_display"
+    model, flash, deep = generator(reply)
+    before = copy.deepcopy(data)
+    receipt = model.resolve_upstream_alerts(
+        identity, delivery["receipt"], fields, sources, upstream_card=card
+    )
+    assert data == before and len(flash.calls) == 1 and not deep.calls
+    delivery["receipt"] = receipt
+    decision = decide_publication(
+        identity,
+        receipt_from_native(receipt, fields, sources, upstream_card=card),
+        fields,
+        sources,
+        upstream_card=card,
+    )
+    assert decision.status == "ready"
+    data["publication_decisions"] = publication.aggregate_publication([decision]).model_dump(
+        mode="json"
+    )
+    assert gate._paper_coverage(**data)["paper_counts"]["included"] == 1
+    payload = tmp_path / "legacy.json"
+    payload.write_text(json.dumps(data), encoding="utf-8")
+    code = (
+        "import json,runpy,sys; from pathlib import Path; "
+        "gate=runpy.run_path(sys.argv[1]); "
+        "assert gate['_paper_coverage'](**json.loads(Path(sys.argv[2]).read_bytes()))['paper_counts']['included']==1; "
+        "assert 'pydantic' not in sys.modules and 'sage_vllm_daily' not in sys.modules"
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            "-B",
+            "-c",
+            code,
+            str(ROOT / "deploy/daily-report/coverage_gate.py"),
+            str(payload),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "condition_missing",
+        "content_conflict",
+        "missing_condition_support",
+        "unsupported_current_number",
+        "claim_still_displayed",
+        "empty_claim",
+        "empty_checks",
+        "partial_stop",
+    ],
+)
+def test_legacy_resolution_cannot_hide_current_content_or_missing_support(tmp_path, fault):
+    data = resolved_fixture(tmp_path)
+    card = data["cards"][0]
+    identity, delivery = next(iter(data["deliveries"].items()))
+    fields, receipt = delivery["final"], delivery["receipt"]
+    issue = card["review_history"][0]["issues"][0]
+    if fault in {
+        "condition_missing",
+        "content_conflict",
+        "missing_condition_support",
+        "unsupported_current_number",
+    }:
+        missing = fault in {"condition_missing", "missing_condition_support"}
+        issue["issue_type"] = "condition_missing" if missing else "fact_conflict"
+        issue["field"] = "conditions" if missing else "performance"
+    else:
+        issue.update(issue_type="format", field="report_section", claim="report_section")
+    receipt["upstream_resolutions"] = resolutions(card)
+    row = receipt["upstream_resolutions"][1]
+    if fault in {"condition_missing", "content_conflict"}:
+        row["status"] = "unresolved" if fault == "condition_missing" else "still_applicable"
+    elif fault == "missing_condition_support":
+        receipt["fields"]["optimization"].update(
+            ok=False, diagnostic_code="condition_missing", note="当前方法仍缺少来源要求的实验条件。"
+        )
+    elif fault == "unsupported_current_number":
+        fields["effects_and_limits"] += "延迟为999999毫秒。"
+        receipt["fields_sha256"] = gate._reader_hash(fields)
+        data["report"][identity]["content"].update(fields)
+    elif fault == "partial_stop":
+        receipt["upstream_resolutions"][0]["claim_check_ids"] = ["field:title_zh"]
+    else:
+        row["basis"] = "not_in_display"
+        if fault == "claim_still_displayed":
+            issue["claim"] = fields["problem"]
+        elif fault == "empty_claim":
+            issue["claim"] = ""
+        else:
+            row["claim_check_ids"] = []
+    receipt["upstream_history_hash"] = upstream_history_hash(card)
+    sources = gate._paper_sources(
+        card, data["collection"]["records"][0], abstract_locator=card["event"]["url"]
+    )
+    decision = decide_publication(
+        identity,
+        receipt_from_native(receipt, fields, sources, upstream_card=card),
+        fields,
+        sources,
+        upstream_card=card,
+    )
+    assert decision.status != "ready" and decision.unresolved_alert_ids
+    # Keep the old forged-ready decision to ensure the gate checks the evidence itself.
+    with pytest.raises(gate.CoverageError):
+        gate._paper_coverage(**data)
 
 
 def scheduler_bundle(tmp_path, data):
