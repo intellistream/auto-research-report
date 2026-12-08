@@ -1,6 +1,7 @@
 """Deterministic closeout regressions; all model replies stay offline."""
 
 import copy
+import html
 import json
 
 import pytest
@@ -198,3 +199,54 @@ def test_required_facts_retry_preserves_exact_list_and_bounded_difference(
     assert requests[1][0]["required_key_facts"] == expected
     correction = requests[1][1]["correction"]
     assert "逐字" in correction and json.dumps(expected, ensure_ascii=False) in correction
+
+
+@pytest.mark.parametrize("fact", ["LCSub>4", "LCSub<4", "LCSub>4 & LCSub<6"])
+@pytest.mark.parametrize("change", ["entities_only", "added", "deleted", "threshold"])
+def test_required_facts_accept_only_equivalent_html_entities(monkeypatch, fact, change):
+    sources = {
+        "body": f"Only missing cache blocks are sent and existing blocks are reused when {fact}. Another threshold is LCSub>5."
+    }
+    fields = {**FIELDS_VALUE, "effects_and_limits": f"满足{fact}时接收端可以直接复用已有缓存块。"}
+    _, catalog = review_passages(sources)
+    evidence = bind_reader_evidence(
+        {"result": {"scope": "behavior", "fact": fact, "citations": ["p1"]}, "boundary": None},
+        sources,
+        catalog=catalog,
+    )
+    returned = html.escape(
+        {
+            "entities_only": fact,
+            "added": fact + "，额外断言",
+            "deleted": fact.replace("LCSub", "LCsu"),
+            "threshold": fact.replace("4", "5"),
+        }[change]
+    )
+    reply = {
+        "fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
+        "key_facts": [
+            {
+                "kind": "result",
+                "present": True,
+                "fact": returned,
+                "citations": ["p1"],
+                "display_quote": fields["effects_and_limits"],
+            }
+        ],
+    }
+    requests = []
+    model = ModelGenerator(None)
+
+    def generate(*args, **kwargs):
+        requests.append(args)
+        return json.dumps(reply)
+
+    monkeypatch.setattr(model, "_generate", generate)
+    final, receipt = model.audit_reader_entry("paper", fields, sources, evidence=evidence)
+    assert final == fields
+    assert receipt["status"] == ("verified" if change == "entities_only" else "unverified")
+    if change != "entities_only":
+        assert receipt["initial"]["reason"] == "reader_required_facts_mismatch"
+    else:
+        assert len(requests) == 1
+        assert receipt["key_facts"][0]["fact"] == fact

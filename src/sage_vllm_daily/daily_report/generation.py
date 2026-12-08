@@ -3,6 +3,7 @@
 import copy
 import json
 import re
+from html import unescape
 from pathlib import Path
 from typing import Protocol
 
@@ -138,7 +139,7 @@ class ModelGenerator:
                 ],
                 Budget(
                     identity,
-                    max_tokens=16384 if upstream_only else 1000000,
+                    max_tokens=65536 if upstream_only else 1000000,
                     max_tool_calls=0,
                     max_seconds=min(120, client.config.timeout_seconds)
                     if upstream_only
@@ -1489,8 +1490,9 @@ class ModelGenerator:
                         required_facts=required_facts,
                     )
                     receipt["ignored_wire_fields"] = len(issues)
-                covered = set(reader_key_facts(receipt))
-                if evidence is not None and set(required_facts) != covered:
+                covered = {(kind, unescape(fact)) for kind, fact in reader_key_facts(receipt)}
+                required_keys = {(kind, unescape(fact)) for kind, fact in required_facts}
+                if evidence is not None and required_keys != covered:
 
                     def bounded_facts(facts):
                         return [
@@ -1502,7 +1504,7 @@ class ModelGenerator:
                         "expected_required_facts": bounded_facts(required_facts),
                         "returned_required_facts": bounded_facts(reader_key_facts(receipt)),
                     }
-                if evidence is None and not set(required_facts) <= covered:
+                if evidence is None and not required_keys <= covered:
                     return unverified(draft, "reader_brief_required_facts_missing")
                 if evidence is not None:
                     receipt["review_scope"] = payload["review_scope"]

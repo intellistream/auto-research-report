@@ -82,8 +82,9 @@ def test_upstream_only_review_binds_history_and_reuses_valid_receipt_without_cal
     )
     assert decision.status == "ready"
     assert len(flash.calls) == 1 and flash.calls[0]["role"] == "review"
-    assert flash.budgets[0].max_tokens <= 16384 and flash.budgets[0].max_seconds <= 120
+    assert flash.budgets[0].max_tokens == 65536 and flash.budgets[0].max_seconds <= 120
     assert flash.budgets[0].max_tool_calls == 0
+    assert flash.calls[0]["retry_rate_limit"] is False
     assert not deep.calls and model._deep_calls == 0
     assert map_diagnostic("node_error").category == "runtime_budget"
     assert (
@@ -133,7 +134,18 @@ def test_bad_or_unresolved_resolution_never_grants_publication(fault):
     assert not deep.calls and len(flash.calls) <= 1
 
 
-@pytest.mark.parametrize("fault", ["stale_history", "malformed", "missing_alert", "unknown_check"])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "stale_history",
+        "malformed",
+        "missing_alert",
+        "unknown_check",
+        "unresolved",
+        "still_applicable",
+        "failed",
+    ],
+)
 def test_stale_resolution_is_refreshed_without_rewriting_body(fault):
     card = old_card("node_error")
     native = native_review()
@@ -146,6 +158,12 @@ def test_stale_resolution_is_refreshed_without_rewriting_body(fault):
         native["upstream_resolutions"] = [{"unexpected": True}]
     elif fault == "missing_alert":
         native["upstream_resolutions"] = []
+    elif fault in {"unresolved", "still_applicable"}:
+        native["upstream_resolutions"][0]["status"] = fault
+    elif fault == "failed":
+        native.pop("upstream_resolutions")
+        native.pop("upstream_history_hash")
+        native["upstream_resolution_failure"] = "reader_upstream_resolution_failed"
     else:
         native["upstream_resolutions"][0]["claim_check_ids"] = ["unknown"]
     before = copy.deepcopy(native)
@@ -154,6 +172,7 @@ def test_stale_resolution_is_refreshed_without_rewriting_body(fault):
         "pr", native, FIELDS_VALUE, SOURCES, upstream_card=card
     )
     assert native == before and len(flash.calls) == 1
+    assert {key: refreshed[key] for key in native_review()} == native_review()
     assert (
         decide_publication(
             "pr",
@@ -197,7 +216,10 @@ def test_missing_model_client_keeps_all_upstream_alerts_unresolved():
     )
 
 
-def test_assemble_checkpoint_runs_only_upstream_review_and_then_reuses_it(pipeline, tmp_path):
+@pytest.mark.parametrize("previous", ["missing", "unresolved", "still_applicable", "failed"])
+def test_assemble_checkpoint_runs_only_upstream_review_and_then_reuses_it(
+    pipeline, tmp_path, previous
+):
     source, archive, cards, seed_type = pipeline(escalating=True)
     seed = run_daily_report(
         source,
@@ -211,8 +233,17 @@ def test_assemble_checkpoint_runs_only_upstream_review_and_then_reuses_it(pipeli
     deliveries = json.loads((seed / "reader-delivery.json").read_bytes())
     identity = cards[0].card_id
     native = deliveries[identity]["receipt"]
-    native.pop("upstream_history_hash")
-    native.pop("upstream_resolutions")
+    if previous == "missing":
+        native.pop("upstream_history_hash")
+        native.pop("upstream_resolutions")
+    elif previous == "failed":
+        native.pop("upstream_resolutions")
+        native.pop("upstream_history_hash")
+        native["upstream_resolution_failure"] = "reader_upstream_resolution_failed"
+    else:
+        for row in native["upstream_resolutions"]:
+            row["status"] = previous
+    body = {key: value for key, value in native.items() if not key.startswith("upstream_")}
     (seed / "reader-delivery.json").write_text(json.dumps(deliveries), encoding="utf-8")
     sources = {r["source_id"]: SOURCES["body"] for r in native["fields"]["problem"]["citations"]}
     model, flash, deep = generator(reply_for(cards[0], deliveries[identity]["final"], sources))
@@ -245,6 +276,7 @@ def test_assemble_checkpoint_runs_only_upstream_review_and_then_reuses_it(pipeli
     )
     saved = json.loads((output / "reader-delivery.json").read_bytes())[identity]
     assert saved["final"] == deliveries[identity]["final"]
+    assert {key: saved["receipt"][key] for key in body} == body
     assert len(flash.calls) == 1 and not deep.calls
     assert json.loads((output / "publication-decisions.json").read_bytes())["status"] == "ready"
     run_daily_report(
@@ -279,6 +311,43 @@ def test_assemble_checkpoint_runs_only_upstream_review_and_then_reuses_it(pipeli
     decision = json.loads((offline / "publication-decisions.json").read_bytes())
     assert not decision["ready_items"] and decision["expert_required_items"]
     assert len(flash.calls) == 1 and not deep.calls
+
+
+@pytest.mark.parametrize(
+    ("prompt_tokens", "completion_tokens", "ready"),
+    [(29578, 4096, True), (61440, 4096, True), (61441, 4096, False)],
+)
+def test_upstream_review_total_token_guard(prompt_tokens, completion_tokens, ready):
+    card = old_card("unanchored_repair")
+
+    class TokenClient(ResolutionClient):
+        def complete(self, role, messages, budget, **kwargs):
+            response = super().complete(role, messages, budget, **kwargs)
+            budget.add_tokens(prompt_tokens)
+            budget.add_tokens(completion_tokens)
+            return response
+
+    flash, deep = TokenClient(reply_for(card)), FakeClient(deep=True)
+    model = HybridModelGenerator(flash, deep)
+    native = native_review()
+    before = copy.deepcopy(native)
+    resolved = model.resolve_upstream_alerts(
+        "pr", native, FIELDS_VALUE, SOURCES, upstream_card=card
+    )
+    assert native == before
+    assert {key: resolved[key] for key in before} == before
+    decision = decide_publication(
+        "pr",
+        receipt_from_native(resolved, FIELDS_VALUE, SOURCES, upstream_card=card),
+        FIELDS_VALUE,
+        SOURCES,
+        upstream_card=card,
+    )
+    assert (decision.status == "ready") is ready
+    assert flash.budgets[0].max_tokens == 65536
+    assert len(flash.calls) == 1 and not deep.calls and model._deep_calls == 0
+    if not ready:
+        assert resolved["upstream_resolution_failure"] == "reader_upstream_resolution_failed"
 
 
 def test_all48_mixed_verified_bodies_reused_with_one_review_per_alerted_item(tmp_path, monkeypatch):
