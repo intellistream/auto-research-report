@@ -1,7 +1,7 @@
 """Offline regression for sealed selection, failed INITIAL and reader projections."""
 
 import json
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -74,6 +74,7 @@ def fixture_run(
     day=DAY,
     paper_only=False,
     native_root=None,
+    checkpoint_suffix=".analysis",
 ):
     old, selection, archive, prepared, _ = normal_checkpoint(
         tmp_path,
@@ -150,7 +151,7 @@ def fixture_run(
     write(root / "pr-inventory.json", inventory)
     write(root / "analysis-receipts.json", [r.model_dump(mode="json") for r in receipts])
     write(root / "analysis-failures.json", failure_rows)
-    checkpoint = root.with_name(root.name + ".analysis") / "analysis.json"
+    checkpoint = root.with_name(root.name + checkpoint_suffix) / "analysis.json"
     initial = AnalysisCheckpoint(
         **prepared.model_dump(),
         cards=successful,
@@ -393,11 +394,17 @@ def test_selected_escalated_and_relevance_conflicts_reach_reader_once(
     assert len(reader.called) == len(set(reader.called))
     manifest = json.loads((output / "manifest.json").read_bytes())
     assert manifest["paper_coverage"]["conflict"] == 1
-    assert manifest["paper_coverage"]["ready"] >= 1
+    # Upstream escalation remains pending even when Reader prose passes; the
+    # relevance conflict and the ordinary paper can become publication ready.
+    expected_ready = {run.cards[1].card_id, run.cards[2].card_id}
+    expected_pending = {run.cards[0].card_id}
+    normalized = json.loads((output / "normalized-cards.json").read_bytes())
+    assert {row["card_id"] for row in normalized} == expected_ready
+    assert manifest["paper_coverage"]["ready"] == len(expected_ready)
+    assert manifest["paper_coverage"]["pending"] == len(expected_pending)
     pending = json.loads((output / "pending-papers.json").read_bytes())
+    assert {row["card_id"] for row in pending} == expected_pending
     assert len(pending) == len({row["work_id"] for row in pending})
-    if fail_one:
-        assert run.cards[0].card_id in {row["card_id"] for row in pending}
     assert [c.model_dump(mode="json") for c in run.cards] == before
 
 
@@ -570,7 +577,7 @@ def seal_terminal(run):
     write(run.root / "manifest.json", manifest)
 
 
-def recovery_plan(run, tmp_path, *, reader=False):
+def recovery_plan(run, tmp_path, *, reader=False, job_day=True):
     from test_daily_guidance_entrypoint import scheduler
 
     old = json.loads(run.old.read_bytes())
@@ -600,6 +607,64 @@ def recovery_plan(run, tmp_path, *, reader=False):
             "pending_card_ids": old["pending_card_ids"],
         },
     }
+    # Match Scheduler.run_once's job.json and separate state/attempt metadata.
+    # The production attempt-0002 command used the isolated entrypoint form.
+    attempt = run.root.parents[2]
+    original_command = [
+        "python",
+        "-I",
+        "-B",
+        str(tmp_path / "release" / "entrypoint.py"),
+        "run",
+        "--date",
+        str(DAY),
+        "--backend",
+        "opencode-go",
+        "--daily-report",
+        "--direct-reader-writing",
+        "--one-event-per-work",
+        "--font-file",
+        str(instance.config.font_file),
+        "--output",
+        str(attempt / "generate"),
+        "--collection",
+        str(run.archive),
+        "--paper-high-value-screen",
+        "--paper-selection-checkpoint",
+        str(run.selection),
+        "--paper-selection-sha256",
+        sha(run.selection.read_bytes()),
+    ]
+    selection_binding = {
+        "paper_selection_checkpoint": str(run.selection),
+        "paper_selection_sha256": sha(run.selection.read_bytes()),
+        "paper_selection_pending_proof": record["paper_selection"],
+    }
+    job = {
+        "job_id": "00cabc5a0bd14cff947afcd5b8cd4833",
+        "day": str(DAY),
+        "data_dir": str(instance.root),
+        "command": original_command,
+        "cwd": str(instance.config.source_dir),
+        "env_file": str(instance.config.env_file),
+        "timeout": instance.config.process_timeout_seconds,
+        "max_log_bytes": instance.config.max_log_bytes,
+        **selection_binding,
+    }
+    if not job_day:
+        job.pop("day")
+    write(attempt / "job.json", job)
+    metadata = {
+        "job_id": job["job_id"],
+        "phase": "generate",
+        "attempt_dir": str(attempt),
+        "output_root": str(attempt / "generate"),
+        "started_at": "2026-12-08T09:05:16.590810+00:00",
+        "command": original_command,
+        "generator_commit": instance.config.generator_commit,
+        **selection_binding,
+    }
+    record.update(metadata, attempts=[metadata.copy()], job_file=str(attempt / "job.json"))
     if reader:
         for name in ("reader-entries.json", "reader-delivery.json"):
             write(reader_dir / name, {run.cards[0].card_id: {"synthetic": "retained"}})
@@ -619,7 +684,11 @@ def recovery_plan(run, tmp_path, *, reader=False):
 
 
 def test_scheduler_ignores_empty_and_malformed_reader_products(tmp_path, monkeypatch):
-    run = fixture_run(tmp_path, monkeypatch)
+    run = fixture_run(
+        tmp_path,
+        monkeypatch,
+        native_root=tmp_path / "old-attempt" / "generate" / str(DAY) / "live-original",
+    )
     seal_terminal(run)
     command, _, _, record, instance = recovery_plan(run, tmp_path)
     assert "--reader-checkpoint" not in command
@@ -646,7 +715,54 @@ def test_scheduler_ignores_empty_and_malformed_reader_products(tmp_path, monkeyp
         assert "--reader-checkpoint" not in command
 
 
-@pytest.mark.parametrize("binding", ["manifest", "legacy_job"])
+def test_legacy_job_fixture_matches_the_actual_scheduler_writer(tmp_path, monkeypatch):
+    from test_daily_guidance_entrypoint import scheduler
+    from test_paper_screen_scheduler import fake_worker
+
+    run = fixture_run(
+        tmp_path,
+        monkeypatch,
+        native_root=tmp_path / "attempt-0002" / "generate" / str(DAY) / "live-original",
+        checkpoint_suffix=".failed",
+    )
+    seal_terminal(run)
+    _, _, _, record, instance = recovery_plan(run, tmp_path)
+    original_job = json.loads((run.root.parents[2] / "job.json").read_bytes())
+    record.update(status="review_blocked", automatic_attempts=1, source_qa="pending")
+    instance.config.font_file.write_bytes(b"offline-font")
+    instance.save(
+        {
+            "schema_version": 1,
+            "generator_commit": instance.config.generator_commit,
+            "days": {str(DAY): record},
+        }
+    )
+    calls = fake_worker(instance, monkeypatch)
+    result = instance.run_once(
+        DAY,
+        retry=True,
+        paper_selection_checkpoint=run.selection,
+        now=datetime(2026, 12, 8, tzinfo=timezone.utc),
+    )
+    actual_job = scheduler.read_json(Path(result["job_file"]))
+    assert len(calls) == 1
+    assert set(original_job) == set(actual_job)
+    assert {"phase", "attempt_dir", "output_root"}.isdisjoint(actual_job)
+    # A later attempt in state must not replace the INITIAL's original job owner.
+    command, _, phase = instance._plan(
+        str(DAY),
+        result,
+        tmp_path / "another-retry",
+        None,
+        paper_selection_checkpoint=run.selection,
+        paper_selection_sha256=sha(run.selection.read_bytes()),
+    )
+    assert phase == "generate" and command[command.index("--analysis-checkpoint") + 1] == str(
+        run.checkpoint
+    )
+
+
+@pytest.mark.parametrize("binding", ["manifest", "legacy_job", "legacy_job_no_day"])
 def test_cli_scheduler_selection_and_analysis_reuse_60_and_retry_only_2(
     tmp_path, monkeypatch, binding
 ):
@@ -671,21 +787,16 @@ def test_cli_scheduler_selection_and_analysis_reuse_60_and_retry_only_2(
         failed_count=2,
         mixed_failures=True,
         native_root=native_root,
+        checkpoint_suffix=".failed",
     )
     seal_terminal(run)
-    if binding == "legacy_job":
+    if binding.startswith("legacy_job"):
         manifest = json.loads((run.root / "manifest.json").read_bytes())
         manifest.pop("paper_selection")
         write(run.root / "manifest.json", manifest)
-        write(
-            run.root.parents[2] / "job.json",
-            {
-                "day": str(DAY),
-                "paper_selection_checkpoint": str(run.selection),
-                "paper_selection_sha256": sha(run.selection.read_bytes()),
-            },
-        )
-    command, output, phase, record, _ = recovery_plan(run, tmp_path)
+    command, output, phase, record, _ = recovery_plan(
+        run, tmp_path, job_day=binding != "legacy_job_no_day"
+    )
     assert phase == "generate" and command[2] == "run"
     assert command[command.index("--analysis-checkpoint") + 1] == str(run.checkpoint)
     assert "--reader-checkpoint" not in command
@@ -693,7 +804,12 @@ def test_cli_scheduler_selection_and_analysis_reuse_60_and_retry_only_2(
     assert record["resume"]["analysis_checkpoint"] == str(run.checkpoint)
     before = {
         p: p.read_bytes()
-        for p in [run.selection, run.checkpoint, *run.root.iterdir()]
+        for p in [
+            run.selection,
+            run.checkpoint,
+            run.root.parents[2] / "job.json",
+            *run.root.iterdir(),
+        ]
         if p.is_file()
     }
     calls, reviewed, downstream = [], [], []
@@ -801,12 +917,185 @@ def test_cli_scheduler_selection_and_analysis_reuse_60_and_retry_only_2(
     proof = json.loads((current.parent / recovery.PROOF).read_bytes())
     saved_manifest = json.loads((current.parent / "manifest.json").read_bytes())
     assert saved_manifest["initial_analysis_reuse"]["paper_selection_binding"]["source"] == (
-        "scheduled_job" if binding == "legacy_job" else "parent_manifest"
+        "scheduled_job" if binding.startswith("legacy_job") else "parent_manifest"
     )
     assert proof["prior_usage"]["tokens"] == 60 * 30 + 2 * 10
     assert proof["attempt_usage"]["tokens"] == 2 * 25
     assert proof["cumulative_usage"]["tokens"] == 1870
     assert {p: p.read_bytes() for p in before} == before
+
+
+@pytest.mark.parametrize("consumer", ["runtime", "scheduler"])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "missing_command",
+        "missing_job_id",
+        "blank_job_id",
+        "empty_command",
+        "nonstring_command",
+        "missing_run",
+        "wrong_date",
+        "wrong_sha",
+        "wrong_output",
+        "wrong_collection",
+        "wrong_selection",
+        "duplicate_output",
+        "duplicate_sha",
+        "duplicate_date",
+        "duplicate_collection",
+        "duplicate_selection",
+        "equals_output",
+        "missing_flag_value",
+        "wrong_attempt_dir",
+        "wrong_output_root",
+        "wrong_phase",
+    ],
+)
+def test_original_scheduled_job_must_bind_the_exact_analysis_run(
+    tmp_path, monkeypatch, consumer, fault
+):
+    from sage_vllm_daily.orchestration import analysis_recovery as recovery
+    from sage_vllm_daily.orchestration.daily import _validate_selection_analysis_resume
+    from sage_vllm_daily.retrieval.storage import replay_collection
+
+    run = fixture_run(
+        tmp_path,
+        monkeypatch,
+        prs=1,
+        native_root=tmp_path / "attempt-0002" / "generate" / str(DAY) / "live-original",
+        checkpoint_suffix=".failed",
+    )
+    seal_terminal(run)
+    _, _, _, record, instance = recovery_plan(run, tmp_path)
+    manifest = json.loads((run.root / "manifest.json").read_bytes())
+    manifest.pop("paper_selection")
+    write(run.root / "manifest.json", manifest)
+    terminal = recovery.load_terminal_reuse(
+        run.checkpoint, day=DAY, source_sha256=run.source_sha, guard=GUARD
+    )
+    assert terminal is not None  # All negatives retain the genuine review/cost parent chain.
+    job_path = run.root.parents[2] / "job.json"
+    job = json.loads(job_path.read_bytes())
+    command = job["command"]
+    if fault.startswith("missing_") and fault != "missing_run" and fault != "missing_flag_value":
+        job.pop(fault.removeprefix("missing_"))
+    elif fault == "blank_job_id":
+        job["job_id"] = " "
+    elif fault == "empty_command":
+        job["command"] = []
+    elif fault == "nonstring_command":
+        command.append(42)
+    elif fault == "missing_run":
+        command[command.index("run")] = "unrelated"
+    elif fault in {"wrong_attempt_dir", "wrong_output_root", "wrong_phase"}:
+        job[fault.removeprefix("wrong_")] = (
+            "assemble" if fault == "wrong_phase" else str(tmp_path / "unrelated")
+        )
+    elif fault == "equals_output":
+        command.append(f"--output={tmp_path / 'unrelated'}")
+    elif fault == "missing_flag_value":
+        command.pop()  # --paper-selection-sha256 is left without its value.
+    else:
+        key = fault.split("_", 1)[1]
+        flag = {
+            "date": "--date",
+            "sha": "--paper-selection-sha256",
+            "output": "--output",
+            "collection": "--collection",
+            "selection": "--paper-selection-checkpoint",
+        }[key]
+        index = command.index(flag) + 1
+        if fault.startswith("duplicate_"):
+            command += [flag, command[index]]
+        else:
+            command[index] = (
+                "0" * 64
+                if key == "sha"
+                else "2026-12-06"
+                if key == "date"
+                else str(tmp_path / "unrelated")
+            )
+    write(job_path, job)
+    before = {p: p.read_bytes() for p in (job_path, run.selection, run.checkpoint, run.path)}
+    with pytest.raises(ValueError):
+        if consumer == "runtime":
+            _validate_selection_analysis_resume(
+                run.initial,
+                terminal,
+                collection=replay_collection(run.archive),
+                collection_path=run.archive,
+                day=DAY,
+                max_events=20,
+                one_event_per_work=True,
+                config=CONFIG,
+                guard=GUARD,
+                selection=run.audit,
+                paper_selection_checkpoint=run.selection,
+                selection_sha256=sha(run.selection.read_bytes()),
+                reader_checkpoint=None,
+            )
+        else:
+            instance._plan(
+                str(DAY),
+                record,
+                tmp_path / "retry-attempt",
+                None,
+                paper_selection_checkpoint=run.selection,
+                paper_selection_sha256=sha(run.selection.read_bytes()),
+            )
+    assert {p: p.read_bytes() for p in before} == before
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "job_id",
+        "state_job_id",
+        "attempt_job_id",
+        "state_attempt_dir",
+        "attempt_attempt_dir",
+        "state_output_root",
+        "attempt_output_root",
+        "state_command",
+        "attempt_command",
+        "missing_attempt",
+        "duplicate_attempt",
+    ],
+)
+def test_scheduler_checks_original_job_against_retained_state_and_attempt(
+    tmp_path, monkeypatch, fault
+):
+    run = fixture_run(
+        tmp_path,
+        monkeypatch,
+        native_root=tmp_path / "attempt-0002" / "generate" / str(DAY) / "live-original",
+        checkpoint_suffix=".failed",
+    )
+    seal_terminal(run)
+    _, _, _, record, instance = recovery_plan(run, tmp_path)
+    job_path = run.root.parents[2] / "job.json"
+    if fault == "job_id":
+        job = json.loads(job_path.read_bytes())
+        job["job_id"] = "forged-job"
+        write(job_path, job)
+    elif fault == "missing_attempt":
+        record["attempts"] = []
+    elif fault == "duplicate_attempt":
+        record["attempts"].append(record["attempts"][0].copy())
+    else:
+        owner, field = fault.split("_", 1)
+        target = record if owner == "state" else record["attempts"][0]
+        target[field] = ["unrelated"] if field == "command" else str(tmp_path / "unrelated")
+    with pytest.raises(ValueError):
+        instance._plan(
+            str(DAY),
+            record,
+            tmp_path / "retry-attempt",
+            None,
+            paper_selection_checkpoint=run.selection,
+            paper_selection_sha256=sha(run.selection.read_bytes()),
+        )
 
 
 @pytest.mark.parametrize(
@@ -855,12 +1144,14 @@ def test_selection_analysis_resume_rejects_changed_initial_and_foreign_reader(
             prior,
             plan,
             collection=replay_collection(run.archive),
+            collection_path=run.archive,
             day=DAY,
             max_events=20,
             one_event_per_work=True,
             config=CONFIG,
             guard=GUARD,
             selection=run.audit,
+            paper_selection_checkpoint=run.selection,
             selection_sha256=checksum,
             reader_checkpoint=reader,
         )

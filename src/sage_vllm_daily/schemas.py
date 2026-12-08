@@ -509,7 +509,13 @@ class EvidenceCard(ReviewState):
             prospective = re.compile(
                 r"\b(?:aims?|goals?|objectives?|plans?|expects?|expected|hopes?|"
                 r"intends?|intended|seeks?|designed\s+to|potentially|"
+                r"if|unless|assuming|suppos(?:e[sd]?|ing)|"
                 r"hypothesiz(?:e[sd]?|ing)|propos(?:e[sd]?|ing)|may|might|could|would|should|will)\b",
+                re.I,
+            )
+            negated_performance = re.compile(
+                r"\b(?:not|never|cannot|can't|doesn't|don't|didn't|fail(?:s|ed)?\s+to)"
+                r"\s+(?:deliver(?:s|ed)?|sustain(?:s|ed)?|attain(?:s|ed)?)\b",
                 re.I,
             )
             if not any(
@@ -520,7 +526,9 @@ class EvidenceCard(ReviewState):
                         or reported_performance.search(sentence)
                     )
                     and not prospective.search(sentence)
-                    for sentence in re.split(r"(?<=[.!?。！？])\s+|\n+", quote)
+                    and not negated_performance.search(sentence)
+                    # Layout breaks must not detach a result from its plan or condition.
+                    for sentence in re.split(r"(?<=[.!?。！？])\s+", re.sub(r"\s+", " ", quote))
                 )
                 for quote in self.analysis.evidence_quotes
             ):

@@ -355,6 +355,81 @@ def check_queued_paper_selection(owner: dict[str, Any], root: Path) -> None:
             raise ValueError("Queued paper selection binding differs")
 
 
+def check_analysis_resume_job(
+    record: dict[str, Any],
+    *,
+    day: str,
+    checkpoint: Path,
+    collection: Path,
+    selection: Path,
+    checksum: str,
+    root: Path,
+    generator_src: Path,
+) -> None:
+    """Cross-check the original generation job against its retained attempt and state."""
+    error = "Analysis recovery original scheduled job or attempt differs"
+    if (
+        checkpoint.name != "analysis.json"
+        or not checkpoint.parent.name.endswith((".analysis", ".failed"))
+        or checkpoint.parents[1].name != day
+        or checkpoint.parents[2].name != "generate"
+    ):
+        raise ValueError(error)
+    attempt = checkpoint.parents[3]
+    job_path = persistent_file(attempt / "job.json", root)
+    before = digest(job_path)
+    job = read_json(job_path)
+    contract = generator_src / "sage_vllm_daily/contracts/scheduled_analysis.py"
+    digest(contract)
+    validate = runpy.run_path(str(contract))["validate_scheduled_analysis_job"]
+    options = {
+        "day": day,
+        "attempt_dir": attempt,
+        "collection_path": collection,
+        "selection_path": selection,
+        "selection_sha256": checksum,
+    }
+    validate(job, **options)
+    check_queued_paper_selection(job, root)
+    attempts = record.get("attempts")
+    if (
+        not isinstance(attempts, list)
+        or not attempts
+        or any(
+            not isinstance(row, dict) or not isinstance(row.get("attempt_dir"), str)
+            for row in attempts
+        )
+    ):
+        raise ValueError(error)
+    matches = [row for row in attempts if Path(row["attempt_dir"]).resolve() == attempt]
+    if len(matches) != 1:
+        raise ValueError(error)
+    original = matches[0]
+    if not {"phase", "attempt_dir", "output_root"} <= original.keys():
+        raise ValueError(error)
+    validate(original, **options)
+    if job["job_id"] != original["job_id"] or job["command"] != original["command"]:
+        raise ValueError(error)
+    # State names the latest attempt; it may be newer than the INITIAL's owner.
+    for field in (
+        "job_id",
+        "phase",
+        "attempt_dir",
+        "output_root",
+        "command",
+        "paper_selection_checkpoint",
+        "paper_selection_sha256",
+    ):
+        if record.get(field) != attempts[-1].get(field):
+            raise ValueError(error)
+    if "job_file" in record and inside(Path(record["job_file"]), root) != (
+        Path(attempts[-1]["attempt_dir"]).resolve() / "job.json"
+    ):
+        raise ValueError(error)
+    if digest(job_path) != before:
+        raise ValueError("Analysis recovery original scheduled job changed")
+
+
 def paper_screen_output(command: list[str], root: Path, day: str) -> Path:
     """The screen-only CLI writes beside its precise, uncreated report directory."""
     if command.count("--output") != 1 or "assemble-report" not in command:
@@ -1538,7 +1613,17 @@ class Scheduler:
                         raise ValueError(
                             "Analysis recovery must retain its original paper selection checksum"
                         )
-                    persistent_file(Path(resume["analysis_checkpoint"]), self.root)
+                    checkpoint = persistent_file(Path(resume["analysis_checkpoint"]), self.root)
+                    check_analysis_resume_job(
+                        record,
+                        day=day,
+                        checkpoint=checkpoint,
+                        collection=collection,
+                        selection=paper_selection_checkpoint,
+                        checksum=paper_selection_sha256,
+                        root=self.root,
+                        generator_src=config.source_dir / "src",
+                    )
         if collection is not None and resume.get("cards") and resume.get("reader_checkpoint"):
             output = attempt / "assemble"
             destination = output / day / "live-recovered" / "daily-report"

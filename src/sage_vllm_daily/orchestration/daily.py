@@ -40,12 +40,14 @@ def _validate_selection_analysis_resume(
     terminal,
     *,
     collection,
+    collection_path,
     day,
     max_events,
     one_event_per_work,
     config,
     guard,
     selection,
+    paper_selection_checkpoint,
     selection_sha256,
     reader_checkpoint,
 ):
@@ -69,6 +71,7 @@ def _validate_selection_analysis_resume(
     if bound_sha is None:
         # Older native runs kept S/SHA in the scheduler job rather than SaveRun's
         # manifest. Require that original job; matching keep IDs alone is not proof.
+        from sage_vllm_daily.contracts.scheduled_analysis import validate_scheduled_analysis_job
         from sage_vllm_daily.orchestration.analysis_recovery import read
 
         root = terminal.root
@@ -77,13 +80,17 @@ def _validate_selection_analysis_resume(
         job_path = root.parents[2] / "job.json"
         raw_job = read(job_path)
         job = json.loads(raw_job)
+        validate_scheduled_analysis_job(
+            job,
+            day=day,
+            attempt_dir=job_path.parent,
+            collection_path=collection_path,
+            selection_path=paper_selection_checkpoint,
+            selection_sha256=selection_sha256,
+        )
         bound_sha = job.get("paper_selection_sha256")
         selection_path = job.get("paper_selection_checkpoint")
-        if (
-            job.get("day") != str(day)
-            or not isinstance(selection_path, str)
-            or hashlib.sha256(read(selection_path)).hexdigest() != bound_sha
-        ):
+        if hashlib.sha256(read(selection_path)).hexdigest() != bound_sha:
             raise ValueError("Analysis recovery scheduled selection binding changed")
         terminal.snapshots[job_path] = hashlib.sha256(raw_job).hexdigest()
         binding = {
@@ -520,12 +527,14 @@ def run_pipeline(
                     prior_analysis,
                     terminal_reuse,
                     collection=collection,
+                    collection_path=collection_path,
                     day=day,
                     max_events=max_events,
                     one_event_per_work=one_event_per_work,
                     config=config,
                     guard=guard,
                     selection=json.loads(paper_selection_checkpoint.read_bytes()),
+                    paper_selection_checkpoint=paper_selection_checkpoint,
                     selection_sha256=paper_selection_sha256,
                     reader_checkpoint=reader_checkpoint,
                 )

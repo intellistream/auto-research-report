@@ -89,6 +89,9 @@ def test_quantified_effect_cannot_omit_its_source_quote():
         "On production hybrid models from two architecture families, StateTier preserves fp32 accuracy and delivers up to 2.2x the serving throughput of the best exact configuration of SGLang, with no calibration data and no memory split to tune.",
         "StateTier delivers 2.2x the throughput of SGLang.",
         "The engine sustained 125% of the inference throughput of Base.",
+        "Our goal is higher throughput. StateTier delivers 2.2x the serving throughput of SGLang.",
+        "We expect higher throughput.\nStateTier delivers 2.2x the serving throughput of SGLang.",
+        "If throughput doubles, deployment is viable. StateTier delivers 2.2x the throughput of SGLang.",
     ],
 )
 def test_reported_quantified_performance_with_comparison_is_evidence(tmp_path, source):
@@ -116,6 +119,17 @@ def test_reported_quantified_performance_with_comparison_is_evidence(tmp_path, s
         ],
         "We plan to improve throughput by 25% over SGLang.",
         "We propose a method that delivers 2.2x the serving throughput of SGLang.",
+        "We expect that:\nStateTier delivers 2.2x the serving throughput of SGLang.",
+        "We plan the following:\nStateTier delivers 2.2x the serving throughput of SGLang.",
+        "If StateTier delivers 2.2x the serving throughput of SGLang, deployment is viable.",
+        "Unless StateTier delivers 2.2x the serving throughput of SGLang, we will not ship.",
+        "Unless StateTier delivers 2.2x the serving throughput of SGLang, deployment is not viable.",
+        "Assuming StateTier delivers 2.2x the serving throughput of SGLang, deployment is viable.",
+        "Suppose StateTier delivers 2.2x the serving throughput of SGLang, deployment is viable.",
+        "StateTier delivers 2.2x the serving throughput of SGLang if the hypothesis holds.",
+        "StateTier does not deliver 2.2x the serving throughput of SGLang.",
+        "StateTier fails to deliver 2.2x the serving throughput of SGLang.",
+        "StateTier cannot deliver 2.2x the serving throughput of SGLang.",
     ],
 )
 def test_reported_performance_rule_keeps_plans_and_nonresults_rejected(tmp_path, source):
