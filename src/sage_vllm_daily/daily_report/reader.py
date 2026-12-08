@@ -29,7 +29,7 @@ from sage_vllm_daily.daily_report.runtime_settings import retained_integer_limit
 from sage_vllm_daily.operators.search.screen_input import measurement_comparisons
 
 FIELDS = ("title_zh", *PROSE_FIELDS)
-LIMITS = dict(zip(FIELDS, (42, 130, 130, 235), strict=True))
+LIMITS = dict(zip(FIELDS, (42, 130, 130, 320), strict=True))
 PLACEHOLDER = re.compile(
     r"未通过自动核对|具体(?:情况|做法|结果|内容)见来源|尚未整理完成|首次分析未完成|"
     r"暂缺问题|仍待核对|尚不足以(?:概括|确认)|原始条目描述的改动为|"
@@ -1169,6 +1169,7 @@ def apply_reader_projection(
     replayed_paper_failures=None,
     isolate_entry_failures=False,
     selected_paper_ids=(),
+    on_entry_failure=None,
 ):
     """Keep the upstream status and placement while replacing display prose only."""
     blockers = {}
@@ -1183,13 +1184,28 @@ def apply_reader_projection(
                     raise ValueError("Deferred paper replay uses different evidence")
                 blockers[card_id] = previous
                 return None
-            return attempt(check_fields, content, card_id, sources)
-        return check_fields(content, card_id, sources)
+            return attempt(check_fields, content, card_id, sources, isolate=True)
+        return attempt(check_fields, content, card_id, sources)
 
-    def attempt(operation, content, card_id, sources):
+    def attempt(operation, content, card_id, sources, *, isolate=False):
         try:
             return operation(content, card_id, sources)
+        except HybridDeepFailed as error:
+            # The routing layer already charged the failed deep call. Preserve
+            # that failure and continue accumulating independent reader checkpoints.
+            failure = {
+                "source_sha256": reader_source_hash(sources),
+                "error_code": "hybrid_deep_failed",
+                "error_type": type(error).__name__,
+                "cause_type": type(error.__cause__).__name__,
+            }
+            blockers[card_id] = failure
+            if on_entry_failure is not None:
+                on_entry_failure(card_id, failure)
+            return content
         except (ReaderReviewProtocol, RelationAuditError, BudgetExceeded) as error:
+            if not isolate:
+                raise
             if isinstance(error, BudgetExceeded):
                 code = f"budget: {error.resource} limit reached"
             else:
@@ -1201,7 +1217,7 @@ def apply_reader_projection(
             }
             return content
         except (HarnessError, ReportModelUnavailable, ValueError) as error:
-            if card_id not in selected_paper_ids:
+            if not isolate or card_id not in selected_paper_ids:
                 raise
             blockers[card_id] = {
                 "source_sha256": reader_source_hash(sources),
@@ -1255,6 +1271,7 @@ def apply_reader_projection(
     from sage_vllm_daily.agents.harness import BudgetExceeded, HarnessError
     from sage_vllm_daily.contracts.daily_report import ReportContent
     from sage_vllm_daily.daily_report.generation import ReportModelUnavailable
+    from sage_vllm_daily.daily_report.model_routing import HybridDeepFailed
     from sage_vllm_daily.daily_report.reader_delivery import ReaderReviewProtocol
     from sage_vllm_daily.daily_report.relation_audit import RelationAuditError
 
@@ -1276,10 +1293,8 @@ def apply_reader_projection(
                     raise ValueError("Deferred reader replay uses different evidence")
                 blockers[item.card_id] = previous
                 continue
-            item.content = (
-                attempt(recover, item.content, item.card_id, sources)
-                if isolate_entry_failures
-                else recover(item.content, item.card_id, sources)
+            item.content = attempt(
+                recover, item.content, item.card_id, sources, isolate=isolate_entry_failures
             )
     return blockers
 

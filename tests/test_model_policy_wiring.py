@@ -43,7 +43,7 @@ def test_model_factory_shares_trace_and_bounds_kimi_without_changing_screening(m
         assert [c.config.model for c in owned] == ["deepseek-v4.1-flash", "kimi-k3.1-pro"]
         assert owned[0].trace is owned[1].trace
         assert owned[1].config.thinking is True
-        assert owned[1].config.reasoning_effort == "max"
+        assert owned[1].config.reasoning_effort == "high"
         assert owned[1].config.max_tokens == 16384
         assert owned[1].config.timeout_seconds == 240
         assert base.model == "deepseek-v4.1-flash" and base.thinking is False

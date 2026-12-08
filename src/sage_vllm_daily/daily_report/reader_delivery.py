@@ -35,6 +35,7 @@ from sage_vllm_daily.daily_report.paper_relations import paper_relation_issues
 from sage_vllm_daily.daily_report.prose import _ARCHITECTURE_NAME
 from sage_vllm_daily.daily_report.reader import (
     FIELDS,
+    LIMITS,
     has_reader_reading,
     missing_execution_destination,
     reader_source_hash,
@@ -300,7 +301,7 @@ class KeyFact(Contract):
     present: StrictBool
     fact: NonEmptyText = Field(max_length=300)
     citations: list[NonEmptyText] = Field(min_length=1, max_length=8)
-    display_quote: str = Field(default="", max_length=235)
+    display_quote: str = Field(default="", max_length=LIMITS["effects_and_limits"])
     display_refs: list[NonEmptyText] = Field(default_factory=list, max_length=3)
     display_bindings: list[FactDisplayBinding] = Field(default_factory=list, max_length=3)
 
@@ -488,6 +489,7 @@ def _bound_headline_reviews(clauses, decisions, method, catalog, groups):
 
 
 def _unanchored_fact_numbers(fact, excerpts):
+    fact, excerpts = _display_quantity_text(fact), _display_quantity_text(excerpts)
     missing = _numbers(fact) - _numbers(excerpts)
     if not missing:
         return missing
@@ -511,13 +513,32 @@ def _fact_numbers_anchored(fact, excerpts):
 def _display_quantity_text(text):
     # Identifier hyphens are not negative readings; Chinese/English count
     # scales express the same quantity (2.5 万 = 25 k = 25000).
-    text = re.sub(r"(?<=[A-Za-z])-(?=\d)", " ", text)
+    text = re.sub(r"(?<=[A-Za-z0-9_])(?<!\de)(?<!\dE)-(?=\d)", " ", text)
     text = re.sub(r"\bboth\b", "two", text, flags=re.I)
-    scales = {"千": 1000, "万": 10000, "亿": 100000000, "k": 1000, "K": 1000, "M": 1000000}
+    scales = {
+        "千": 1000,
+        "万": 10000,
+        "亿": 100000000,
+        "k": 1000,
+        "K": 1000,
+        "M": 1000000,
+        "B": 1000000000,
+    }
+
+    def scaled(match):
+        return format(Decimal(match[1].replace(",", "")) * scales[match[2]], "f")
+
+    # Chinese nouns may directly follow a count, unlike Latin identifier suffixes.
+    # Do not consume compound scales or idioms such as 万一/万岁 as a count unit.
+    text = re.sub(
+        rf"(?<![A-Za-z\d_.])([+-]?{_PAIR_VALUE})\s*([万亿])"
+        r"(?![A-Za-z\d_.千万亿一能岁象众物事般幸])",
+        scaled,
+        text,
+    )
     return re.sub(
-        rf"(?<![A-Za-z\d.])([+-]?{_PAIR_VALUE})\s*([千万亿kKM])"
-        r"(?=\s*(?:次|页|个|[|,;，。；（）()]|$))",
-        lambda m: format(Decimal(m[1].replace(",", "")) * scales[m[2]], "f"),
+        rf"(?<![A-Za-z\d_.])([+-]?{_PAIR_VALUE})\s*([千kKMB])(?![A-Za-z\d_.])",
+        scaled,
         text,
     )
 
@@ -624,7 +645,7 @@ def _citation_repair_hints(missing, fact, catalog, *, limit=5):
     tokens = set(re.findall(r"[a-z][a-z0-9_-]*", fact.lower()))
     candidates = []
     for index, (ref, locator) in enumerate(catalog.items()):
-        covered = missing.intersection(_numbers(locator["quote"]))
+        covered = missing.intersection(_numbers(_display_quantity_text(locator["quote"])))
         if covered:
             words = set(re.findall(r"[a-z][a-z0-9_-]*", locator["quote"].lower()))
             candidates.append((ref, covered, len(tokens & words), index))

@@ -171,7 +171,8 @@ def record_binding_failure(
                 continue
             checks[key] = {
                 "verdict": _choice(
-                    check.get("verdict"), {"supported", "contradicted", "not_established"}
+                    check.get("verdict"),
+                    {"supported", "contradicted", "not_established", "not_applicable"},
                 ),
                 "source_quote": _text(check.get("source_quote"), 2048, trace),
                 "citations": _refs(check.get("citations"), trace),
