@@ -100,6 +100,9 @@ def run_daily_report(
     reader_checkpoint=None,
     paper_selection_checkpoint=None,
     paper_selection_sha256=None,
+    retained_cards_recovery=False,
+    priority_plan_recovery=None,
+    priority_plan_recovery_sha256=None,
     verify_reader=False,
     compact_report=False,
     isolate_reader_failures=False,
@@ -200,6 +203,21 @@ def run_daily_report(
         if isolate_reader_failures and not direct_reader_writing:
             raise ValueError("Reader isolation requires direct source-bound reader writing")
         raw_input = input_path.read_bytes()
+        if priority_plan_recovery is not None or priority_plan_recovery_sha256 is not None:
+            from sage_vllm_daily.daily_report.model_routing import HybridModelGenerator
+
+            if not isinstance(generator, HybridModelGenerator):
+                raise ValueError("Priority recovery requires the persisted hybrid generator")
+        if retained_cards_recovery:
+            from sage_vllm_daily.contracts.paper_screening import validate_retained_normal_binding
+
+            validate_retained_normal_binding(
+                input_path,
+                paper_selection_checkpoint,
+                day=day,
+                collection_path=source_collection_path,
+                selection_sha256=paper_selection_sha256,
+            )
         if paper_selection_sha256 is not None and paper_selection_checkpoint is None:
             raise ValueError("A paper selection checksum requires a checkpoint")
         if paper_selection_checkpoint is not None and input_path.suffix != ".jsonl":
@@ -619,7 +637,14 @@ def run_daily_report(
                 if input_path.suffix == ".jsonl"
                 else []
             )
-            prepare_models(candidates)
+            recovery_options = {}
+            if priority_plan_recovery is not None or priority_plan_recovery_sha256 is not None:
+                recovery_options = {
+                    "day": day,
+                    "priority_plan_recovery": priority_plan_recovery,
+                    "priority_plan_recovery_sha256": priority_plan_recovery_sha256,
+                }
+            prepare_models(candidates, **recovery_options)
             write_json(
                 output / "model-routing.json",
                 {

@@ -173,6 +173,8 @@ def run_pipeline(
     backend: str | None = None,
     model_policy: str = "flash-kimi",
     model_state_dir: Path | None = None,
+    priority_plan_recovery: Path | None = None,
+    priority_plan_recovery_sha256: str | None = None,
     max_events: int = 20,
     one_event_per_work: bool = False,
     continue_analysis_failures: bool = False,
@@ -705,6 +707,8 @@ def run_pipeline(
                     paper_selection_checkpoint=paper_selection_path,
                     paper_selection_sha256=paper_selection_sha256,
                     select_report_body=select_report_body,
+                    priority_plan_recovery=priority_plan_recovery,
+                    priority_plan_recovery_sha256=priority_plan_recovery_sha256,
                     verify_reader=verify_reader,
                     compact_report=compact_report,
                     body_history_path=(body_history or screen_history)

@@ -182,6 +182,12 @@ def main() -> int:
     live.add_argument("--paper-selection-checkpoint", type=Path)
     live.add_argument("--paper-selection-sha256")
     live.add_argument(
+        "--priority-plan-recovery",
+        type=Path,
+        help="Explicit offline, hash-bound recovery of a failed priority selection",
+    )
+    live.add_argument("--priority-plan-recovery-sha256")
+    live.add_argument(
         "--search-plan-directory", type=Path, help="Durable scope and screening checkpoints"
     )
     live.add_argument(
@@ -313,6 +319,23 @@ def main() -> int:
         from sage_vllm_daily.reporting import ReportProfile
 
         selection = getattr(args, "paper_selection_checkpoint", None)
+        priority_recovery = getattr(args, "priority_plan_recovery", None)
+        priority_checksum = getattr(args, "priority_plan_recovery_sha256", None)
+        if (priority_recovery is None) != (priority_checksum is None):
+            raise ValueError("Priority recovery requires its path and checksum")
+        if priority_recovery is not None:
+            from sage_vllm_daily.daily_report.model_routing import read_priority_plan_recovery
+
+            if (
+                synthetic
+                or not args.daily_report
+                or args.model_policy != "flash-kimi"
+                or args.model_state_dir is None
+            ):
+                raise ValueError("Priority recovery requires a persisted hybrid model report")
+            read_priority_plan_recovery(priority_recovery, priority_checksum, day=args.date)
+            if ModelConfig.for_report(args.backend).provider != "opencode-go":
+                raise ValueError("Priority recovery requires the opencode-go hybrid backend")
         selection_sha = getattr(args, "paper_selection_sha256", None)
         if (selection is None) != (selection_sha is None):
             raise ValueError("Paper selection checkpoint and SHA-256 must be provided together")
@@ -358,6 +381,8 @@ def main() -> int:
             backend=args.backend,
             model_policy=args.model_policy,
             model_state_dir=args.model_state_dir,
+            priority_plan_recovery=priority_recovery,
+            priority_plan_recovery_sha256=priority_checksum,
             max_events=args.max_events
             if args.max_events is not None
             else (5000 if args.daily_report and not synthetic else 20),

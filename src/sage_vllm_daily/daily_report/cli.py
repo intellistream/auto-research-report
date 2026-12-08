@@ -150,6 +150,14 @@ def add_command(commands):
     )
     parser.add_argument("--paper-selection-sha256", help=argparse.SUPPRESS)
     parser.add_argument(
+        "--priority-plan-recovery",
+        type=Path,
+        help="Explicit offline recovery of a failed priority selection, bound to its input and state hashes",
+    )
+    parser.add_argument(
+        "--priority-plan-recovery-sha256", help="SHA-256 of the authorized recovery JSON"
+    )
+    parser.add_argument(
         "--paper-screen-evidence",
         type=Path,
         help="Version-bound supplemental evidence packet for selection-only recovery",
@@ -229,6 +237,22 @@ def run_command(args):
     if args.command == "validate-reader-once":
         return run_validate_reader_once_command(args)
     try:
+        from sage_vllm_daily.daily_report.model_routing import read_priority_plan_recovery
+
+        priority_recovery = getattr(args, "priority_plan_recovery", None)
+        priority_checksum = getattr(args, "priority_plan_recovery_sha256", None)
+        if (priority_recovery is None) != (priority_checksum is None):
+            raise ValueError("Priority recovery requires its path and checksum")
+        if priority_recovery is not None:
+            if (
+                not args.model
+                or args.responses
+                or args.synthetic
+                or args.model_policy != "flash-kimi"
+                or args.model_state_dir is None
+            ):
+                raise ValueError("Priority recovery requires a persisted hybrid model report")
+            read_priority_plan_recovery(priority_recovery, priority_checksum, day=args.date)
         paper_selection = getattr(args, "paper_selection_checkpoint", None)
         paper_checksum = getattr(args, "paper_selection_sha256", None)
         paper_only = getattr(args, "paper_screen_only", False)
@@ -258,6 +282,16 @@ def run_command(args):
                 and hashlib.sha256(paper_selection.read_bytes()).hexdigest() != paper_checksum
             ):
                 raise ValueError("Paper selection changed after scheduling")
+            if (
+                json.loads(paper_selection.read_bytes()).get("mode") == "normal"
+                and args.reader_checkpoint is not None
+            ):
+                from sage_vllm_daily.contracts.paper_screening import reader_checkpoint_valid
+
+                if not reader_checkpoint_valid(args.reader_checkpoint):
+                    raise ValueError(
+                        "Normal retained recovery requires a valid Reader or no Reader checkpoint"
+                    )
         if paper_enabled and (
             not args.model
             or args.responses
@@ -335,6 +369,8 @@ def run_command(args):
         else:
             try:
                 config = replace(ModelConfig.for_report(args.backend), max_tokens=8192)
+                if priority_recovery is not None and config.provider != "opencode-go":
+                    raise ValueError("Priority recovery requires the opencode-go hybrid backend")
                 api_key = personal_api_key(config)
             except ValueError as error:
                 print(str(error), file=sys.stderr)
@@ -449,6 +485,13 @@ def run_command(args):
                     reader_checkpoint=args.reader_checkpoint,
                     paper_selection_checkpoint=paper_selection,
                     paper_selection_sha256=paper_checksum,
+                    retained_cards_recovery=(
+                        paper_selection is not None
+                        and args.reader_checkpoint is None
+                        and json.loads(paper_selection.read_bytes()).get("mode") == "normal"
+                    ),
+                    priority_plan_recovery=priority_recovery,
+                    priority_plan_recovery_sha256=priority_checksum,
                     analysis_failures=json.loads(
                         args.analysis_failures.read_text(encoding="utf-8-sig")
                     )
