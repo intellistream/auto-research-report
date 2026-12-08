@@ -65,6 +65,68 @@ def input_hash(batch):
     return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
+def _retained_reader_matches(
+    entries, deliveries, native, selection, *, day, collection_path, generator
+):
+    """Require a reusable verified receipt for an actual current Card and its sources."""
+    from sage_vllm_daily.daily_report.reader import (
+        FIELDS,
+        archived_reader_sources,
+        reader_field,
+        reader_source_hash,
+        reader_sources,
+        repeated_method,
+    )
+    from sage_vllm_daily.daily_report.reader_delivery import replay_reader_review
+    from sage_vllm_daily.reporting import is_relevant, needs_verification
+    from sage_vllm_daily.retrieval.storage import replay_collection
+    from sage_vllm_daily.schemas import EvidenceCard, EvidenceCardV2, is_paper_source
+
+    originals = [
+        (EvidenceCardV2 if "origin" in value else EvidenceCard).model_validate(value)
+        for value in native
+    ]
+    cards = {card.card_id: card for card in originals}
+    archived = archived_reader_sources(
+        replay_collection(collection_path),
+        day,
+        cards,
+        keep_dispatch=getattr(generator, "reader_dispatch_evidence", False),
+        keep_limit_context=getattr(generator, "reader_limit_context", False),
+    )
+    for cid, card in cards.items():
+        if is_paper_source(card) and cid not in selection["selected_card_ids"]:
+            continue
+        if not is_paper_source(card) and not (is_relevant(card) or needs_verification(card)):
+            continue
+        entry, record = entries.get(cid), deliveries.get(cid)
+        if not isinstance(entry, dict) or not isinstance(record, dict):
+            continue
+        try:
+            receipt, fields = record["receipt"], record["final"]
+            if receipt["status"] != "verified" or (
+                is_paper_source(card) and "paper_relations" not in receipt
+            ):
+                continue
+            sources = reader_sources(card, archived.get(cid, {}))
+            if entry["source_sha256"] != reader_source_hash(sources):
+                continue
+            replay_reader_review(
+                receipt,
+                fields,
+                sources,
+                current_provenance_check=True,
+                headline_actions=getattr(generator, "reader_headline_actions", False),
+            )
+            if not repeated_method(fields) and all(
+                reader_field(key, fields[key], sources.values()) for key in FIELDS
+            ):
+                return True
+        except (KeyError, TypeError, ValueError):
+            continue
+    return False
+
+
 def verify_diagram(master, generated, numbers):
     original, actual = ET.parse(master).getroot(), ET.parse(generated).getroot()
     if static_tree(original) != static_tree(actual):
@@ -100,6 +162,9 @@ def run_daily_report(
     reader_checkpoint=None,
     paper_selection_checkpoint=None,
     paper_selection_sha256=None,
+    retained_cards_recovery=False,
+    priority_plan_recovery=None,
+    priority_plan_recovery_sha256=None,
     verify_reader=False,
     compact_report=False,
     isolate_reader_failures=False,
@@ -200,6 +265,33 @@ def run_daily_report(
         if isolate_reader_failures and not direct_reader_writing:
             raise ValueError("Reader isolation requires direct source-bound reader writing")
         raw_input = input_path.read_bytes()
+        if priority_plan_recovery is not None or priority_plan_recovery_sha256 is not None:
+            from sage_vllm_daily.daily_report.model_routing import HybridModelGenerator
+
+            if not isinstance(generator, HybridModelGenerator):
+                raise ValueError("Priority recovery requires the persisted hybrid generator")
+        if retained_cards_recovery:
+            from sage_vllm_daily.contracts.paper_screening import validate_retained_normal_binding
+
+            validate_retained_normal_binding(
+                input_path,
+                paper_selection_checkpoint,
+                day=day,
+                collection_path=source_collection_path,
+                selection_sha256=paper_selection_sha256,
+                reader_checkpoint=reader_checkpoint,
+                reader_checkpoint_replay=lambda entries, deliveries, native, selection: (
+                    _retained_reader_matches(
+                        entries,
+                        deliveries,
+                        native,
+                        selection,
+                        day=day,
+                        collection_path=source_collection_path,
+                        generator=generator,
+                    )
+                ),
+            )
         if paper_selection_sha256 is not None and paper_selection_checkpoint is None:
             raise ValueError("A paper selection checksum requires a checkpoint")
         if paper_selection_checkpoint is not None and input_path.suffix != ".jsonl":
@@ -619,7 +711,14 @@ def run_daily_report(
                 if input_path.suffix == ".jsonl"
                 else []
             )
-            prepare_models(candidates)
+            recovery_options = {}
+            if priority_plan_recovery is not None or priority_plan_recovery_sha256 is not None:
+                recovery_options = {
+                    "day": day,
+                    "priority_plan_recovery": priority_plan_recovery,
+                    "priority_plan_recovery_sha256": priority_plan_recovery_sha256,
+                }
+            prepare_models(candidates, **recovery_options)
             write_json(
                 output / "model-routing.json",
                 {

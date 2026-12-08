@@ -4,11 +4,13 @@ import copy
 import hashlib
 import json
 import os
+import re
+import stat
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from uuid import uuid4
 
-from sage_vllm_daily.agents.harness import HarnessError, LLMResponse
+from sage_vllm_daily.agents.harness import HarnessError, LLMResponse, _InvalidFinalJSON
 from sage_vllm_daily.daily_report.generation import ModelGenerator
 
 _WRITING = {"reader_entry", "reader_edit", "reader_single"}
@@ -16,6 +18,20 @@ _SUMMARY = {"summary", "summary_day", "summary_day_structured"}
 _POLICY = "flash-kimi-priority-v1"
 MAX_DAILY_KIMI_CALLS = 12
 _STATE_LIMIT = 64 * 1024
+RECOVERY_SCHEMA = "priority-plan-recovery/0.1"
+_SELECTION_ERRORS = frozenset(
+    {
+        "invalid_json",
+        "invalid_top_level_keys",
+        "too_many_subjects",
+        "invalid_row_keys",
+        "unknown_subject_id",
+        "duplicate_subject_id",
+        "invalid_reason",
+        "candidate_invalid",
+        "selector_failed",
+    }
+)
 _ANALYSIS_FIELDS = {
     "relevant": 20,
     "relevance_reason": 120,
@@ -34,6 +50,91 @@ class HybridBudgetExhausted(RuntimeError):
 
 class HybridDeepFailed(RuntimeError):
     """A required deep-writing stage already failed in this run."""
+
+
+class _SelectionInvalid(ValueError):
+    def __init__(self, code):
+        assert code in _SELECTION_ERRORS
+        self.error_code = code
+        super().__init__(code)
+
+
+def _regular_bytes(path):
+    """Read bounded bytes without resolving away a link in any path component."""
+    path = Path(path).expanduser().absolute()
+
+    def check():
+        for part in (path, *path.parents):
+            info = part.lstat()
+            if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+                raise ValueError("priority_plan_recovery_symlink")
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > _STATE_LIMIT:
+            raise ValueError("priority_plan_recovery_file_invalid")
+        return info
+
+    before = check()
+    with path.open("rb") as stream:
+        opened = os.fstat(stream.fileno())
+        raw = stream.read(_STATE_LIMIT + 1)
+    after = check()
+
+    def signature(s):
+        # Windows stat() and fstat() differ in ctime semantics; inode, device,
+        # size and nanosecond mtime identify the opened bytes on both platforms.
+        return (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns)
+
+    if (
+        len(raw) > _STATE_LIMIT
+        or signature(before) != signature(opened)
+        or signature(before) != signature(after)
+    ):
+        raise ValueError("priority_plan_recovery_file_changed")
+    return raw
+
+
+def read_priority_plan_recovery(path, checksum, *, day):
+    if not isinstance(checksum, str) or not re.fullmatch(r"[0-9a-f]{64}", checksum):
+        raise ValueError("priority_plan_recovery_sha256_required")
+    raw = _regular_bytes(path)
+    if hashlib.sha256(raw).hexdigest() != checksum:
+        raise ValueError("priority_plan_recovery_sha256_mismatch")
+
+    def unique_pairs(pairs):
+        value = {}
+        for key, item in pairs:
+            if key in value:
+                raise ValueError("priority_plan_recovery_duplicate_key")
+            value[key] = item
+        return value
+
+    value = json.loads(raw, object_pairs_hook=unique_pairs)
+    if (
+        not isinstance(value, dict)
+        or set(value)
+        != {
+            "schema_version",
+            "day",
+            "input_hash",
+            "failed_state_sha256",
+            "approver",
+            "reason",
+            "selected",
+        }
+        or value["schema_version"] != RECOVERY_SCHEMA
+        or day is None
+        or value["day"] != str(day)
+        or any(
+            not isinstance(value[k], str) or not re.fullmatch(r"[0-9a-f]{64}", value[k])
+            for k in ("input_hash", "failed_state_sha256")
+        )
+        or any(
+            not isinstance(value[k], str) or not value[k].strip() or len(value[k]) > limit
+            for k, limit in (("approver", 120), ("reason", 240))
+        )
+    ):
+        raise ValueError("priority_plan_recovery_invalid")
+    return value
 
 
 def _hash(value):
@@ -265,6 +366,36 @@ class HybridModelGenerator(ModelGenerator):
             or plan.get("status") not in {"selected", "disabled", "selection_failed"}
         ):
             raise RuntimeError("hybrid_state_plan_invalid")
+        if (
+            plan is not None
+            and "error_code" in plan
+            and (
+                not isinstance(plan["error_code"], str)
+                or plan["error_code"] not in _SELECTION_ERRORS
+            )
+        ):
+            raise RuntimeError("hybrid_state_plan_error_code_invalid")
+        if plan is not None and "recovery" in plan:
+            audit = plan["recovery"]
+            if (
+                not isinstance(audit, dict)
+                or set(audit)
+                != {
+                    "schema_version",
+                    "recovery_sha256",
+                    "failed_state_sha256",
+                    "approver",
+                    "reason",
+                }
+                or audit["schema_version"] != RECOVERY_SCHEMA
+                or not all(valid_hash(audit[k]) for k in ("recovery_sha256", "failed_state_sha256"))
+                or any(
+                    not isinstance(audit[k], str) or not audit[k].strip() or len(audit[k]) > limit
+                    for k, limit in (("approver", 120), ("reason", 240))
+                )
+                or plan["status"] != "selected"
+            ):
+                raise RuntimeError("hybrid_state_plan_recovery_invalid")
         failures = state.get("failure_types", {})
         if (
             not isinstance(failures, dict)
@@ -331,12 +462,21 @@ class HybridModelGenerator(ModelGenerator):
                     self._drafted.discard(pending["subject_id"])
                 elif pending["stage"] == "priority_repair":
                     self._repaired.discard(pending["subject_id"])
-        self._save_state()
+        if pending is not None:
+            self._save_state()
 
-    def prepare(self, cards):
+    def prepare(
+        self, cards, *, day=None, priority_plan_recovery=None, priority_plan_recovery_sha256=None
+    ):
         """Select from the already curated report cards, exactly once per run."""
         cards = list(cards)
         input_hash = _hash(cards)
+        if (priority_plan_recovery is None) != (priority_plan_recovery_sha256 is None):
+            raise ValueError("priority_plan_recovery_path_and_sha256_required")
+        if priority_plan_recovery is not None:
+            return self._recover_plan(
+                cards, input_hash, day, priority_plan_recovery, priority_plan_recovery_sha256
+            )
         if self.priority_plan is not None:
             if self.priority_plan["input_hash"] != input_hash:
                 if self._state is None:
@@ -350,6 +490,12 @@ class HybridModelGenerator(ModelGenerator):
                 if self.priority_plan["status"] == "selection_failed":
                     raise HarnessError("hybrid_priority_selection_failed")
                 return self.priority_plan
+        if (
+            self._saved_plan is not None
+            and self._saved_plan["input_hash"] == input_hash
+            and self._saved_plan["status"] == "selection_failed"
+        ):
+            raise HarnessError("hybrid_priority_selection_failed")
         if self._saved_plan is not None and self._saved_plan["input_hash"] != input_hash:
             # New sources permit a new plan, but never a new daily call budget.
             self._drafted.clear()
@@ -370,7 +516,7 @@ class HybridModelGenerator(ModelGenerator):
         try:
             # Callers must pass report candidates, not an unfiltered retrieval dump.
             if len(cards) > 64:
-                raise ValueError("Priority selection requires at most 64 curated report cards")
+                raise _SelectionInvalid("candidate_invalid")
             for card in cards:
                 event = card.get("event") if isinstance(card, dict) else None
                 analysis = card.get("analysis") if isinstance(card, dict) else None
@@ -395,10 +541,10 @@ class HybridModelGenerator(ModelGenerator):
                     }
                     analysis = {name: card[name] for name in _ANALYSIS_FIELDS if name in card}
                 if not isinstance(event, dict):
-                    raise ValueError("Priority candidate has no event or origin")
+                    raise _SelectionInvalid("candidate_invalid")
                 subject_id = event.get("subject_id") or event.get("event_id") or card.get("card_id")
                 if not isinstance(subject_id, str) or not subject_id or subject_id in valid_ids:
-                    raise ValueError("Priority candidates require unique subject_id values")
+                    raise _SelectionInvalid("candidate_invalid")
                 valid_ids.add(subject_id)
                 analysis = analysis if isinstance(analysis, dict) else {}
                 candidates.append(
@@ -442,7 +588,10 @@ class HybridModelGenerator(ModelGenerator):
                     # The authorized six-to-twelve increase changes only the cap.
                     # Reuse this input's actual allocation, charges and responses.
                     self.priority_plan["max_deep_calls"] = self.max_deep_calls
-                    self._save_state()
+                    current = self._state.read("state.json")
+                    self._state.write(
+                        "state.json", {**current, "priority_plan": self.priority_plan}
+                    )
                 return self.priority_plan
             if not self.priority_limit or not candidates:
                 plan["status"] = "disabled" if not self.priority_limit else "selected"
@@ -456,7 +605,7 @@ class HybridModelGenerator(ModelGenerator):
             )
             reply = json.loads(content)
             if not isinstance(reply, dict) or set(reply) != {"selected"}:
-                raise ValueError("Priority reply must contain only selected")
+                raise _SelectionInvalid("invalid_top_level_keys")
             selected = reply["selected"]
             self._validate_selected(selected, valid_ids)
             plan["selected"] = copy.deepcopy(selected)
@@ -465,30 +614,124 @@ class HybridModelGenerator(ModelGenerator):
             self._save_state()
             return plan
         except (ValueError, TypeError, HarnessError) as error:
-            plan.update(status="selection_failed", error_type=type(error).__name__)
+            code = (
+                error.error_code
+                if isinstance(error, _SelectionInvalid)
+                else "invalid_json"
+                if isinstance(error, (json.JSONDecodeError, _InvalidFinalJSON))
+                else "selector_failed"
+                if isinstance(error, HarnessError)
+                else "candidate_invalid"
+            )
+            plan.update(
+                status="selection_failed",
+                error_type="ValueError" if isinstance(error, ValueError) else type(error).__name__,
+                error_code=code,
+            )
             self.fallbacks.append({"stage": "hybrid-priority", "reason": "selection_failed"})
             self._save_state()
             raise HarnessError("hybrid_priority_selection_failed") from error
 
     def _validate_selected(self, selected, valid_ids):
         if not isinstance(selected, list) or len(selected) > self.priority_limit:
-            raise ValueError("Too many priority subjects")
+            raise _SelectionInvalid("too_many_subjects")
         seen = set()
         for row in selected:
             if not isinstance(row, dict) or set(row) != {"subject_id", "reason"}:
-                raise ValueError("Priority rows require subject_id and reason")
+                raise _SelectionInvalid("invalid_row_keys")
             subject_id, reason = row["subject_id"], row["reason"]
             if (
                 not isinstance(subject_id, str)
                 or subject_id not in valid_ids
-                or subject_id in seen
                 or len(subject_id) > 2048
-                or not isinstance(reason, str)
-                or not reason.strip()
-                or len(reason) > 240
             ):
-                raise ValueError("Invalid priority subject or reason")
+                raise _SelectionInvalid("unknown_subject_id")
+            if subject_id in seen:
+                raise _SelectionInvalid("duplicate_subject_id")
+            if not isinstance(reason, str) or not reason.strip() or len(reason) > 240:
+                raise _SelectionInvalid("invalid_reason")
             seen.add(subject_id)
+
+    def _recover_plan(self, cards, input_hash, day, path, checksum):
+        recovery = read_priority_plan_recovery(path, checksum, day=day)
+        if self._state is None:
+            raise ValueError("priority_plan_recovery_requires_persisted_failure")
+        raw = _regular_bytes(self._state.directory / "state.json")
+        state = json.loads(raw)
+        saved = state.get("priority_plan")
+        if (
+            not isinstance(saved, dict)
+            or saved != (self.priority_plan or self._saved_plan)
+            or recovery["input_hash"] != input_hash
+            or saved.get("input_hash") != input_hash
+        ):
+            raise ValueError("priority_plan_recovery_input_mismatch")
+        # Reuse an already applied audit, including after downstream writing. Never
+        # reapply it or require the old failure bytes to match the now-selected state.
+        audit = {
+            key: recovery[key]
+            for key in ("schema_version", "failed_state_sha256", "approver", "reason")
+        }
+        audit["recovery_sha256"] = checksum
+        repeated = (
+            saved.get("status") == "selected"
+            and saved.get("recovery") == audit
+            and saved.get("selected") == recovery["selected"]
+        )
+        if not repeated and (
+            saved.get("status") != "selection_failed"
+            or hashlib.sha256(raw).hexdigest() != recovery["failed_state_sha256"]
+        ):
+            raise ValueError("priority_plan_recovery_failed_state_mismatch")
+        if (
+            saved.get("priority_limit") != self.priority_limit
+            or saved.get("reserve_summary_calls") != self._reserved_summary
+            or saved.get("max_deep_calls")
+            not in {self.max_deep_calls, 6 if self.max_deep_calls == 12 else self.max_deep_calls}
+        ):
+            raise ValueError("priority_plan_recovery_budget_mismatch")
+        valid_ids = set()
+        if len(cards) > 64:
+            raise _SelectionInvalid("candidate_invalid")
+        for card in cards:
+            event = card.get("event") if isinstance(card, dict) else None
+            sid = (
+                (event.get("subject_id") or event.get("event_id") or card.get("card_id"))
+                if isinstance(event, dict)
+                else None
+            )
+            if (
+                isinstance(card, dict)
+                and isinstance(card.get("origin"), dict)
+                and not (isinstance(event, dict) and event.get("subject_id"))
+            ):
+                sid = card.get("card_id")
+            if not isinstance(sid, str) or not sid or sid in valid_ids:
+                raise _SelectionInvalid("candidate_invalid")
+            valid_ids.add(sid)
+        if saved.get("candidates") != len(cards):
+            raise ValueError("priority_plan_recovery_candidates_mismatch")
+        self._validate_selected(recovery["selected"], valid_ids)
+        plan = copy.deepcopy(saved)
+        plan.update(
+            status="selected",
+            selected=copy.deepcopy(recovery["selected"]),
+            recovery=audit,
+            max_deep_calls=self.max_deep_calls,
+        )
+        # Validate all inputs again before the sole write; every existing ledger
+        # field comes from the exact failed snapshot, with no counter reset.
+        if (
+            read_priority_plan_recovery(path, checksum, day=day) != recovery
+            or _regular_bytes(self._state.directory / "state.json") != raw
+        ):
+            raise ValueError("priority_plan_recovery_inputs_changed")
+        if not repeated or plan != saved:
+            self._state.write("state.json", {**state, "priority_plan": plan})
+        self.priority_plan = plan
+        self._saved_plan = copy.deepcopy(plan)
+        self._priority_ids = {row["subject_id"] for row in plan["selected"]}
+        return plan
 
     def _request_client(self, prompt, payload, identity, role):
         if self.priority_plan is None and role != "review" and prompt in (_WRITING | _SUMMARY):

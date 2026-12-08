@@ -118,6 +118,35 @@ def persistent_file(path: Path, root: Path) -> Path:
     return inside(path, root)
 
 
+def has_reader_products(reader: Path, root: Path) -> bool:
+    """Only source-bound drafts with a matching delivery receipt are reusable."""
+    try:
+        entries, deliveries = (
+            read_json(persistent_file(reader / name, root))
+            for name in ("reader-entries.json", "reader-delivery.json")
+        )
+        return (
+            isinstance(entries, dict)
+            and isinstance(deliveries, dict)
+            and any(
+                isinstance(entry, dict)
+                and isinstance(entry.get("source_sha256"), str)
+                and re.fullmatch(r"[0-9a-f]{64}", entry["source_sha256"])
+                and isinstance(entry.get("fields"), dict)
+                and all(
+                    isinstance(entry["fields"].get(key), str) and entry["fields"][key].strip()
+                    for key in ("title_zh", "problem", "optimization", "effects_and_limits")
+                )
+                and isinstance(deliveries.get(cid), dict)
+                and isinstance(deliveries[cid].get("receipt"), dict)
+                and deliveries[cid]["receipt"].get("source_sha256") == entry["source_sha256"]
+                for cid, entry in entries.items()
+            )
+        )
+    except (OSError, ValueError, TypeError):
+        return False
+
+
 def check_paper_screen_evidence(
     path: Path, root: Path, day: str, expected_sha256: str | None = None
 ) -> str:
@@ -231,6 +260,14 @@ def validate_paper_selection(
         if digest(path) != checksum:
             raise ValueError("Paper selection archive input changed")
         snapshots[path] = checksum
+    audit_value = read_json(selection)
+    coverage_disposition = None
+    if audit_value.get("mode") == "normal":
+        native_ids = {helper["paper_identity"](row) for row in helper["load_items"](cards)}
+        if set(audit_value.get("selected_card_ids", [])) - native_ids:
+            coverage_disposition = helper["analysis_failure_coverage"](
+                cards, selection, day=day, collection_path=collection
+            )
     audit = validator(
         selection,
         cards,
@@ -240,6 +277,7 @@ def validate_paper_selection(
         # not allowed to replace that anchor during selection validation.
         reader_checkpoint=None,
         source_snapshot_replay=replay,
+        coverage_disposition=coverage_disposition,
     )
     inputs = read_json(persistent_file(Path(audit["inputs_ref"]["path"]), data_root))
     if (audit["mode"] == "normal" and inputs.get("reader_checkpoint_ref") is not None) or (
@@ -353,6 +391,26 @@ def check_queued_paper_selection(owner: dict[str, Any], root: Path) -> None:
     ):
         if command.count(flag) != 1 or command[command.index(flag) + 1] != value:
             raise ValueError("Queued paper selection binding differs")
+
+
+def check_queued_priority_recovery(owner: dict[str, Any], root: Path) -> None:
+    path, checksum = owner.get("priority_plan_recovery"), owner.get("priority_plan_recovery_sha256")
+    command = owner.get("command", [])
+    flags = ("--priority-plan-recovery", "--priority-plan-recovery-sha256")
+    if path is None and checksum is None and not set(flags).intersection(command):
+        return
+    if path is None or not isinstance(checksum, str) or not re.fullmatch(r"[0-9a-f]{64}", checksum):
+        raise ValueError("Queued priority recovery binding is missing")
+    file = persistent_file(Path(path), root)
+    if digest(file) != checksum:
+        raise ValueError("Queued priority recovery changed")
+    for flag, value in zip(flags, (str(file), checksum), strict=True):
+        if (
+            command.count(flag) != 1
+            or command[command.index(flag) + 1] != value
+            or any(arg.startswith(flag + "=") for arg in command)
+        ):
+            raise ValueError("Queued priority recovery binding differs")
 
 
 def check_analysis_resume_job(
@@ -1330,6 +1388,7 @@ class Scheduler:
             candidate = record.get("candidate", {})
             try:
                 check_queued_paper_selection(record, self.root)
+                check_queued_priority_recovery(record, self.root)
                 directory = inside(Path(candidate["report_dir"]), self.root)
                 if any(
                     digest(directory / name) != checksum
@@ -1362,6 +1421,7 @@ class Scheduler:
                 ):
                     return
                 check_queued_paper_selection(record, self.root)
+                check_queued_priority_recovery(record, self.root)
                 candidate = check_program_output(
                     inside(Path(record["output_root"]), self.root),
                     day,
@@ -1394,6 +1454,7 @@ class Scheduler:
             )
             try:
                 check_queued_paper_selection(record, self.root)
+                check_queued_priority_recovery(record, self.root)
             except (OSError, ValueError, KeyError, TypeError):
                 self._failure(
                     record, "Queued paper selection changed; review is required", now, review=True
@@ -1503,6 +1564,7 @@ class Scheduler:
         output = inside(Path(record["output_root"]), self.root)
         try:
             check_queued_paper_selection(record, self.root)
+            check_queued_priority_recovery(record, self.root)
         except (OSError, ValueError, KeyError, TypeError):
             self._failure(
                 record, "Queued paper selection changed; review is required", now, review=True
@@ -1554,11 +1616,26 @@ class Scheduler:
         paper_selection_sha256: str | None = None,
         paper_screen_evidence: Path | None = None,
         paper_screen_evidence_sha256: str | None = None,
+        priority_plan_recovery: Path | None = None,
+        priority_plan_recovery_sha256: str | None = None,
     ) -> tuple[list[str], Path, str]:
         config = self.config
         day_root = self.root / "days" / day
         collection = verified_collection(day_root, day)
         resume = record.get("resume", {})
+        priority_args = []
+        if (priority_plan_recovery is None) != (priority_plan_recovery_sha256 is None):
+            raise ValueError("Priority recovery requires its path and checksum")
+        if priority_plan_recovery is not None:
+            recovery = persistent_file(priority_plan_recovery, self.root)
+            if digest(recovery) != priority_plan_recovery_sha256:
+                raise ValueError("Priority recovery changed while planning")
+            priority_args = [
+                "--priority-plan-recovery",
+                str(recovery),
+                "--priority-plan-recovery-sha256",
+                priority_plan_recovery_sha256,
+            ]
         if not isinstance(resume, dict):
             raise ValueError("Invalid paper recovery resume state")
         if paper_screen_only and paper_selection_checkpoint is not None:
@@ -1588,9 +1665,7 @@ class Scheduler:
             record.get("resume") == {} or normal_analysis_resume
         )
         if paper_selection_checkpoint is not None:
-            if collection is None or not (
-                normal_selection or (resume.get("cards") and resume.get("reader_checkpoint"))
-            ):
+            if collection is None or not (normal_selection or resume.get("cards")):
                 raise ValueError(
                     "Paper selection recovery requires retained Cards and reader or an empty resume with complete sources"
                 )
@@ -1624,7 +1699,7 @@ class Scheduler:
                         root=self.root,
                         generator_src=config.source_dir / "src",
                     )
-        if collection is not None and resume.get("cards") and resume.get("reader_checkpoint"):
+        if collection is not None and resume.get("cards"):
             output = attempt / "assemble"
             destination = output / day / "live-recovered" / "daily-report"
             args = [
@@ -1635,8 +1710,6 @@ class Scheduler:
                 resume["cards"],
                 "--source-collection",
                 str(collection),
-                "--reader-checkpoint",
-                str(override or Path(resume["reader_checkpoint"])),
                 "--direct-reader-writing",
                 "--model",
                 "--backend",
@@ -1646,9 +1719,15 @@ class Scheduler:
                 "--output",
                 str(destination),
             ]
+            reader = override or Path(
+                resume.get("reader_checkpoint") or Path(resume["cards"]).parent / "daily-report"
+            )
+            valid_reader = has_reader_products(reader, self.root)
+            if valid_reader:
+                args += ["--reader-checkpoint", str(reader)]
             if paper_screen_only or paper_selection_checkpoint is not None:
                 cards = persistent_file(Path(resume["cards"]), self.root)
-                reader = inside(override or Path(resume["reader_checkpoint"]), self.root)
+                reader = inside(reader, self.root)
                 if not reader.is_dir() or reader.is_symlink():
                     raise ValueError(
                         "Paper selection recovery requires an archived reader checkpoint"
@@ -1678,7 +1757,39 @@ class Scheduler:
                         generator_src=self.config.source_dir / "src",
                         data_root=self.root,
                     )
-                    if audit["mode"] != "recovery":
+                    if audit["mode"] == "normal" and not valid_reader:
+                        if (
+                            override is not None
+                            or guidance_seed is not None
+                            or source_review is not None
+                        ):
+                            raise ValueError(
+                                "Normal retained Cards cannot change Reader or sources"
+                            )
+                        contract = runpy.run_path(
+                            str(
+                                config.source_dir
+                                / "src/sage_vllm_daily/contracts/paper_screening.py"
+                            )
+                        )
+                        retained_manifest = contract["validate_retained_normal_binding"](
+                            cards,
+                            selection,
+                            day=day,
+                            collection_path=collection,
+                            selection_sha256=paper_selection_sha256,
+                        )
+                        check_analysis_resume_job(
+                            record,
+                            day=day,
+                            checkpoint=Path(retained_manifest["analysis_progress_path"]),
+                            collection=collection,
+                            selection=selection,
+                            checksum=paper_selection_sha256,
+                            root=self.root,
+                            generator_src=config.source_dir / "src",
+                        )
+                    elif audit["mode"] != "recovery":
                         raise ValueError(
                             "Retained Cards recovery requires a recovery checkpoint, not parent-cards"
                         )
@@ -1711,7 +1822,7 @@ class Scheduler:
                     "--source-review-sha256",
                     source_review_sha256,
                 ]
-            return [*config.generator_command, *args], output, "assemble"
+            return [*config.generator_command, *args, *priority_args], output, "assemble"
         if source_review is not None:
             raise ValueError(
                 "Source review requires retained Cards, reader checkpoint and complete sources"
@@ -1732,36 +1843,11 @@ class Scheduler:
                 != (initial_parent.with_name(terminal_name) / "daily-report").resolve()
             ):
                 raise ValueError("Reader recovery must belong to its original analysis run")
-            initial_reader_recovery = all(
-                (reader / name).is_file()
-                and isinstance(read_json(reader / name), dict)
-                and read_json(reader / name)
-                for name in ("reader-entries.json", "reader-delivery.json")
-            )
+            initial_reader_recovery = has_reader_products(reader, self.root)
             if initial_reader_recovery:
                 initial_reader_recovery = (
                     read_json(reader / "manifest.json").get("paper_selection_sha256")
                     == paper_selection_sha256
-                )
-            if initial_reader_recovery:
-                entries, deliveries = (
-                    read_json(persistent_file(reader / name, self.root))
-                    for name in ("reader-entries.json", "reader-delivery.json")
-                )
-                initial_reader_recovery = any(
-                    isinstance(entry, dict)
-                    and isinstance(entry.get("source_sha256"), str)
-                    and re.fullmatch(r"[0-9a-f]{64}", entry.get("source_sha256", ""))
-                    and isinstance(entry.get("fields"), dict)
-                    and all(
-                        isinstance(entry["fields"].get(key), str) and entry["fields"][key].strip()
-                        for key in ("title_zh", "problem", "optimization", "effects_and_limits")
-                    )
-                    and isinstance(deliveries.get(cid), dict)
-                    and isinstance(deliveries[cid].get("receipt"), dict)
-                    and deliveries[cid].get("receipt", {}).get("source_sha256")
-                    == entry["source_sha256"]
-                    for cid, entry in entries.items()
                 )
         if guidance_seed is not None and not initial_reader_recovery:
             raise ValueError(
@@ -1842,7 +1928,7 @@ class Scheduler:
                 "--guidance-seed-sha256",
                 guidance_sha256,
             ]
-        return [*config.generator_command, *args], output, "generate"
+        return [*config.generator_command, *args, *priority_args], output, "generate"
 
     def run_once(
         self,
@@ -1854,6 +1940,7 @@ class Scheduler:
         source_review: Path | None = None,
         paper_screen_only: bool = False,
         paper_selection_checkpoint: Path | None = None,
+        priority_plan_recovery: Path | None = None,
         paper_screen_evidence: Path | None = None,
         now: datetime | None = None,
     ) -> dict[str, Any]:
@@ -1899,6 +1986,16 @@ class Scheduler:
             else None
         )
         selection_sha256 = digest(selection) if selection is not None else None
+        if priority_plan_recovery is not None and (
+            not retry or requested is None or paper_screen_only
+        ):
+            raise ValueError("Priority recovery requires an explicit dated report retry")
+        priority_recovery = (
+            persistent_file(priority_plan_recovery, self.root)
+            if priority_plan_recovery is not None
+            else None
+        )
+        priority_sha256 = digest(priority_recovery) if priority_recovery is not None else None
         override = inside(reader_checkpoint, self.root) if reader_checkpoint is not None else None
         if override is not None and not retry:
             raise ValueError("Source-review checkpoint revisions require explicit --retry")
@@ -2020,6 +2117,11 @@ class Scheduler:
                 sequence += 1
                 attempt = attempt_root / f"attempt-{sequence:04d}"
             paper_options = {}
+            if priority_recovery is not None:
+                paper_options.update(
+                    priority_plan_recovery=priority_recovery,
+                    priority_plan_recovery_sha256=priority_sha256,
+                )
             if paper_screen_only:
                 paper_options["paper_screen_only"] = True
             if selection is not None:
@@ -2065,6 +2167,17 @@ class Scheduler:
                 "command": command,
                 "generator_commit": self.config.generator_commit,
             }
+            if priority_recovery is not None:
+                binding = {
+                    "priority_plan_recovery": str(priority_recovery),
+                    "priority_plan_recovery_sha256": priority_sha256,
+                }
+                job.update(binding)
+                metadata.update(binding)
+                check_queued_priority_recovery(job, self.root)
+            else:
+                record.pop("priority_plan_recovery", None)
+                record.pop("priority_plan_recovery_sha256", None)
             if evidence is not None:
                 check_paper_screen_evidence(evidence, self.root, day, evidence_sha256)
                 binding = {
@@ -2205,6 +2318,7 @@ def run_worker(job_file: Path) -> int:
     try:
         with file_lock(root / "generator.lock") as lock_fd:
             check_queued_paper_selection(job, root)
+            check_queued_priority_recovery(job, root)
             if job.get("paper_screen_evidence") is not None:
                 evidence = persistent_file(Path(job["paper_screen_evidence"]), root)
                 checksum = job["paper_screen_evidence_sha256"]
@@ -2277,6 +2391,7 @@ def run_worker(job_file: Path) -> int:
                 result.update(returncode=124, error_type="generation_timeout")
             pump.join(timeout=5)
             check_queued_paper_selection(job, root)
+            check_queued_priority_recovery(job, root)
     except Exception as error:
         # Error classes are sufficient; exception strings can include credential-bearing third-party URLs.
         result.update(returncode=1, error_type=type(error).__name__)
@@ -2330,6 +2445,11 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         help="Hash-bound source packet inside data_dir; requires a dated screening-only retry",
     )
+    once.add_argument(
+        "--priority-plan-recovery",
+        type=Path,
+        help="Authorized offline priority plan inside data_dir; requires a dated --retry",
+    )
     commands.add_parser("daemon")
     args = parser.parse_args(argv)
     try:
@@ -2345,6 +2465,8 @@ def main(argv: list[str] | None = None) -> int:
                 source_options["paper_selection_checkpoint"] = args.paper_selection_checkpoint
             if args.paper_screen_evidence is not None:
                 source_options["paper_screen_evidence"] = args.paper_screen_evidence
+            if args.priority_plan_recovery is not None:
+                source_options["priority_plan_recovery"] = args.priority_plan_recovery
             result = scheduler.run_once(
                 args.date,
                 retry=args.retry,

@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import re
+import runpy
 import stat
 from datetime import datetime
 from pathlib import Path
@@ -898,6 +899,258 @@ def validate_analysis_failure_coverage(
         _require(len(supplied_rows) == len(supplied), "coverage_events")
         _require(supplied == {cid: paper_events[cid] for cid in failed_papers}, "coverage_events")
     return failed_papers
+
+
+def reader_checkpoint_valid(directory):
+    """An absent/empty Reader archive is not a checkpoint for normal recovery."""
+    if directory is None:
+        return False
+    try:
+        root = _checked_path(_lexical_absolute(directory))
+        entries, deliveries = (
+            json.loads(_checked_path(root / name).read_bytes())
+            for name in ("reader-entries.json", "reader-delivery.json")
+        )
+        return (
+            isinstance(entries, dict)
+            and isinstance(deliveries, dict)
+            and any(
+                isinstance(entry, dict)
+                and isinstance(entry.get("source_sha256"), str)
+                and _DIGEST.fullmatch(entry["source_sha256"])
+                and isinstance(entry.get("fields"), dict)
+                and all(
+                    isinstance(entry["fields"].get(key), str) and entry["fields"][key].strip()
+                    for key in ("title_zh", "problem", "optimization", "effects_and_limits")
+                )
+                and isinstance(deliveries.get(cid), dict)
+                and isinstance(deliveries[cid].get("receipt"), dict)
+                and deliveries[cid]["receipt"].get("source_sha256") == entry["source_sha256"]
+                for cid, entry in entries.items()
+            )
+        )
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def validate_retained_normal_binding(
+    cards_path,
+    selection_path,
+    *,
+    day,
+    collection_path,
+    selection_sha256,
+    reader_checkpoint=None,
+    reader_checkpoint_replay=None,
+):
+    """Bind retained normal Cards to their actual completed scheduled analysis.
+
+    Old SaveRun manifests store paper_selection={path, sha256}; job.json stores
+    the flat checkpoint fields and command, without phase/attempt_dir/output_root.
+    The original report's inventory digest seals the final Cards byte hash.
+    A Reader checkpoint additionally requires a source/receipt replay callback;
+    without one, only the original pre-Reader routing failure is recoverable.
+    Callers must still run validate_selection. Keep this contract stdlib-only.
+    """
+    cards_path = _checked_path(_lexical_absolute(cards_path))
+    selection_path = _checked_path(_lexical_absolute(selection_path))
+    collection_path = _checked_path(_lexical_absolute(collection_path))
+    _require(
+        cards_path.name == "cards.jsonl"
+        and cards_path.parents[1].name == str(day)
+        and cards_path.parents[2].name == "generate"
+        and cards_path.parents[4].name == "attempts"
+        and cards_path.parents[5].name == str(day)
+        and cards_path.parents[6].name == "days",
+        "retained_run_path",
+    )
+    root, attempt = cards_path.parent, cards_path.parents[3]
+    snapshots = {}
+
+    def read(path):
+        path = _checked_path(path)
+        _require(path.is_file() and stat.S_ISREG(path.stat().st_mode), "retained_file")
+        raw = path.read_bytes()
+        snapshots[path] = raw
+        return json.loads(raw)
+
+    manifest = read(root / "manifest.json")
+    job = read(attempt / "job.json")
+    inventory = read(root / "pr-inventory.json")
+    report = read(root / "daily-report" / "manifest.json")
+    diagnostics = read(root / "daily-report" / "diagnostics.json")
+    archive = read(collection_path / "manifest.json")
+    selection = read(selection_path)
+    raw_cards = cards_path.read_bytes()
+    snapshots[cards_path] = raw_cards
+    _require(
+        isinstance(selection_sha256, str)
+        and _DIGEST.fullmatch(selection_sha256)
+        and sha(snapshots[selection_path]) == selection_sha256,
+        "retained_selection_sha256",
+    )
+    _require(
+        selection.get("mode") == "normal"
+        and selection.get("status") == "complete"
+        and selection.get("pending_card_ids") == []
+        and selection.get("day") == str(day),
+        "retained_selection",
+    )
+    _require(
+        manifest.get("report_date") == str(day)
+        and manifest.get("mode") == "live"
+        and isinstance(manifest.get("run_id"), str)
+        and re.fullmatch(r"[0-9a-f]{12}", manifest["run_id"])
+        and root.name == "live-" + str(manifest.get("run_id"))
+        and manifest.get("source_sha256") == sha(snapshots[collection_path / "manifest.json"])
+        and manifest.get("collection_run_id") == archive.get("run_id")
+        and manifest.get("paper_selection")
+        == {"path": str(selection_path), "sha256": selection_sha256},
+        "retained_manifest",
+    )
+    _require(
+        isinstance(job.get("data_dir"), str)
+        and _checked_path(_lexical_absolute(job["data_dir"])) == cards_path.parents[7]
+        and manifest.get("analysis_progress_path")
+        == str(root.with_name(root.name + ".analysis") / "analysis.json"),
+        "retained_job_run",
+    )
+    validate_job = runpy.run_path(str(Path(__file__).with_name("scheduled_analysis.py")))[
+        "validate_scheduled_analysis_job"
+    ]
+    validate_job(
+        job,
+        day=day,
+        attempt_dir=attempt,
+        collection_path=collection_path,
+        selection_path=selection_path,
+        selection_sha256=selection_sha256,
+    )
+    _require(
+        all(
+            job["command"].count(flag) == 1
+            for flag in ("--daily-report", "--direct-reader-writing", "--paper-high-value-screen")
+        ),
+        "retained_job",
+    )
+    _require(
+        report.get("schema_version") == "daily-report-run/0.1"
+        and report.get("paper_selection_sha256") == selection_sha256
+        and report.get("pr_inventory_sha256") == sha(snapshots[root / "pr-inventory.json"])
+        and diagnostics.get("source_input_path") == str(cards_path)
+        and inventory.get("day") == str(day)
+        and inventory.get("collection_manifest_sha256") == manifest["source_sha256"]
+        and inventory.get("collection_complete") is True
+        and inventory.get("cards_sha256") == sha(raw_cards),
+        "retained_cards_binding",
+    )
+    if reader_checkpoint is None:
+        _require(
+            report.get("status") == "failed" and report.get("stage") == "model_routing",
+            "retained_pre_reader_stage",
+        )
+    else:
+        reader_stages = {
+            "reader_projection",
+            "reader_placement",
+            "report_layout",
+            "grouping_and_summary",
+            "intro:papers",
+            "summary",
+            "diagram",
+            "markdown",
+            "word",
+            "export_checks",
+            *(
+                "group:" + name
+                for name in (
+                    "startup",
+                    "scheduling",
+                    "prefill",
+                    "pd_transfer",
+                    "decode",
+                    "speculative",
+                    "output_return",
+                    "resource_reclaim",
+                )
+            ),
+        }
+        _require(
+            report.get("status") in {"partial_draft", "failed"}
+            and (
+                report.get("stage") in reader_stages
+                or (report.get("status"), report.get("stage")) == ("failed", "model_routing")
+            ),
+            "retained_reader_stage",
+        )
+    native = load_items(cards_path)
+    _require(
+        native
+        and all(
+            row.get("final_status") in {"passed", "escalated"}
+            and row.get("review_status") in {"auto_passed", "escalated"}
+            for row in native
+        ),
+        "retained_terminal_cards",
+    )
+    failures = manifest.get("analysis_failures")
+    _require(
+        isinstance(failures, list)
+        and inventory.get("analysis_failures") == failures
+        and read(root / "analysis-failures.json") == failures
+        and diagnostics.get("analysis_failures") == failures,
+        "retained_failures",
+    )
+    accounting = manifest.get("analysis_accounting", {})
+    _require(
+        accounting.get("complete") is True
+        and accounting.get("untracked") == 0
+        and accounting.get("inputs") == len(native) + len(failures)
+        and accounting.get("failed") == len(failures)
+        and all(
+            type(accounting.get(k)) is int and accounting[k] >= 0 for k in ("succeeded", "reused")
+        )
+        and accounting["succeeded"] + accounting["reused"] == len(native),
+        "retained_analysis_accounting",
+    )
+    coverage = analysis_failure_coverage(
+        cards_path, selection_path, day=day, collection_path=collection_path
+    )
+    for reference in coverage["files"].values():
+        path, raw = _read_ref(reference)
+        _require(snapshots.get(path, raw) == raw, "retained_inputs_changed")
+        snapshots[path] = raw
+    initial = json.loads(snapshots[Path(manifest["analysis_progress_path"])])
+    _require(
+        initial.get("status") == ("failed" if failures else "complete"),
+        "retained_initial_incomplete",
+    )
+    reuse = manifest.get("initial_terminal_reuse")
+    if reuse is not None:
+        _require(reuse.get("proof_file") == "initial-terminal-reuse.json", "retained_reuse_proof")
+        proof_path = root / reuse["proof_file"]
+        proof = read(proof_path)
+        _require(
+            sha(snapshots[proof_path]) == reuse.get("proof_sha256")
+            and proof.get("current_cards_sha256") == sha(raw_cards),
+            "retained_cards_sha256",
+        )
+    if reader_checkpoint is not None:
+        reader = _checked_path(_lexical_absolute(reader_checkpoint))
+        entries = read(reader / "reader-entries.json")
+        deliveries = read(reader / "reader-delivery.json")
+        _require(
+            isinstance(entries, dict)
+            and isinstance(deliveries, dict)
+            and callable(reader_checkpoint_replay)
+            and reader_checkpoint_replay(entries, deliveries, native, selection),
+            "retained_reader_binding",
+        )
+    _require(
+        all(_checked_path(path).read_bytes() == raw for path, raw in snapshots.items()),
+        "retained_inputs_changed",
+    )
+    return manifest
 
 
 def validate_selection(
