@@ -17,8 +17,20 @@ DIMENSIONS = {
 # Only read a labelled final verdict. A reason may legitimately discuss
 # rejected alternatives or contain several verdict words in quoted material.
 _FINAL_VERDICT = re.compile(
-    r"(?:结论\s*[=：:]|故为|最终判定为)\s*(supported|contradicted|not_established)\s*[。.！!]?\s*$",
+    r"(?:结论\s*[=：:]|故为|最终判定为)\s*(supported|contradicted|not_established|not_applicable)\s*[。.！!]?\s*$",
     re.IGNORECASE,
+)
+_NO_SEQUENCE_REVIEW = re.compile(
+    r"(?:^|[。；;，,\s])(?:原文|来源|论文)(?:与|和|及)(?:稿件|正文)"
+    r"均(?:未|没有|无)(?:声称)?(?:具体)?(?:执行|前后)?顺序(?:主张)?"
+)
+_SEQUENCE_CLAIM = re.compile(
+    r"先(?!进)|之前|之后|前后|随后|然后|顺序|同时|并行|重叠|"
+    r"(?:执行|处理|计算|搬运|加载|合并|完成|调度)(?:之)?[前后]|"
+    r"(?:当前|本轮|本块)[^。；]{0,80}(?:下一|下轮|下块)|"
+    r"(?:下一|下轮|下块)[^。；]{0,80}(?:当前|本轮|本块)|第[一二三四\d]+(?:步|阶段)|"
+    r"\b(?:before|after|then|first|next|overlap\w*|concurrent\w*|parallel\w*|sequen\w*)\b",
+    re.I,
 )
 
 
@@ -27,7 +39,7 @@ class RelationAuditError(ValueError):
 
 
 class RelationCheck(Contract):
-    verdict: Literal["supported", "contradicted", "not_established"]
+    verdict: Literal["supported", "contradicted", "not_established", "not_applicable"]
     display_field: Literal["optimization", "effects_and_limits"]
     source_quote: str
     citations: list[NonEmptyText] = Field(max_length=8)
@@ -52,6 +64,15 @@ def bind_relation_audit(reply, fields, sources, catalog):
             raise RelationAuditError("paper_relation_conflicting_verdict")
         if check.display_field != DIMENSIONS[key]:
             raise RelationAuditError("paper_relation_incomplete_display_coverage")
+        if check.verdict == "not_applicable":
+            if (
+                key != "sequence"
+                or conclusion is None
+                or not _NO_SEQUENCE_REVIEW.search(check.reason)
+            ):
+                raise RelationAuditError("paper_relation_not_applicable_unconfirmed")
+            if any(_SEQUENCE_CLAIM.search(text) for text in fields.values()):
+                raise RelationAuditError("paper_relation_sequence_claimed")
         selected = [aliases.get(ref, ref) for ref in check.citations]
         if any(ref not in catalog for ref in selected):
             raise RelationAuditError("paper_relation_unknown_citation")
@@ -73,7 +94,7 @@ def bind_relation_audit(reply, fields, sources, catalog):
         "source_sha256": reader_source_hash(sources),
         "fields_sha256": reader_source_hash(fields),
         "status": "verified"
-        if all(c.verdict == "supported" for _, c in checks)
+        if all(c.verdict in {"supported", "not_applicable"} for _, c in checks)
         else "needs_revision",
         "checks": rows,
     }

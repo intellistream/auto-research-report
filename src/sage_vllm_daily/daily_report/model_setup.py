@@ -35,7 +35,7 @@ def report_generator(stack, config, *, policy="flash-kimi", api_key=None, state_
                 config,
                 model="kimi-k3.1-pro",
                 thinking=True,
-                reasoning_effort="max",
+                reasoning_effort="high",
                 max_tokens=16384,
                 timeout_seconds=240,
             ),

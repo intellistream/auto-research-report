@@ -16,7 +16,8 @@ PLAIN_TERMS = frozenset(
     "CPU GPU NPU KV Prefill Decode FP8 FP16 FP32 BF16 INT4 INT8 LoRA CUDA ROCm CANN "
     "Triton PyTorch Python Rust JSON HCCL PCIe NVLink SSD TCP HTTP API RoPE Mamba PLE "
     "vLLM vLLM-Ascend Ascend DeepSeek Qwen GLM Gemma Llama GPT OpenAI MoE KDA GDN DFlash "
-    "Mooncake NIXL MiniMax Kimi".split()
+    "Mooncake NIXL MiniMax Kimi GPTQ JIT AWQ CT NVFP4 MXFP4 MLA MTP DCP FA3 XPU "
+    "SLO TTFT TPOT ITL QPS LRU AITER FlashAttention".split()
 )
 _PLAIN_TERM_SPELLINGS = frozenset(term.casefold() for term in PLAIN_TERMS)
 _LATIN_TERM = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?")

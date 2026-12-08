@@ -1014,7 +1014,7 @@ def run_daily_report(
                     if relation["status"] != "verified":
                         receipt["status"] = "needs_revision"
                         for key, check in relation["checks"].items():
-                            if check["verdict"] != "supported":
+                            if check["verdict"] not in {"supported", "not_applicable"}:
                                 field = DIMENSIONS[key]
                                 receipt["fields"][field]["ok"] = False
                                 receipt["fields"][field]["note"] = check["reason"]
@@ -1056,6 +1056,23 @@ def run_daily_report(
                 write_json(output / "manifest.json", manifest)
                 return final
 
+            def record_reader_failure(card_id, failure):
+                fields = responses["reader_entries"].get(card_id, {}).get("fields", {})
+                responses.setdefault("reader_delivery", {})[card_id] = {
+                    "final": fields,
+                    "receipt": {
+                        **failure,
+                        "status": "unverified",
+                        "reason": failure["error_code"],
+                        "fields_sha256": reader_source_hash(fields),
+                    },
+                }
+                diagnostics.setdefault("reader_blockers", {})[card_id] = failure
+                write_json(
+                    output / "reader-delivery.json", cached_reviews | responses["reader_delivery"]
+                )
+                save_diagnostics()
+
             blockers = apply_reader_projection(
                 batch,
                 original_cards,
@@ -1078,6 +1095,7 @@ def run_daily_report(
                 },
                 isolate_entry_failures=isolate_reader_failures,
                 selected_paper_ids=paper_selection["selected_card_ids"] if paper_selection else (),
+                on_entry_failure=record_reader_failure,
             )
             diagnostics["reader_blockers"] = blockers
             if isolate_reader_failures:
@@ -1198,11 +1216,19 @@ def run_daily_report(
                         output / "candidate-outcomes.json",
                         [r.model_dump(mode="json") for r in batch.pr_outcomes],
                     )
-            if blockers and not isolate_reader_failures:
+            if blockers and (
+                not isolate_reader_failures
+                or any(row.get("error_type") == "HybridDeepFailed" for row in blockers.values())
+            ):
                 manifest["next_action"] = "review_reader_entry"
                 raise ReportCheckFailed(
                     "reader_fields_incomplete",
-                    {"entries": {card_id: row["fields"] for card_id, row in blockers.items()}},
+                    {
+                        "entries": {
+                            card_id: row.get("fields", [row.get("error_code", "format")])
+                            for card_id, row in blockers.items()
+                        }
+                    },
                 )
             if unverified and not isolate_reader_failures:
                 manifest["semantic_quality"] = "reader_entries_need_review"
@@ -1740,6 +1766,12 @@ def run_daily_report(
 
         if binding_failures := binding_failure_artifact(generator):
             write_json(output / "reader-binding-failures.json", binding_failures)
+        if draft_failures := [
+            row
+            for row in getattr(generator, "fallbacks", [])
+            if row.get("stage", "").startswith("reader-entry:") and row.get("unresolved")
+        ]:
+            write_json(output / "reader-draft-failures.json", draft_failures)
         if hasattr(generator, "client"):
             generator.client.trace.write_jsonl(output / "model.trace.jsonl")
         if hasattr(generator, "priority_plan"):

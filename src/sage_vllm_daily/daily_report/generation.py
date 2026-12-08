@@ -1440,7 +1440,10 @@ class ModelGenerator:
                 "display_refs 优先选一条能表达事实的 d 句，多句必须同栏且相邻。"
             )
             if "string_too_long" in first.get("error_types", ()):
-                correction += " 上次文字字段超长。note 至多 400 字，fact 至多 300 字，display_quote 至多 235 字。"
+                correction += (
+                    " 上次文字字段超长。note 至多 400 字，fact 至多 300 字，"
+                    f"display_quote 至多 {LIMITS['effects_and_limits']} 字。"
+                )
             if "extra_forbidden" in first.get("error_types", ()):
                 keys = (
                     "fields、key_facts 和 prior_claim_reviews"
