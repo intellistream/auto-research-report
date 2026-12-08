@@ -385,6 +385,196 @@ def test_cli_missing_retained_manifest_rejected_before_priority_recovery(
     assert not generator.client.calls and not generator.deep_client.calls
 
 
+def partial_reader_run(tmp_path, monkeypatch):
+    """Let the real pipeline persist one verified receipt and an interrupted paper."""
+    from sage_vllm_daily.contracts.paper_screening import reader_checkpoint_valid
+
+    class InterruptedReader(OfflineHybrid):
+        def draft_reader_entry(self, *args, **kwargs):
+            if self.called:
+                raise ValueError("Offline interruption after one valid entry")
+            return super().draft_reader_entry(*args, **kwargs)
+
+    run = retained_run(tmp_path, monkeypatch, count=1, prs=1)
+    run.locked_state = run.state_path.read_bytes()
+    reader = run.root / "daily-report"
+    reader.rename(run.root / "pre-reader-failure")
+    recovery, checksum, _ = recovery_file(
+        tmp_path / "approved-priority.json",
+        run.state_path,
+        json.loads(run.locked_state),
+        selected=[],
+    )
+    run_daily_report(
+        run.path,
+        reader,
+        InterruptedReader(run.state_dir),
+        day=DAY,
+        source_collection_path=run.archive,
+        direct_reader_writing=True,
+        paper_selection_checkpoint=run.selection,
+        paper_selection_sha256=sha(run.selection.read_bytes()),
+        priority_plan_recovery=recovery,
+        priority_plan_recovery_sha256=checksum,
+    )
+    manifest = json.loads((reader / "manifest.json").read_bytes())
+    assert manifest["status"] == "partial_draft" and manifest["stage"] == "export_checks"
+    deliveries = json.loads((reader / "reader-delivery.json").read_bytes())
+    assert len(run.cards) == 2
+    assert sum(row["receipt"]["status"] == "verified" for row in deliveries.values()) == 1
+    assert reader_checkpoint_valid(reader)
+    run.reader = reader
+    return run
+
+
+def reader_assembly_command(run, output, reader):
+    return [
+        "python",
+        "entrypoint.py",
+        "assemble-report",
+        "--date",
+        str(DAY),
+        "--input",
+        str(run.path),
+        "--source-collection",
+        str(run.archive),
+        "--output",
+        str(output),
+        "--model",
+        "--backend",
+        "opencode-go",
+        "--direct-reader-writing",
+        "--paper-selection-checkpoint",
+        str(run.selection),
+        "--paper-selection-sha256",
+        sha(run.selection.read_bytes()),
+        "--model-state-dir",
+        str(run.state_dir),
+        "--reader-checkpoint",
+        str(reader),
+    ]
+
+
+@pytest.mark.parametrize("prior_status", ["partial_draft", "failed"])
+def test_cli_retained_normal_reuses_genuine_partial_reader(tmp_path, monkeypatch, prior_status):
+    from sage_vllm_daily.daily_report import cli as report_cli
+
+    run = partial_reader_run(tmp_path, monkeypatch)
+    if prior_status == "failed":
+        manifest = json.loads((run.reader / "manifest.json").read_bytes())
+        manifest.update(status="failed", stage="reader_projection", error_type="ValueError")
+        write(run.reader / "manifest.json", manifest)
+    before = run.state_path.read_bytes()
+    output = tmp_path / "resumed-cli"
+    generator = OfflineHybrid(run.state_dir)
+    monkeypatch.setattr(report_cli, "personal_api_key", lambda config: "offline-test")
+    monkeypatch.setattr(report_cli, "report_generator", lambda *args, **kwargs: generator)
+
+    assert invoke(monkeypatch, reader_assembly_command(run, output, run.reader)) == 0
+    manifest = json.loads((output / "manifest.json").read_bytes())
+    assert manifest["stage"] == "export_checks"
+    assert manifest["reader_reused_drafts"] == manifest["reader_reused_reviews"] == 1
+    assert manifest["reader_delivery"]["verified"] == 2
+    assert len(generator.called) == 1
+    assert run.state_path.read_bytes() == before
+    assert not generator.client.calls and not generator.deep_client.calls
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "unrelated",
+        "source_hash",
+        "unverified",
+        "receipt_fields",
+        "receipt_provenance",
+        "manifest",
+        "job",
+        "inventory",
+        "initial_missing",
+        "initial_incomplete",
+        "initial_running",
+        "analysis_receipts",
+        "report_manifest",
+        "report_stage",
+        "no_reader",
+    ],
+)
+def test_cli_partial_reader_requires_current_verified_sources_before_priority_recovery(
+    tmp_path, monkeypatch, fault
+):
+    from sage_vllm_daily.contracts.paper_screening import reader_checkpoint_valid
+    from sage_vllm_daily.daily_report import cli as report_cli
+
+    run = partial_reader_run(tmp_path, monkeypatch)
+    reader = tmp_path / "reader-copy"
+    entries = json.loads((run.reader / "reader-entries.json").read_bytes())
+    deliveries = json.loads((run.reader / "reader-delivery.json").read_bytes())
+    cid = next(cid for cid, row in deliveries.items() if row["receipt"]["status"] == "verified")
+    entries, deliveries = {cid: entries[cid]}, {cid: deliveries[cid]}
+    if fault == "unrelated":
+        entries = {"not-an-active-card": entries[cid]}
+        deliveries = {"not-an-active-card": deliveries[cid]}
+    elif fault == "source_hash":
+        entries[cid]["source_sha256"] = deliveries[cid]["receipt"]["source_sha256"] = "a" * 64
+    elif fault == "unverified":
+        deliveries[cid]["receipt"]["status"] = "needs_revision"
+    elif fault == "receipt_fields":
+        deliveries[cid]["final"]["problem"] += " Changed prose."
+    elif fault == "receipt_provenance":
+        deliveries[cid]["receipt"]["key_facts"][0]["citations"][0]["source_id"] = "foreign-source"
+    elif fault in {"manifest", "job", "inventory", "initial_missing", "analysis_receipts"}:
+        paths = {
+            "manifest": run.root / "manifest.json",
+            "job": run.root.parents[2] / "job.json",
+            "inventory": run.root / "pr-inventory.json",
+            "initial_missing": run.checkpoint,
+            "analysis_receipts": run.root / "analysis-receipts.json",
+        }
+        paths[fault].unlink()
+    elif fault in {"initial_incomplete", "initial_running"}:
+        initial = json.loads(run.checkpoint.read_bytes())
+        if fault == "initial_running":
+            initial["status"] = "running"
+        else:
+            initial["analysis_receipts"] = []
+        write(run.checkpoint, initial)
+    elif fault == "report_manifest":
+        (run.reader / "manifest.json").unlink()
+    elif fault == "report_stage":
+        manifest = json.loads((run.reader / "manifest.json").read_bytes())
+        manifest.update(status="failed", stage="input")
+        write(run.reader / "manifest.json", manifest)
+    write(reader / "reader-entries.json", entries)
+    write(reader / "reader-delivery.json", deliveries)
+    # This passes the structural precheck, including the unrelated active-looking receipt.
+    assert reader_checkpoint_valid(reader)
+    run.state_path.write_bytes(run.locked_state)
+    before = run.state_path.read_bytes()
+    recovery, checksum, _ = recovery_file(
+        tmp_path / "retry-priority.json", run.state_path, json.loads(before), selected=[]
+    )
+    output = tmp_path / "rejected-partial-cli"
+    command = reader_assembly_command(run, output, reader)
+    if fault == "no_reader":
+        del command[-2:]
+    command += [
+        "--priority-plan-recovery",
+        str(recovery),
+        "--priority-plan-recovery-sha256",
+        checksum,
+    ]
+    generator = OfflineHybrid(run.state_dir)
+    monkeypatch.setattr(report_cli, "personal_api_key", lambda config: "offline-test")
+    monkeypatch.setattr(report_cli, "report_generator", lambda *args, **kwargs: generator)
+
+    assert invoke(monkeypatch, command) == 2
+    manifest = json.loads((output / "manifest.json").read_bytes())
+    assert manifest["status"] == "failed" and manifest["stage"] == "input"
+    assert run.state_path.read_bytes() == before
+    assert not generator.called and not generator.client.calls and not generator.deep_client.calls
+
+
 @pytest.mark.parametrize("products", ["missing", "empty", "invalid", "valid"])
 def test_scheduler_only_forwards_real_reader_products(tmp_path, monkeypatch, products):
     run = retained_run(tmp_path, monkeypatch)

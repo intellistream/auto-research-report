@@ -934,14 +934,23 @@ def reader_checkpoint_valid(directory):
 
 
 def validate_retained_normal_binding(
-    cards_path, selection_path, *, day, collection_path, selection_sha256
+    cards_path,
+    selection_path,
+    *,
+    day,
+    collection_path,
+    selection_sha256,
+    reader_checkpoint=None,
+    reader_checkpoint_replay=None,
 ):
-    """Bind a pre-Reader normal selection to its actual completed scheduled run.
+    """Bind retained normal Cards to their actual completed scheduled analysis.
 
     Old SaveRun manifests store paper_selection={path, sha256}; job.json stores
     the flat checkpoint fields and command, without phase/attempt_dir/output_root.
     The original report's inventory digest seals the final Cards byte hash.
-    This checks provenance only: callers must still run validate_selection.
+    A Reader checkpoint additionally requires a source/receipt replay callback;
+    without one, only the original pre-Reader routing failure is recoverable.
+    Callers must still run validate_selection. Keep this contract stdlib-only.
     """
     cards_path = _checked_path(_lexical_absolute(cards_path))
     selection_path = _checked_path(_lexical_absolute(selection_path))
@@ -1025,8 +1034,7 @@ def validate_retained_normal_binding(
         "retained_job",
     )
     _require(
-        report.get("status") == "failed"
-        and report.get("stage") == "model_routing"
+        report.get("schema_version") == "daily-report-run/0.1"
         and report.get("paper_selection_sha256") == selection_sha256
         and report.get("pr_inventory_sha256") == sha(snapshots[root / "pr-inventory.json"])
         and diagnostics.get("source_input_path") == str(cards_path)
@@ -1036,6 +1044,45 @@ def validate_retained_normal_binding(
         and inventory.get("cards_sha256") == sha(raw_cards),
         "retained_cards_binding",
     )
+    if reader_checkpoint is None:
+        _require(
+            report.get("status") == "failed" and report.get("stage") == "model_routing",
+            "retained_pre_reader_stage",
+        )
+    else:
+        reader_stages = {
+            "reader_projection",
+            "reader_placement",
+            "report_layout",
+            "grouping_and_summary",
+            "intro:papers",
+            "summary",
+            "diagram",
+            "markdown",
+            "word",
+            "export_checks",
+            *(
+                "group:" + name
+                for name in (
+                    "startup",
+                    "scheduling",
+                    "prefill",
+                    "pd_transfer",
+                    "decode",
+                    "speculative",
+                    "output_return",
+                    "resource_reclaim",
+                )
+            ),
+        }
+        _require(
+            report.get("status") in {"partial_draft", "failed"}
+            and (
+                report.get("stage") in reader_stages
+                or (report.get("status"), report.get("stage")) == ("failed", "model_routing")
+            ),
+            "retained_reader_stage",
+        )
     native = load_items(cards_path)
     _require(
         native
@@ -1066,6 +1113,18 @@ def validate_retained_normal_binding(
         and accounting["succeeded"] + accounting["reused"] == len(native),
         "retained_analysis_accounting",
     )
+    coverage = analysis_failure_coverage(
+        cards_path, selection_path, day=day, collection_path=collection_path
+    )
+    for reference in coverage["files"].values():
+        path, raw = _read_ref(reference)
+        _require(snapshots.get(path, raw) == raw, "retained_inputs_changed")
+        snapshots[path] = raw
+    initial = json.loads(snapshots[Path(manifest["analysis_progress_path"])])
+    _require(
+        initial.get("status") == ("failed" if failures else "complete"),
+        "retained_initial_incomplete",
+    )
     reuse = manifest.get("initial_terminal_reuse")
     if reuse is not None:
         _require(reuse.get("proof_file") == "initial-terminal-reuse.json", "retained_reuse_proof")
@@ -1075,6 +1134,17 @@ def validate_retained_normal_binding(
             sha(snapshots[proof_path]) == reuse.get("proof_sha256")
             and proof.get("current_cards_sha256") == sha(raw_cards),
             "retained_cards_sha256",
+        )
+    if reader_checkpoint is not None:
+        reader = _checked_path(_lexical_absolute(reader_checkpoint))
+        entries = read(reader / "reader-entries.json")
+        deliveries = read(reader / "reader-delivery.json")
+        _require(
+            isinstance(entries, dict)
+            and isinstance(deliveries, dict)
+            and callable(reader_checkpoint_replay)
+            and reader_checkpoint_replay(entries, deliveries, native, selection),
+            "retained_reader_binding",
         )
     _require(
         all(_checked_path(path).read_bytes() == raw for path, raw in snapshots.items()),
