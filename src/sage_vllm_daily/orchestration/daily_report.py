@@ -1018,6 +1018,14 @@ def run_daily_report(
                                 field = DIMENSIONS[key]
                                 receipt["fields"][field]["ok"] = False
                                 receipt["fields"][field]["note"] = check["reason"]
+                if isinstance(generator, ModelGenerator) and receipt["status"] == "verified":
+                    receipt = generator.resolve_upstream_alerts(
+                        card_id,
+                        receipt,
+                        final,
+                        sources,
+                        upstream_card=original_cards.get(card_id),
+                    )
                 responses["reader_delivery"][card_id] = {
                     "draft_sha256": reader_source_hash(fields),
                     "final": final,

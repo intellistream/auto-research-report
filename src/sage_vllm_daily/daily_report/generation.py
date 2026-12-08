@@ -1,5 +1,6 @@
 """Generate group JSON and a complete summary body using the existing safe transport."""
 
+import copy
 import json
 import re
 from pathlib import Path
@@ -122,6 +123,7 @@ class ModelGenerator:
         )
         system = (Path(__file__).parent / (template + ".md")).read_text(encoding="utf-8")
         client = self._request_client(prompt, payload, identity, role)
+        upstream_only = prompt == "reader_upstream_resolution"
         try:
             response = client.complete(
                 role,
@@ -136,17 +138,128 @@ class ModelGenerator:
                 ],
                 Budget(
                     identity,
-                    max_tokens=1000000,
+                    max_tokens=16384 if upstream_only else 1000000,
                     max_tool_calls=0,
-                    max_seconds=client.config.timeout_seconds,
+                    max_seconds=min(120, client.config.timeout_seconds)
+                    if upstream_only
+                    else client.config.timeout_seconds,
                 ),
                 require_json=require_json,
+                **({"retry_rate_limit": False} if upstream_only else {}),
             )
         except ModelRateLimited as error:
-            if self.source_bound_overview:
+            if self.source_bound_overview and not upstream_only:
                 raise ReportModelUnavailable(error.retry_after) from error
             raise
         return response.message["content"]
+
+    def resolve_upstream_alerts(self, card_id, native, fields, sources, *, upstream_card):
+        """One bounded review of old alerts; never change a verified body receipt."""
+        from sage_vllm_daily.daily_report.publication import (
+            ResolutionStatus,
+            UpstreamResolutionReply,
+            decide_publication,
+            receipt_from_native,
+            upstream_alerts,
+            upstream_history_hash,
+        )
+        from sage_vllm_daily.daily_report.reader import reader_source_hash
+
+        alerts = upstream_alerts(upstream_card)
+        if (
+            native.get("status") != "verified"
+            or not alerts
+            or getattr(self, "client", None) is None
+        ):
+            return native
+        body = {
+            k: v
+            for k, v in native.items()
+            if k
+            not in {"upstream_history_hash", "upstream_resolutions", "upstream_resolution_failure"}
+        }
+        try:
+            saved = receipt_from_native(native, fields, sources, upstream_card=upstream_card)
+            if (
+                decide_publication(
+                    card_id, saved, fields, sources, upstream_card=upstream_card
+                ).status
+                == "ready"
+            ):
+                return native
+        except (KeyError, TypeError, ValueError):
+            pass
+        try:
+            # Stale or malformed resolutions never invalidate the body or get reused.
+            checked = receipt_from_native(body, fields, sources, upstream_card=upstream_card)
+            decision = decide_publication(
+                card_id, checked, fields, sources, upstream_card=upstream_card
+            )
+            if any(
+                not reason.startswith("upstream_alert_unresolved:") for reason in decision.reasons
+            ):
+                return native
+        except (KeyError, TypeError, ValueError):
+            return native
+
+        value = json.loads(checked.upstream_card_json)
+        payload = {
+            "source_hash": reader_source_hash(sources),
+            "fields_hash": reader_source_hash(fields),
+            "upstream_history_hash": upstream_history_hash(upstream_card),
+            "sources": sources,
+            "fields": fields,
+            "claim_checks": [row.model_dump(mode="json") for row in checked.claim_checks],
+            "upstream_alerts": [row.model_dump(mode="json") for row in alerts],
+            "upstream_review_history": value.get("review_history", []),
+        }
+        try:
+            reply = UpstreamResolutionReply.model_validate_json(
+                self._generate(
+                    "reader_upstream_resolution",
+                    payload,
+                    f"reader-upstream:{card_id}",
+                    require_json=True,
+                    role="review",
+                )
+            )
+            if any(
+                getattr(reply, key) != payload[key]
+                for key in ("source_hash", "fields_hash", "upstream_history_hash")
+            ):
+                raise ValueError("binding")
+            if len(reply.upstream_resolutions) != len(alerts) or {
+                row.alert_id for row in reply.upstream_resolutions
+            } != {row.alert_id for row in alerts}:
+                raise ValueError("binding")
+            candidate = {
+                **copy.deepcopy(body),
+                "upstream_history_hash": reply.upstream_history_hash,
+                "upstream_resolutions": [
+                    r.model_dump(mode="json") for r in reply.upstream_resolutions
+                ],
+            }
+            validated = receipt_from_native(candidate, fields, sources, upstream_card=upstream_card)
+            decision = decide_publication(
+                card_id, validated, fields, sources, upstream_card=upstream_card
+            )
+            # Honest unresolved verdicts are retained. A purported resolution must
+            # actually pass the existing native validator for that exact alert.
+            unresolved = set(decision.unresolved_alert_ids)
+            if any(
+                row.status == ResolutionStatus.RESOLVED and row.alert_id in unresolved
+                for row in reply.upstream_resolutions
+            ) or any(
+                not reason.startswith("upstream_alert_unresolved:") for reason in decision.reasons
+            ):
+                raise ValueError("binding")
+            return candidate
+        except (HarnessError, ValueError, TypeError, KeyError):
+            # Body status and all old alerts remain unchanged and publication still blocks.
+            return {
+                **copy.deepcopy(body),
+                "upstream_resolution_failure": "reader_upstream_resolution_failed",
+            }
 
     def _validated(
         self, prompt, payload, identity, validate, fallback, *, require_json, instruction=""
@@ -1378,7 +1491,17 @@ class ModelGenerator:
                     receipt["ignored_wire_fields"] = len(issues)
                 covered = set(reader_key_facts(receipt))
                 if evidence is not None and set(required_facts) != covered:
-                    return unverified(draft, "reader_required_facts_mismatch")
+
+                    def bounded_facts(facts):
+                        return [
+                            {"kind": kind, "fact": fact[:300]} for kind, fact in list(facts)[:6]
+                        ]
+
+                    return {
+                        **unverified(draft, "reader_required_facts_mismatch"),
+                        "expected_required_facts": bounded_facts(required_facts),
+                        "returned_required_facts": bounded_facts(reader_key_facts(receipt)),
+                    }
                 if evidence is None and not set(required_facts) <= covered:
                     return unverified(draft, "reader_brief_required_facts_missing")
                 if evidence is not None:
@@ -1453,6 +1576,15 @@ class ModelGenerator:
                 correction += f" 顶层只输出 {keys}，内部也只使用规定的键，去掉说明字段。"
             if first.get("reason") == "reader_review_unknown_span":
                 correction += " 引文编号必须出现在本次 sources 中，不要使用稿件编号或自造段号。"
+            if first.get("reason") == "reader_required_facts_mismatch":
+                correction += (
+                    " required_key_facts 的每项 (kind, fact) 必须逐字原样保留，不能改写、增删或替换。"
+                    "逐项核对后返回以下精确列表；未获支持的项仍保留原文并标 present=false：\n"
+                    + json.dumps(
+                        [{"kind": kind, "fact": fact} for kind, fact in required_facts],
+                        ensure_ascii=False,
+                    )
+                )
             if first.get("reason") == "reader_review_disjoint_display_spans":
                 correction += (
                     " 上次把不同栏或不相邻的句子放进了同一个事实。每项优先选一条完整的 d 句。"

@@ -318,6 +318,36 @@ def _chinese_quantity(match, text):
     return _canonical_chinese_quantity(match["sign"], match["number"])
 
 
+def _without_inexact_multipliers(text):
+    """Mask bounded multipliers before extracting either endpoint as an exact count."""
+    word = r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)"
+    value = rf"[+-]?(?:{word}|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)"
+    endpoint = rf"{value}(?:[ \t]*-?[ \t]*fold)?"
+    # 'and' is a range connector only after 'between'. Ordinary parallel
+    # readings such as 'threefold and tenfold reductions' are both exact.
+    ranges = (
+        rf"\bbetween\s+{endpoint}\s+and\s+{endpoint}"
+        rf"|(?<![\w-])(?:from\s+)?{endpoint}\s*(?:--?|[–—]|\bto\b|\bthrough\b)\s*{endpoint}"
+    )
+    text = re.sub(
+        rf"(?:{ranges})(?![\w-])",
+        lambda m: " " * len(m[0]) if re.search(r"fold\b", m[0], re.I) else m[0],
+        text,
+        flags=re.I,
+    )
+    qualifier = (
+        r"(?:not|no|never)(?:\s+(?:exactly|strictly|truly|really|quite|necessarily|even|actually)){0,3}"
+        r"|hardly|barely|scarcely|nearly|almost|roughly|approximately|about|around|over|under"
+        r"|between|from|up\s+to|at\s+most|at\s+least|more\s+than|less\s+than"
+    )
+    return re.sub(
+        rf"\b(?:{qualifier})\s+(?:a\s+)?{value}[ \t]*-?[ \t]*fold(?![\w-])",
+        lambda m: " " * len(m[0]),
+        text,
+        flags=re.I,
+    )
+
+
 def _numbers(value: JsonValue) -> set[str]:
     if isinstance(value, dict):
         return set().union(
@@ -334,6 +364,7 @@ def _numbers(value: JsonValue) -> set[str]:
     # A Chinese clause separator must not become a thousands separator during
     # normalization, and digits inside an identifier cannot start a group.
     text = unicodedata.normalize("NFKC", str(value).replace("，", "、")).replace("−", "-")
+    text = _without_inexact_multipliers(text)
     # These are presentation changes, including the compact spelling of a
     # subtraction in a formula. Keep signs on standalone measured changes.
     text = _PLUS_MINUS.sub("±", text)
@@ -356,12 +387,23 @@ def _numbers(value: JsonValue) -> set[str]:
     english = dict(
         zip("zero one two three four five six seven eight nine ten".split(), range(11), strict=True)
     )
-    words = {
-        str(english[w.lower()])
-        for w in re.findall(
-            r"\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)\b", text, re.I
-        )
-    }
+    words = set()
+    for match in re.finditer(
+        r"\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)\b", text, re.I
+    ):
+        prefix = text[max(0, match.start() - 16) : match.start()]
+        sign = "-" if re.search(r"(?:-|\bminus|\bnegative)\s*$", prefix, re.I) else ""
+        words.add(_canonical_number(sign + str(english[match[0].lower()])))
+    # Only standalone exact multipliers; never take the tail of twenty-threefold.
+    for match in re.finditer(
+        r"(?<![\w-])(?P<sign>[+-]?)(?P<word>two|three|four|five|six|seven|eight|nine|ten)fold(?![\w-])",
+        text,
+        re.I,
+    ):
+        prefix = text[max(0, match.start() - 40) : match.start()]
+        negative = re.search(r"\b(?:minus|negative)\s+$", prefix, re.I)
+        sign = "-" if negative else match["sign"]
+        words.add(_canonical_number(sign + str(english[match["word"].lower()])))
     # A lone 一 before these classifiers can be the article "a" in prose.
     quantities = {
         _chinese_quantity(match, text)
