@@ -81,9 +81,9 @@ def bounded_pdf_pages(body, *, deadline, max_bytes=8_000_000, max_pages=200):
             subprocess.run(
                 [
                     sys.executable,
+                    "-I",
                     "-B",
-                    "-m",
-                    "sage_vllm_daily.lookup.arxiv_pdf",
+                    str(Path(__file__).with_name("arxiv_pdf.py")),
                     str(source),
                     str(result),
                     str(max_pages),
@@ -92,7 +92,7 @@ def bounded_pdf_pages(body, *, deadline, max_bytes=8_000_000, max_pages=200):
                 timeout=remaining,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+                env={"PYTHONDONTWRITEBYTECODE": "1"},
                 **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}),
             )
         except subprocess.TimeoutExpired:

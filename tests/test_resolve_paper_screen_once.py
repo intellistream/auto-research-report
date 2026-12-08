@@ -1506,6 +1506,18 @@ def pdf():
     return output.getvalue()
 
 
+def test_pdf_parser_without_pythonpath_from_unrelated_cwd(tmp_path, monkeypatch):
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    first, pages, parser = arxiv.bounded_pdf_pages(pdf(), deadline=time.monotonic() + 30)
+
+    assert first == "Synthetic paper 0 arXiv:2612.00001v2"
+    assert pages == {"page=1": first, "page=2": TEXT}
+    assert parser["physical_page_count"] == 2
+    assert parser["selected_physical_pages"] == [1, 2]
+
+
 def test_missing_html_falls_back_same_version_pdf_all_physical_pages(tmp_path, monkeypatch):
     candidate = missing_candidate(tmp_path, monkeypatch, "v2")
     body = pdf()

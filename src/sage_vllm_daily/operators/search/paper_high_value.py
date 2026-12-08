@@ -63,7 +63,12 @@ reason、mechanism、boundary均为字符串，各自最多600个字符；reason
 citations为数组，最多3项，不要求覆盖每一段来源；每项恰好source_ref、quote两个键。source_ref为给定的s编号且最多16字符；quote为8至1200字符的该段内连续原句。
 从最能支撑判断的方法、验证或边界原文中选择必要证据。引用保留原字符，不拼接、重排、添加省略号或改写空格、标点和TeX；不要添加citations_note等说明键。
 这些只是既有输出格式限制，不改变三维标准；证据不足或结论不确定时仍保持pending，不为凑格式伪造证据或强行保留。"""
-OUTPUT_PROTOCOL += "\n当omitted_source_count>0时，存在未展示材料，严禁选择support=insufficient；pending是合法且允许的输出。"
+OUTPUT_PROTOCOL += (
+    "\n当omitted_source_count>0时，存在未展示材料，严禁选择support=insufficient，"
+    "即使论文实验有限也请改用support=partial；"
+    "若凭已展示正文已能按impact=local或novelty=repeated排除，可正常输出status=exclude；"
+    "若必须看被省略部分才能判断，则输出status=pending。"
+)
 
 
 def _validation_feedback(error):
@@ -193,6 +198,12 @@ def _judge(
                             + (
                                 "\n上次结构或来源绑定错误："
                                 + last_error
+                                + (
+                                    "\n纠偏说明：本次omitted_source_count>0，硬性禁止support=insufficient；"
+                                    "请把support改为partial或改判status=pending。"
+                                    if last_error == "paper_selection_insufficient_omitted_material"
+                                    else ""
+                                )
                                 + (
                                     "\n安全字段诊断：" + json.dumps(feedback, ensure_ascii=False)
                                     if feedback

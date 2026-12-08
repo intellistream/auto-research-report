@@ -925,3 +925,32 @@ def test_schema_feedback_is_bounded_and_never_echoes_input_context_or_unknown_ke
             "msg": "回复须符合首次说明的既有字段类型和上限。",
         }
     ]
+
+
+@pytest.mark.parametrize("previous_error", [None, "paper_selection_insufficient_omitted_material"])
+def test_omitted_material_prompt_explains_partial_or_pending_without_policy_change(
+    tmp_path, monkeypatch, previous_error
+):
+    import test_resolve_paper_screen_once as resolver
+
+    path = resolver.original(tmp_path, monkeypatch, omitted=(0,))
+    _, inputs = resolver.validate(path)
+    cid, candidate = next(iter(inputs["candidates"].items()))
+    requests, _ = protocol_client(monkeypatch, "semantic", repeat=True)
+
+    row, calls = operator._judge(
+        cid, candidate, CONFIG, [], tmp_path, max_attempts=1, previous_error=previous_error
+    )
+
+    assert row["status"] == "pending" and len(calls) == len(requests) == 1
+    prompt = requests[0]["messages"][0]["content"]
+    assert "即使论文实验有限也请改用support=partial" in prompt
+    assert "impact=local" in prompt and "novelty=repeated" in prompt
+    assert "status=exclude" in prompt and "status=pending" in prompt
+    if previous_error:
+        correction = prompt.split("上次结构或来源绑定错误：", 1)[1]
+        assert previous_error in correction
+        assert "本次omitted_source_count>0，硬性禁止support=insufficient" in correction
+        assert "请把support改为partial或改判status=pending" in correction
+    expected_policy = "0de7542741888d956a5f508b47fabf0cb2c8295718f33faa1b5040bb317227b6"
+    assert operator.POLICY_SHA256 == sha(operator.POLICY.encode()) == expected_policy
