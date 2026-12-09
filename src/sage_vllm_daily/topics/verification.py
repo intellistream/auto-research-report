@@ -229,15 +229,71 @@ previousDraft 仅供定位待改内容，其中旧引文若不在本轮 evidence
 按原 Synthesis 字段结构返回完整修订稿；仍无证据时 gaps 留空。"""
 
 
-def assess_evidence(papers, pull_requests, *, requires_papers=True):
-    """PR hits cannot satisfy the caller's independent paper requirement."""
-    if requires_papers and not papers:
-        return ["尚未取得论文材料，需要独立补查学术来源。"]
-    if any(row.get("eventAt") and row.get("summary", "").strip() for row in pull_requests):
-        return []
-    if any(row.get("publishedAt") and row.get("summary", "").strip() for row in papers):
-        return []
-    return ["尚未取得带日期的可用证据摘录，需要补查研究方向的基本材料。"]
+def assess_evidence(
+    papers, pull_requests, *, requires_papers=True, query_plan=None, pr_decisions=()
+):
+    """Background, recent papers and direct mechanisms are independent coverage."""
+    from .query_plan import matches_mechanism
+
+    plan = query_plan.model_dump() if hasattr(query_plan, "model_dump") else query_plan or {}
+    decisions = {row["sourceId"]: row["relevance"] for row in pr_decisions}
+    usable_papers = [
+        row
+        for row in papers
+        if row.get("publishedAt")
+        and row.get("summary", "").strip()
+        and row.get("relevance") not in {"excluded", "pending"}
+    ]
+    usable_prs = [
+        {**row, "relevance": decisions.get(row.get("id"), row.get("relevance"))}
+        for row in pull_requests
+        if row.get("eventAt")
+        and row.get("summary", "").strip()
+        and decisions.get(row.get("id"), row.get("relevance")) not in {"excluded", "pending"}
+    ]
+    recent = [row for row in usable_papers if row.get("track") != "background"]
+    groups = [concept["terms"] for concept in plan.get("concepts", [])]
+
+    def text(row):
+        return row.get("title", "") + " " + row.get("abstract", row.get("summary", ""))
+
+    def direct(row):
+        if row.get("readStatus") in {"failed", "skipped"}:
+            return False
+        if row.get("relevance") in {"background", "related", "excluded", "pending"}:
+            return False
+        if row.get("track") == "background" and row.get("relevance") != "direct":
+            return False
+        return not groups or any(matches_mechanism(text(row), group) for group in groups)
+
+    missing = []
+    if requires_papers:
+        if not usable_papers:
+            missing.append("尚未取得论文材料，需要独立补查学术来源。")
+        if not recent:
+            missing.append("近期论文覆盖不足（recent=0），需要在近期日期窗口定向补查。")
+        # PRs cannot stand in for either recent or directly relevant papers.
+        if not any(direct(row) for row in usable_papers):
+            missing.append("论文直接证据覆盖不足（direct=0），背景论文不能代替机制证据。")
+    elif not any(direct(row) for row in [*usable_papers, *usable_prs]):
+        missing.append("直接证据覆盖不足（direct=0），需要定向补查。")
+    qualified = [row for row in [*recent, *usable_prs] if direct(row)]
+    for question in plan.get("questions", []):
+        if not question.get("required", True):
+            continue
+        relevant_groups = [
+            concept["terms"]
+            for concept in plan.get("concepts", [])
+            if matches_mechanism(question["text"], [concept["label"], *concept["terms"]])
+        ]
+        if relevant_groups and any(
+            not any(matches_mechanism(text(row), group) for row in qualified)
+            for group in relevant_groups
+        ):
+            missing.append(f"关键机制子问题 {question['id']} 未覆盖：{question['text']}")
+    if not usable_papers and not usable_prs and not missing:
+        missing.append("尚未取得带日期的可用证据摘录，需要补查研究方向的基本材料。")
+    return missing
 
 
 def unsupported_numeric_fields(progress, source):

@@ -759,7 +759,7 @@ def test_irrelevant_candidates_never_stop_supplements_or_reach_reading(
 
 @pytest.mark.parametrize("transport_failure", [False, True])
 @pytest.mark.parametrize("saturated", [False, True])
-def test_seven_model_receipts_distinguish_local_binding_failure_from_model_failure(
+def test_batched_model_receipts_distinguish_local_binding_failure_from_model_failure(
     monkeypatch, transport_failure, saturated
 ):
     def prior_stages(self):
@@ -809,7 +809,7 @@ def test_seven_model_receipts_distinguish_local_binding_failure_from_model_failu
         report["researchSynthesis"]["evidenceSynthesisStatus"] = "budget_exhausted"
         report["taxonomy"] = [{"sourceIds": ["unknown-source"]}]
     process, quality = report["researchProcess"], evaluate_research_quality(report)
-    assert process["model_attempts"] == len(process["modelCalls"]) == 7
+    assert process["model_attempts"] == len(process["modelCalls"]) == 8
     assert quality["status"] == "unavailable" and quality["bodyProduced"] is False
     assert quality["evidence"]["papersRead"] == 0
     assert "research_draft" not in process["completedStages"]

@@ -24,7 +24,7 @@ import httpx
 from pydantic import BaseModel, ValidationError
 
 from sage_vllm_daily.agents.tools import ToolError, ToolRegistry, untrusted_source
-from sage_vllm_daily.config import ModelConfig, personal_api_key
+from sage_vllm_daily.config import ModelConfig, ResearchStagePolicy, personal_api_key
 from sage_vllm_daily.http_deadline import stream_before
 from sage_vllm_daily.schemas import LoopGuardConfig
 
@@ -326,8 +326,12 @@ class LLMClient:
         api_key: str | None = None,
         roles: dict[Role, RoleConfig] | None = None,
         trace: Trace | None = None,
+        research_stage_policy: ResearchStagePolicy | None = None,
     ):
         self.config = config
+        self.research_stage_policy = research_stage_policy
+        if research_stage_policy is not None:
+            research_stage_policy.model_config(config, "planning")
         self._opencode_session = uuid4().hex if config.provider == "opencode-go" else None
         self._kimi_reasoning = bool(self._opencode_session) and config.model.startswith("kimi-")
         if self._kimi_reasoning and config.reasoning_effort not in (None, "high", "max"):
@@ -381,10 +385,17 @@ class LLMClient:
         require_json: bool = True,
         retry_rate_limit: bool = True,
         deadline: float | None = None,
+        research_stage: str | None = None,
     ) -> LLMResponse:
         try:
             return self._complete(
-                role, messages, budget, tools=tools, require_json=require_json, deadline=deadline
+                role,
+                messages,
+                budget,
+                tools=tools,
+                require_json=require_json,
+                deadline=deadline,
+                research_stage=research_stage,
             )
         except ModelRateLimited as error:
             delay = error.retry_after
@@ -397,7 +408,13 @@ class LLMClient:
                 raise
             time.sleep(delay)
         return self._complete(
-            role, messages, budget, tools=tools, require_json=require_json, deadline=deadline
+            role,
+            messages,
+            budget,
+            tools=tools,
+            require_json=require_json,
+            deadline=deadline,
+            research_stage=research_stage,
         )
 
     def _complete(
@@ -409,6 +426,7 @@ class LLMClient:
         tools: list[dict] | None,
         require_json: bool,
         deadline: float | None = None,
+        research_stage: str | None = None,
     ) -> LLMResponse:
         if role not in self.roles:
             raise ValueError("Unknown agent role")
@@ -416,11 +434,20 @@ class LLMClient:
         settings = self.roles[role]
         if self._opencode_session and settings.model not in (None, self.config.model):
             raise ValueError("OpenCode Go report trials require the configured paid model")
+        config = self.config
+        if research_stage is not None:
+            if self.research_stage_policy is None:
+                raise ValueError("Research stage routing requires an explicit policy")
+            config = self.research_stage_policy.model_config(config, research_stage)
+        kimi_reasoning = bool(self._opencode_session) and config.model.startswith("kimi-")
         payload = {
-            "model": settings.model or self.config.model,
+            "model": config.model if research_stage is not None else settings.model or config.model,
             "messages": messages,
             "max_tokens": min(
-                settings.max_tokens or self.config.max_tokens, budget.max_tokens - budget.tokens
+                config.max_tokens
+                if research_stage is not None
+                else settings.max_tokens or config.max_tokens,
+                budget.max_tokens - budget.tokens,
             ),
             "temperature": settings.temperature,
             "top_p": settings.top_p,
@@ -430,11 +457,17 @@ class LLMClient:
             payload["thinking"] = {"type": "enabled" if self.config.thinking else "disabled"}
             payload["temperature"] = 1.0 if self.config.thinking else 0.7
         elif self._opencode_session:
-            if self._kimi_reasoning:
-                payload["reasoning_effort"] = self.config.reasoning_effort or "high"
+            if kimi_reasoning:
+                payload["reasoning_effort"] = config.reasoning_effort or "high"
                 del payload["temperature"], payload["top_p"]
             else:
-                payload["reasoning_effort"] = "high" if self.config.thinking else "none"
+                payload["reasoning_effort"] = (
+                    config.reasoning_effort
+                    if research_stage is not None
+                    else "high"
+                    if config.thinking
+                    else "none"
+                )
         else:
             payload["chat_template_kwargs"] = {"enable_thinking": False}
         if tools:
@@ -466,7 +499,7 @@ class LLMClient:
                 self.config.base_url.rstrip("/") + "/chat/completions",
                 headers=headers,
                 json=payload,
-                timeout=min(self.config.timeout_seconds, budget.remaining_seconds),
+                timeout=min(config.timeout_seconds, budget.remaining_seconds),
             )
             if deadline is None:
                 response = self._client.send(request, follow_redirects=False)
@@ -551,7 +584,7 @@ class LLMClient:
             model = reported_model or model
             choice = data["choices"][0]
             message = choice["message"]
-            reasoning_content = message.get("reasoning_content") if self._kimi_reasoning else None
+            reasoning_content = message.get("reasoning_content") if kimi_reasoning else None
             if reasoning_content is not None and not isinstance(reasoning_content, str):
                 raise ValueError("Invalid reasoning content")
             calls = message.get("tool_calls")
@@ -918,16 +951,17 @@ def run_structured(
     *,
     client: LLMClient | None = None,
     max_retries: int = 1,
+    retry_truncated: bool = False,
 ) -> Result:
     """Convenience entry point; inject a shared client to collect a run-wide trace."""
     if client is not None:
-        return AgentHarness(client, max_retries=max_retries).run_structured(
-            role, system, user, schema, budget
-        )
+        return AgentHarness(
+            client, max_retries=max_retries, retry_truncated=retry_truncated
+        ).run_structured(role, system, user, schema, budget)
     with LLMClient(ModelConfig.from_env()) as owned:
-        return AgentHarness(owned, max_retries=max_retries).run_structured(
-            role, system, user, schema, budget
-        )
+        return AgentHarness(
+            owned, max_retries=max_retries, retry_truncated=retry_truncated
+        ).run_structured(role, system, user, schema, budget)
 
 
 def run_tool_loop(
