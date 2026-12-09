@@ -1,5 +1,6 @@
 """Strict abstract parsing with official TeX-to-Unicode display equivalents."""
 
+from datetime import datetime, timezone
 from html import escape
 
 import pytest
@@ -7,6 +8,85 @@ import pytest
 from sage_vllm_daily.collectors.arxiv_abs import parse_arxiv_abs
 
 IDENTIFIER = "2612.02898"
+CRYSTAL_TITLE = (
+    "Universal crystal structure determination from powder diffraction via deep learning "
+    "and a closed-loop agentic framework"
+)
+# Exact citation_abstract from the archived 2612.11138v1 page (diagnostic appendix A).
+CRYSTAL_ABSTRACT = (
+    "Determining three-dimensional crystal structures from powder X-ray diffraction (PXRD) "
+    "is a longstanding inverse problem in chemistry and materials science, because "
+    "one-dimensional projection erases reflection phases and overlaps diffraction peaks. "
+    "Existing machine-learning solvers remain chemically fragmented--largely limited to "
+    "inorganic lattices or rigid frameworks--and rely on open-loop prediction that leaves "
+    "forward diffraction physics untapped. Here we introduce PRISM, a universal "
+    "powder-inversion framework spanning flexible organic molecules, inorganic solids and "
+    "extended periodic networks across all seven crystal systems and 230 space groups. "
+    "PRISM integrates two deep-learning models--a multimodal crystallographic symmetry "
+    "predictor and a symmetry-manifold flow-matching crystal generator guided by real-time "
+    "forward diffraction--within a closed-loop agent that interprets diffraction residuals "
+    "to revise symmetry hypotheses, resample conformations and refine structures. "
+    "On a 1,000-crystal benchmark, blind PRISM resolves 53.7% of targets "
+    r"within 2 {\AA} packing RMSD in 53 s, rescues misranked symmetries beyond open-loop "
+    "generation, responds causally to diffraction cues across pattern distortions and "
+    "polymorphs, and reaches 69.3% without retraining when external symmetry is supplied. "
+    "On 206 unseen experimental patterns from the Crystallography Open Database, blind "
+    "PRISM solves 44.7% of structures--3.8-fold higher than GALLOP-Pawley and 7.1-fold "
+    "higher than FOX parallel tempering--reaches up to 50.5% with known space groups and "
+    "identifies reliable solutions with 100.0% precision at 10% coverage (95.1% at 20%). "
+    "By replacing black-box prediction with verifiable, symmetry-aware physical reasoning, "
+    "PRISM provides a rapid, self-auditing platform for pharmaceutical solid-form screening, "
+    "functional-material discovery and expert-guided crystallography."
+)
+
+
+@pytest.fixture
+def crystal_page():
+    """Relevant HTML fields transcribed from the same archived fixed-version page."""
+    shown = CRYSTAL_ABSTRACT.replace(
+        r"within 2 {\AA} packing RMSD in 53 s", "within 2 Å packing RMSD in 53 s"
+    )
+    return (
+        f"<html><head><title>[2612.11138v1] {CRYSTAL_TITLE}</title>"
+        '<meta property="og:url" content="https://arxiv.org/abs/2612.11138v1">'
+        '<meta name="citation_arxiv_id" content="2612.11138">'
+        f'<meta name="citation_title" content="{CRYSTAL_TITLE}">'
+        f'<meta name="citation_abstract" content="{escape(CRYSTAL_ABSTRACT, quote=True)}">'
+        '<meta name="citation_author" content="Cai, Wendi">'
+        '<meta name="citation_author" content="Mo, Fanyang">'
+        '<meta name="citation_date" content="2026/12/07">'
+        '<meta name="citation_pdf_url" content="https://arxiv.org/pdf/2612.11138">'
+        '</head><body><h1 class="title mathjax"><span class="descriptor">Title:</span>'
+        f"{CRYSTAL_TITLE}</h1>"
+        '<blockquote class="abstract mathjax"><span class="descriptor">Abstract:</span>'
+        f"{escape(shown)}</blockquote>"
+        '<td class="subjects"><span class="primary-subject">Chemical Physics (physics.chem-ph)'
+        "</span>; Artificial Intelligence (cs.AI); Machine Learning (cs.LG)</td>"
+        '<div class="submission-history"><strong>[v1]</strong> '
+        "Mon, 7 Dec 2026 13:58:59 UTC (19,283 KB)<br/></div>"
+        '<a href="/pdf/2612.11138v1">PDF</a></body></html>'
+    ).encode("utf-8")
+
+
+def test_crystal_angstrom_display_preserves_exact_official_metadata(crystal_page):
+    result = parse_arxiv_abs(crystal_page, "2612.11138", "v1", html_parser_version=2)
+    assert result.arxiv_id == "2612.11138"
+    assert result.version == "v1"
+    assert result.title == CRYSTAL_TITLE
+    assert result.abstract == CRYSTAL_ABSTRACT
+    assert result.authors == ("Cai, Wendi", "Mo, Fanyang")
+    assert result.categories == ("physics.chem-ph", "cs.AI", "cs.LG")
+    assert result.primary_category == "physics.chem-ph"
+    assert (
+        result.published == result.updated == datetime(2026, 12, 7, 13, 58, 59, tzinfo=timezone.utc)
+    )
+    assert result.abs_url == "https://arxiv.org/abs/2612.11138v1"
+    assert result.pdf_url == "https://arxiv.org/pdf/2612.11138v1"
+
+
+def test_legacy_parser_rejects_crystal_angstrom_display_difference(crystal_page):
+    with pytest.raises(ValueError, match="visible text and metadata disagree"):
+        parse_arxiv_abs(crystal_page, "2612.11138", "v1", html_parser_version=1)
 
 
 def page(*, title="Serving study", heading=None, abstract="Study.", shown=None):
@@ -32,8 +112,35 @@ def page(*, title="Serving study", heading=None, abstract="Study.", shown=None):
     [
         {"title": r"$\mu$Smith", "heading": "$μ$Smith"},
         {"abstract": r"$\beta$-H\"{o}lder activation.", "shown": "$\\beta$-Hölder activation."},
+        {
+            "abstract": r"within 2 {\AA} packing RMSD in 53 s",
+            "shown": "within 2 Å packing RMSD in 53 s",
+        },
+        {
+            "abstract": r"within 2 \AA packing RMSD in 53 s",
+            "shown": "within 2 Å packing RMSD in 53 s",
+        },
+        {
+            "abstract": r"within 2 {\AA} packing RMSD in 53 s",
+            "shown": "within 2 Å packing RMSD in 53 s",
+        },
+        {"abstract": "within 2 Å packing RMSD in 53 s", "shown": "within 2 Å packing RMSD in 53 s"},
+        {
+            "abstract": "within 2 Å packing RMSD in 53 s",
+            "shown": r"within 2 \AA packing RMSD in 53 s",
+        },
+        {"title": r"Packing at 2 \AA.", "heading": "Packing at 2 Å."},
     ],
-    ids=["mu-title", "umlaut-abstract"],
+    ids=[
+        "mu-title",
+        "umlaut-abstract",
+        "angstrom-braced",
+        "angstrom-bare",
+        "angstrom-sign-display",
+        "angstrom-sign-metadata",
+        "angstrom-tex-display",
+        "angstrom-title-boundary",
+    ],
 )
 def test_official_display_equivalents_preserve_original_metadata(fields):
     result = parse_arxiv_abs(page(**fields), IDENTIFIER, "v1", html_parser_version=2)
@@ -48,11 +155,25 @@ def test_official_display_equivalents_preserve_original_metadata(fields):
     [
         {"title": r"$\mu$Smith", "heading": "$μ$Smith"},
         {"abstract": r"H\"{o}lder.", "shown": "Hölder."},
+        {"abstract": r"within 2 {\AA} packing", "shown": "within 2 Å packing"},
+        {"abstract": r"within 2 \AA packing", "shown": "within 2 Å packing"},
+        {"abstract": "within 2 Å packing", "shown": "within 2 Å packing"},
     ],
 )
 def test_legacy_parser_keeps_exact_text_contract(fields):
     with pytest.raises(ValueError, match="visible text and metadata disagree"):
         parse_arxiv_abs(page(**fields), IDENTIFIER, "v1")
+
+
+@pytest.mark.parametrize("html_parser_version", [1, 2])
+@pytest.mark.parametrize(
+    "abstract", [r"within 2 {\AA} packing", r"within 2 \AA packing", "within 2 Å packing"]
+)
+def test_literal_angstrom_metadata_remains_unchanged(abstract, html_parser_version):
+    result = parse_arxiv_abs(
+        page(abstract=abstract), IDENTIFIER, "v1", html_parser_version=html_parser_version
+    )
+    assert result.abstract == abstract
 
 
 @pytest.mark.parametrize(
@@ -66,11 +187,72 @@ def test_legacy_parser_keeps_exact_text_contract(fields):
         {"abstract": r"H\"{o}lder.", "shown": "Holder."},
         {"abstract": r"$\mu=1$.", "shown": "$μ=-1$."},
         {"abstract": r"$\mu<1$.", "shown": "$μ>1$."},
+        {
+            "abstract": r"within 2 {\AA} packing RMSD in 53 s",
+            "shown": "within 3 Å packing RMSD in 53 s",
+        },
+        {
+            "abstract": r"within 2 {\AA} packing RMSD in 53 s",
+            "shown": "within 2 nm packing RMSD in 53 s",
+        },
+        {
+            "abstract": r"within 2 {\AA} packing RMSD in 53 s",
+            "shown": "within 2 A packing RMSD in 53 s",
+        },
+        {
+            "abstract": r"within 2 {\AA} packing RMSD in 53 s",
+            "shown": "within 2 Å packing RMSD in 54 s",
+        },
+        {"abstract": r"within 2 {\AA} packing", "shown": "within 2 Å folding"},
+        {"abstract": r"within 2 {\AA} packing.", "shown": "within 2 Å packing!"},
+        {"abstract": r"within 2 {\AA} packing", "shown": "within 2Å packing"},
+        {"abstract": r"within 2 {{\AA}} packing", "shown": "within 2 Å packing"},
+        {"abstract": r"within 2 {\AAx} packing", "shown": "within 2 Åx packing"},
+        {"abstract": r"within 2 \AAfoo packing", "shown": "within 2 Åfoo packing"},
+        {"abstract": r"within 2 {\AAfoo} packing", "shown": "within 2 Åfoo packing"},
+        {"abstract": r"within 2 \AAx packing", "shown": "within 2 Åx packing"},
+        {"abstract": r"within 2 {\aa} packing", "shown": "within 2 Å packing"},
     ],
 )
 def test_rendering_equivalence_cannot_hide_changed_scientific_text(fields):
     with pytest.raises(ValueError, match="visible text and metadata disagree"):
         parse_arxiv_abs(page(**fields), IDENTIFIER, "v1", html_parser_version=2)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "error"),
+    [
+        ("Title:</span>Universal", "Title:</span>Different", "visible text and metadata disagree"),
+        ("abs/2612.11138v1", "abs/2612.11138v2", "identity differs"),
+        ("[2612.11138v1]", "[2612.11138v2]", "page title does not name the requested version"),
+        ("/pdf/2612.11138v1", "/pdf/2612.11138v2", "pinned PDF link"),
+        ("Chemical Physics (physics.chem-ph)", "Chemical Physics", "incomplete category metadata"),
+        ("primary-subject", "secondary-subject", "incomplete category metadata"),
+        ("[v1]", "[v2]", "version-history timestamps"),
+        ("13:58:59 UTC", "13:58 UTC", "version-history timestamps"),
+        (
+            "13:58:59 UTC",
+            "13:58:59 UTC [v1] Mon, 7 Dec 2026 13:58:59 UTC",
+            "Conflicting official submission-history timestamps",
+        ),
+    ],
+    ids=[
+        "heading",
+        "url-version",
+        "title-version",
+        "pdf-version",
+        "category",
+        "primary",
+        "history-version",
+        "history-time",
+        "duplicate-history",
+    ],
+)
+def test_angstrom_equivalence_keeps_other_official_metadata_strict(crystal_page, old, new, error):
+    body = crystal_page.replace(old.encode("utf-8"), new.encode("utf-8"))
+    assert body != crystal_page
+    with pytest.raises(ValueError, match=error):
+        parse_arxiv_abs(body, "2612.11138", "v1", html_parser_version=2)
 
 
 def test_rendering_equivalence_does_not_relax_identity_or_history():
