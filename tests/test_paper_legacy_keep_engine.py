@@ -61,24 +61,25 @@ def run_recovery(tmp_path, fixture, state_dir):
     return validate_selection(output, cards, day=day, collection_path=archive)
 
 
-def test_real_sage_reuses_only_original_legacy_keep_and_its_exact_journal_cost(
+def test_real_sage_rescreens_legacy_keep_and_retains_its_exact_journal_cost(
     tmp_path, monkeypatch, legacy_cache
 ):
     state_dir, _, directory = state_copy(tmp_path, legacy_cache)
     before = {path: path.read_bytes() for path in directory.iterdir()}
-    monkeypatch.setattr(operator, "LLMClient", no_model)
+    from test_paper_high_value_screen import external_model
+
+    calls = external_model(monkeypatch)
     audit = run_recovery(tmp_path, legacy_cache, state_dir)
     row = audit["decisions"][0]
     assert audit["policy_sha256"] == POLICY_SHA256 != LEGACY_KEEP_POLICY_SHA256
-    assert row["cache_hit"] is True and row["status"] == "keep"
-    assert row["decision_policy_sha256"] == LEGACY_KEEP_POLICY_SHA256
-    assert Path(row["final_ref"]["path"]).parent == directory
-    assert row["input_fingerprint"] == directory.name
-    assert row["usage"]["attempt"]["requests"] == row["usage"]["attempt"]["tokens"] == 0
-    assert row["usage"]["prior"] == row["usage"]["cumulative"]
-    assert row["usage"]["cumulative"]["requests"] == 1
-    assert row["billing"]["prior"] == row["billing"]["cumulative"]
-    assert row["attempt_journal_refs"] == []
+    assert row["cache_hit"] is False and row["status"] == "keep"
+    assert row["decision_policy_sha256"] == POLICY_SHA256
+    assert Path(row["final_ref"]["path"]).parent != directory
+    assert row["input_fingerprint"] != directory.name
+    assert row["usage"]["attempt"]["requests"] == len(calls) == 1
+    assert row["usage"]["prior"]["requests"] == 1
+    assert row["usage"]["cumulative"]["requests"] == 2
+    assert len(row["attempt_journal_refs"]) == 1
     assert all(path.read_bytes() == raw for path, raw in before.items())
     assert all(path.read_bytes() == raw for path, raw in legacy_cache[-1].items())
 
@@ -136,21 +137,21 @@ def test_current_final_has_priority_without_reading_a_legacy_final(tmp_path):
     )
 
 
-def test_legacy_keep_fingerprint_corruption_fails_closed(tmp_path, legacy_cache):
+def test_new_policy_never_reads_a_corrupted_legacy_keep_final(tmp_path, legacy_cache):
     _, state, directory = state_copy(tmp_path, legacy_cache)
     _, _, _, audit, inputs, _ = legacy_cache
     cid = audit["decisions"][0]["card_id"]
     final = json.loads((directory / "final.json").read_bytes())
     final["fingerprint"] = "0" * 64
     (directory / "final.json").write_bytes(canonical(final))
-    with pytest.raises(ValueError, match="cache_fingerprint"):
-        operator._cache_location(
-            state,
-            cid,
-            inputs["candidates"][cid],
-            inputs["history_sha256"],
-            inputs["model_fingerprint"],
-        )
+    fp, selected, policy = operator._cache_location(
+        state,
+        cid,
+        inputs["candidates"][cid],
+        inputs["history_sha256"],
+        inputs["model_fingerprint"],
+    )
+    assert selected != directory and fp != directory.name and policy == POLICY_SHA256
 
 
 def test_legacy_final_drift_cannot_replace_the_original_model_journal(
@@ -160,9 +161,12 @@ def test_legacy_final_drift_cannot_replace_the_original_model_journal(
     final = json.loads((directory / "final.json").read_bytes())
     final["decision"]["reason"] = "篡改后的中文结论，不能冒充原模型回执。"
     (directory / "final.json").write_bytes(canonical(final))
-    monkeypatch.setattr(operator, "LLMClient", no_model)
-    with pytest.raises(ValueError, match="cache_journal_decision"):
-        run_recovery(tmp_path, legacy_cache, state_dir)
+    from test_paper_high_value_screen import external_model
+
+    calls = external_model(monkeypatch)
+    audit = run_recovery(tmp_path, legacy_cache, state_dir)
+    assert len(calls) == 1 and audit["decisions"][0]["cache_hit"] is False
+    assert audit["decisions"][0]["reason"] != final["decision"]["reason"]
 
 
 def test_operator_accepts_insufficient_exclusion_but_not_partial_as_its_substitute(

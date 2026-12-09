@@ -13,6 +13,7 @@ from sage_vllm_daily.config import ModelConfig
 from sage_vllm_daily.contracts.paper_screening import (
     analysis_failure_coverage,
     sha,
+    validate_analysis_failure_coverage,
     validate_selection,
 )
 from sage_vllm_daily.contracts.report_sections import ReportSectionAssignment
@@ -76,6 +77,9 @@ def fixture_run(
     native_root=None,
     checkpoint_suffix=".analysis",
 ):
+    # These fixtures isolate recovery/provenance with tiny three-paper batches.
+    # The default 85% production gate is exercised separately with 108 and 20 items.
+    monkeypatch.setenv("SAGE_DAILY_MIN_COMPLETION_RATIO", "0.6")
     old, selection, archive, prepared, _ = normal_checkpoint(
         tmp_path,
         monkeypatch,
@@ -252,6 +256,17 @@ def test_31_keeps_30_native_and_one_failed_initial_remain_sealed_and_export(tmp_
     )
     manifest = json.loads((output / "manifest.json").read_bytes())
     assert manifest["paper_coverage"] == {"selected": 31, "ready": 30, "pending": 1, "conflict": 0}
+    delivered_proof = json.loads((output / "paper-failure-coverage.json").read_bytes())
+    assert (
+        validate_analysis_failure_coverage(
+            delivered_proof,
+            run.path,
+            day=DAY,
+            collection_path=run.archive,
+            selection_sha256=sha(run.selection.read_bytes()),
+        )
+        == run.failed_ids
+    )
     assert set(generator.called) == {c.card_id for c in run.cards}
     assert manifest["failed_paper_ids"] == sorted(run.failed_ids)
     assert json.loads((output / "diagnostics.json").read_bytes())["missing_paper_ids"] == sorted(

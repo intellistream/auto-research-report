@@ -150,7 +150,7 @@ python -m pytest tests/test_daily_report_deployment.py \
 - 已有 retained Cards 和 Reader（例如 12/3）：继续原 `assemble-report`，使用 `mode=recovery` 检查点，保留原 Cards/Reader 字节和 SHA、相关性、Reader 缓存及 `required_native_ids`；不重跑 INITIAL/Reader。
 - 尚未进入分析、`resume={}`（例如 12/7、12/4）：state 必须有原正常初筛 pending 证明。完成单次或多批 `resolve-paper-screen-once` 后，scheduler 完整验证原档与新档的继承关系，只允许原 pending 子集收敛，其他 candidate/decision 零漂移，然后执行 `run --collection ARCHIVE --daily-report --direct-reader-writing --one-event-per-work --paper-high-value-screen --paper-selection-checkpoint PATH --paper-selection-sha256 HEX`。不带 `--collect`，不伪造分析结果。
 
-`run` 的 checkpoint 与 SHA 必须成对提供，且必须搭配上述原生 collection、日报、直接 Reader 和论文筛选标志；拒绝 snapshot/demo、新采集、采集恢复、旧 analysis/Reader 检查点。SAGE 只读重放 SearchEvents，逐项核对全部分析输入的内容与顺序，包括完整 PR，再保留 keep 论文和全部 PR。normal 检查点不得夹带 Reader ref；半残 resume、parent-cards 冒充 retained Cards、筛选未收敛、来源残缺或缺原 pending 证明均硬拒绝。`paper-screen-only` 仍要求旧 Cards/Reader，不扩大 guidance、source-review 或 reader override 权限。
+`run` 的 checkpoint 与 SHA 必须成对提供，且必须搭配上述原生 collection、日报、直接 Reader 和论文筛选标志；拒绝 snapshot/demo、新采集、采集恢复、旧 analysis/Reader 检查点。SAGE 只读重放 SearchEvents，逐项核对全部分析输入的内容与顺序，包括完整 PR，再保留 keep 论文和全部 PR。normal 检查点不得夹带 Reader ref；半残 resume、parent-cards 冒充 retained Cards、筛选完成率不足配置门槛、来源残缺或缺原 pending 证明均硬拒绝。`paper-screen-only` 仍要求旧 Cards/Reader，不扩大 guidance、source-review 或 reader override 权限。
 
 job.json 保存精确 selection 路径与 SHA，worker 启动、SAGE 消费、组稿及收尾再次复验。所有文件必须在 data_dir 内，普通文件及全部父路径不得为 symlink/junction；排队后替换字节立即阻断。成功重试也复验原档、输入和引用；normal 原档的 parent 是分析输入证明，不能当作已分析 Cards。
 
@@ -166,6 +166,26 @@ python -I -B deploy/scheduler.py --config config/scheduler.json run-once \
 
 补充packet沿用 `paper-screen-evidence/1`：覆盖完整候选集合，仅给确需补证的条目填写 `supplements`，原HTML/PDF与HTTP回执必须在 `data_dir` 内且逐文件SHA绑定。scheduler封存并传递packet路径与SHA，worker启动前和组稿筛选入口再次校验；实际解析仍走原同版补充来源读取器。此参数仅限显式日期重试的 `--paper-screen-only`，不能与 `--source-review` 或 `--paper-selection-checkpoint` 混用。无变化的合法筛选缓存继续复用，单篇补证仅失效该篇，原指纹费用累计保留；不新增采集、INITIAL或来源模型审核。
 
-模型首次请求明确原有8键、3条引文及文本长度限制；原第二次请求只接收有界安全结构诊断，不回显模型输入或任意额外字段。两次调用、原预算、逐字引用和三维门槛保持，格式失败和价值待核仍分别记录，不截断原回复制造通过。
+模型首次请求明确10键（首先必答 domain_relevant/domain_reason）、3条引文及文本长度限制；原第二次请求只接收有界安全结构诊断，不回显模型输入或任意额外字段。两次调用、原预算、逐字引用和三维门槛保持，格式失败和价值待核仍分别记录，不截断原回复制造通过。
 
-启用 arxiv_inference 的正式调度计划增加 --paper-high-value-screen：正常新日报在 SearchEvents 后、AnalyzeEvents 前筛选；PR 筛选、官方公告日、原模型角色与 Kimi 12/概览2/priority3 上限保持。已有卡片用 run-once --date YYYY-MM-DD --retry --paper-screen-only，在原 worker 内经同一 SAGE 算子封存相邻 .paper-screen/selection.json，状态仍为 review_blocked，原 cards/reader/analysis 续跑指针保留。主会话交付逐篇清单后，再以 --retry --paper-selection-checkpoint PATH 沿原 assemble 继续；选择路径须在 data_dir 内，排队和入口均验证 SHA。筛选待核、版本或源漂移、集合不完整均拒绝发表；新筛选费用追加，不清原缓存/计数，不改变每日07:00调度。原最终正文/Word/图和网站上线验收仍须完成。
+启用 arxiv_inference 的正式调度计划增加 --paper-high-value-screen：正常新日报在 SearchEvents 后、AnalyzeEvents 前筛选；PR 筛选、官方公告日、原模型角色与 Kimi 12/概览2/priority3 上限保持。已有卡片用 run-once --date YYYY-MM-DD --retry --paper-screen-only，在原 worker 内经同一 SAGE 算子封存相邻 .paper-screen/selection.json，状态仍为 review_blocked，原 cards/reader/analysis 续跑指针保留。主会话交付逐篇清单后，再以 --retry --paper-selection-checkpoint PATH 沿原 assemble 继续；选择路径须在 data_dir 内，排队和入口均验证 SHA。少数筛选待核按下述完成率进入待审成稿；版本或源漂移、集合不完整仍拒绝；新筛选费用追加，不清原缓存/计数，不改变每日07:00调度。原最终正文/Word/图和网站上线验收仍须完成。
+
+
+## 领域第一关与 85% 自动化交付
+
+`paper-high-value-v3-domain` 只收录 LLM、VLM/MLLM、扩散/生成式语言与视觉模型的推理执行、在线服务与系统/硬件加速。明确跑题的标题与摘要先确定性排除，不下载全文、不请求模型；相关但缺全文仍 pending。新 policy 指纹使旧 v1/v2 keep 全部重新判断，原始来源缓存和历史费用账本继续复用；旧 /1 记录可只读重放，不能作为新领域政策的已完成决策。
+
+`SAGE_DAILY_MIN_COMPLETION_RATIO` 默认 `0.85`，必须为有限数且在 `(0, 1]`；scheduler 会将它传入 worker。论文初筛按 `(eligible - pending) / eligible` 判断，99/108 放行，80/108 阻断。PR-only 不受空论文集合阻断；真实空采集、全模型失败和正文完成率不足门槛均止损。正文按当次独立读者稿 ready 条目占比判断，少量缺证据、核稿失败和定位/标题告警保留真实状态，不伪造 verified；未通过的正文不混入已核实正文。
+
+产出 `report.md`、`flow.png`、`report.docx`、`manifest.json`、`report.json`，并保存 `review-checklist.json`。selection/manifest 的 pending 集合、计数和 review_checklist 保留，正文 coverage_notice 列出待核 ID 与原因。交付状态 `complete_with_pending` 代表可人工审稿的完整文件，`review_status=needs_review`、`publication_ready=false`；独立来源校验和人工签字发布仍须完成，scheduler 的 `review_ready` 不代表发布批准。
+
+上线并核验新 release 后，12/08 原地重筛使用已有 complete collection，保留原 attempt 与同日 model-routing 目录：
+
+```bash
+SAGE_DAILY_MIN_COMPLETION_RATIO=0.85 /root/daily-report/venv/bin/python -I -B \
+  /root/daily-report/deploy/scheduler.py \
+  --config /root/daily-report/config/scheduler.json run-once \
+  --date 2026-12-08 --retry
+```
+
+该日期原状态为空 resume 的初筛失败，调度 `_plan` 自动选择现存 `collect-7d59cd8fba22`，传 `--collection` 和 `--paper-high-value-screen`，不传 `--collect` 或旧 selection checkpoint；新建 attempt，复用同日 `model-routing` 中的原文缓存与预算，不覆盖 108 篇原档。没有完整缓存的相关论文仍可能需要既有来源恢复逻辑，不能承诺缺失原文凭空出现。网站 `import-pipeline-report.py RUN_DIR --inspect` 接受 `complete_with_pending` 并只读校验 schema/哈希；导入预览后仍须对本次 `bundle_sha256` 人工审稿签字，才使用网站既有发布入口。

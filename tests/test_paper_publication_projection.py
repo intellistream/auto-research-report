@@ -344,15 +344,18 @@ def sealed_selection(tmp_path, monkeypatch, *, retain=True, mixed_pr=None, secon
             ),
             encoding="utf8",
         )
-    old = run_daily_report(
-        cards,
-        tmp_path / "old-reader",
-        first_generator,
-        day=DAY,
-        source_collection_path=archive,
-        collection_complete=True,
-        direct_reader_writing=True,
-    )
+    with monkeypatch.context() as threshold:
+        if second_pending:
+            threshold.setenv("SAGE_DAILY_MIN_COMPLETION_RATIO", "0.5")
+        old = run_daily_report(
+            cards,
+            tmp_path / "old-reader",
+            first_generator,
+            day=DAY,
+            source_collection_path=archive,
+            collection_complete=True,
+            direct_reader_writing=True,
+        )
     import html
 
     import httpx
@@ -378,6 +381,8 @@ def sealed_selection(tmp_path, monkeypatch, *, retain=True, mixed_pr=None, secon
             "status": "keep"
             if retain or (second_pending and wire["paper_id"].endswith("00002@v1"))
             else "exclude",
+            "domain_relevant": True,
+            "domain_reason": "合成协议测试：大模型推理缓存机制。",
             "impact": "material"
             if retain or (second_pending and wire["paper_id"].endswith("00002@v1"))
             else "local",

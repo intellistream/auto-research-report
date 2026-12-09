@@ -43,6 +43,12 @@ REQUIRED_CHECKS = (
 SUCCESS = {"review_ready", "published"}
 
 
+def paper_selection_ready(audit):
+    return runpy.run_path(str(Path(__file__).with_name("coverage_gate.py")))["selection_ready"](
+        audit
+    )
+
+
 class Busy(RuntimeError):
     pass
 
@@ -342,7 +348,7 @@ def validate_normal_paper_recovery(
     new, after = load(selection, checksum)
     if old["status"] != "pending" or old["pending_card_ids"] != proof["pending_card_ids"]:
         raise ValueError("Original pending paper selection proof differs")
-    if new["status"] != "complete" or new["pending_card_ids"] != []:
+    if not paper_selection_ready(new):
         raise ValueError("Paper selection still has pending decisions")
     if (
         set(before) != set(after)
@@ -625,6 +631,7 @@ def generator_environment(secret: dict[str, str]) -> dict[str, str]:
         "WINDIR",
         "SSL_CERT_FILE",
         "SSL_CERT_DIR",
+        "SAGE_DAILY_MIN_COMPLETION_RATIO",
     }
     result = {key: value for key, value in os.environ.items() if key in keep}
     result.update(secret)
@@ -977,15 +984,26 @@ def check_program_output(
     candidate = candidate_paths(output, day)
     directory = Path(candidate["report_dir"])
     manifest = read_json(directory / "manifest.json")
+    coverage_helpers = runpy.run_path(str(Path(__file__).with_name("coverage_gate.py")))
+    draft = coverage_helpers["reviewable_draft"](manifest)
     errors = []
     if (
         manifest.get("schema_version") != "daily-report-run/0.1"
-        or manifest.get("status") != "completed_program_checks"
+        or manifest.get("status")
+        not in (
+            {"completed_program_checks", "complete_with_pending", "partial_draft"}
+            if draft
+            else {"completed_program_checks"}
+        )
         or manifest.get("stage") != "export_checks"
         or manifest.get("synthetic") is not False
     ):
         errors.append("Program checks have not completed for a real report")
-    if manifest.get("summary_mode") is not None and manifest["summary_mode"] != "publication":
+    if (
+        manifest.get("summary_mode") is not None
+        and manifest["summary_mode"] != "publication"
+        and not (draft and manifest["summary_mode"] == "preview")
+    ):
         errors.append("Invalid summary_mode: publication required")
     # Earlier analysis/writing failures remain in the diagnostic ledger after a
     # source-bound reader independently completes every displayed entry.
@@ -993,9 +1011,17 @@ def check_program_output(
         if type(manifest.get(key)) is not int or manifest[key] < 0:
             errors.append(f"Invalid historical diagnostic count: {key}")
     for key in ("title_failures", "provisional_locations"):
-        if type(manifest.get(key)) is not int or manifest[key] != 0:
+        if (
+            type(manifest.get(key)) is not int
+            or manifest[key] < 0
+            or (manifest[key] != 0 and not draft)
+        ):
             errors.append(f"Nonzero or missing {key}")
-    if any(manifest.get("checks", {}).get(key) != "passed" for key in REQUIRED_CHECKS):
+    if any(
+        manifest.get("checks", {}).get(key) != "passed"
+        for key in REQUIRED_CHECKS
+        if not (draft and key in {"chinese_titles", "reader_overview_theme_sentences"})
+    ):
         errors.append("A required program check did not pass")
     if errors:
         raise GateError("; ".join(errors))
@@ -1033,10 +1059,14 @@ def check_program_output(
     }
     delivery = read_json(directory / "reader-delivery.json")
     if (
-        set(ids) != set(delivery)
-        or manifest.get("reader_entries_completed") != len(ids)
-        or manifest.get("reader_delivery")
-        != {"verified": len(ids), "needs_revision": 0, "unverified": 0}
+        not set(ids) <= set(delivery)
+        or (set(ids) != set(delivery) and not draft)
+        or (manifest.get("reader_entries_completed") != len(ids) and not draft)
+        or (
+            manifest.get("reader_delivery")
+            != {"verified": len(ids), "needs_revision": 0, "unverified": 0}
+            and not draft
+        )
     ):
         raise GateError("Reader verification coverage mismatch")
     fields = ("title_zh", "problem", "optimization", "effects_and_limits")
@@ -1203,7 +1233,7 @@ class Scheduler:
                 or (audit["status"] == "complete") != (not audit["pending_card_ids"])
             ):
                 raise GateError("Invalid paper selection outcome")
-            if returncode is not None and returncode != (0 if audit["status"] == "complete" else 2):
+            if returncode is not None and returncode != (0 if paper_selection_ready(audit) else 2):
                 raise GateError("Paper selection exit code and outcome disagree")
             proof = {
                 "path": str(selection),
@@ -1307,6 +1337,8 @@ class Scheduler:
                 or not audit["pending_card_ids"]
             ):
                 raise GateError("Invalid pending paper selection")
+            if paper_selection_ready(audit):
+                return False
             proof = {
                 "path": str(selection),
                 "sha256": digest(selection),
@@ -1795,7 +1827,7 @@ class Scheduler:
                         raise ValueError(
                             "Retained Cards recovery requires a recovery checkpoint, not parent-cards"
                         )
-                    if audit["status"] != "complete" or audit["pending_card_ids"]:
+                    if not paper_selection_ready(audit):
                         raise ValueError("Paper selection still has pending decisions")
                     args += [
                         "--paper-selection-checkpoint",
@@ -2084,7 +2116,7 @@ class Scheduler:
                             generator_src=self.config.source_dir / "src",
                             data_root=self.root,
                         )
-                        if audit["status"] != "complete" or audit["pending_card_ids"]:
+                        if not paper_selection_ready(audit):
                             raise ValueError("Paper selection still has pending decisions")
                         if digest(selection) != selection_sha256:
                             raise ValueError("Paper selection changed while checking the retry")

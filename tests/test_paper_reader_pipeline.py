@@ -255,16 +255,17 @@ def test_direct_paper_reader_requires_approval_and_verified_prose(
         )
         assert refreshed.order == ["plan", "audit", "relations"]
     elif not approved:
-        run()
+        with pytest.raises(DailyReportFailed):
+            run()
         manifest = json.loads((output / "manifest.json").read_bytes())
-        assert manifest["status"] == "partial_draft"
+        assert manifest["status"] == "failed"
         assert manifest["pending_papers"] == 1
         assert manifest["selected_cards"] == 0
         assert generator.order == []
         [pending] = json.loads((output / "pending-papers.json").read_bytes())
         assert pending["card_id"] == paper.card_id
         assert pending["needs_review"]
-        assert (output / "report.docx").is_file()
+        assert not (output / "report.docx").exists()
     else:
         with pytest.raises(DailyReportFailed, match="reader_projection"):
             run()
@@ -299,23 +300,23 @@ def test_empty_paper_collection_enters_production_report(tmp_path, monkeypatch):
     archive = save_collection(bundle, staging, tmp_path / "archive")
     monkeypatch.setenv("LONGCAT_API_KEY", "fixture-key")
     generator = PaperGenerator()
-    run = run_pipeline(
-        None,
-        DAY,
-        tmp_path / "output",
-        collection_path=archive,
-        backend="longcat",
-        daily_report=True,
-        direct_reader_writing=True,
-        daily_report_generator=generator,
-    )
-    report = run / "daily-report"
-    manifest = json.loads((report / "manifest.json").read_bytes())
-    assert manifest["status"] == "no_cards"
-    assert manifest["handoff_mode"] == "paper_source_bound_reader"
+    with pytest.raises(DailyReportFailed):
+        run_pipeline(
+            None,
+            DAY,
+            tmp_path / "output",
+            collection_path=archive,
+            backend="longcat",
+            daily_report=True,
+            direct_reader_writing=True,
+            daily_report_generator=generator,
+        )
+    manifests = list((tmp_path / "output").rglob("daily-report/manifest.json"))
+    assert len(manifests) == 1
+    manifest = json.loads(manifests[0].read_bytes())
+    assert manifest["status"] == "failed" and manifest["error_code"] == "no_valid_material"
     assert not generator.order
-    assert (report / "report.docx").is_file()
-    assert not (run / "pr-inventory.json").exists()
+    assert not manifests[0].with_name("report.docx").exists()
 
 
 def test_mixed_inventory_keeps_paper_failure_out_of_pr_ledger():
@@ -520,6 +521,7 @@ def test_mixed_reader_delivers_verified_pr_with_failed_paper_pending(
         encoding="utf-8",
     )
     options = dict(day=day, source_collection_path=archive, direct_reader_writing=True)
+    monkeypatch.setenv("SAGE_DAILY_MIN_COMPLETION_RATIO", "0.5")
     output = run_daily_report(
         source, tmp_path / "report", MixedGenerator(verified=mode != "rejected"), **options
     )

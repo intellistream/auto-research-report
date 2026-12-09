@@ -298,7 +298,7 @@ def test_reader_checkpoint_reuses_only_unchanged_source_bound_receipts(card, tmp
         manifest["candidate_coverage"]["included"] == manifest["reader_delivery"]["verified"] == 1
     )
     assert manifest["semantic_quality"] == "reader_overview_needs_review"
-    assert manifest["status"] == "partial_draft"
+    assert manifest["status"] == "complete_with_pending"
     assert direct.written == direct.reviewed == 1
     assert (directory / "report.docx").is_file()
 
@@ -378,7 +378,7 @@ def test_reader_checkpoint_reuses_only_unchanged_source_bound_receipts(card, tmp
     assert manifest["candidate_coverage"]["pending"] == 0
     assert manifest["checks"]["reader_overview_theme_sentences"] == "passed"
     assert manifest["semantic_quality"] == "reader_overview_needs_review"
-    assert manifest["status"] == "partial_draft"
+    assert manifest["status"] == "complete_with_pending"
     assert (directory / "report.docx").is_file()
 
     unresolved = ReaderGenerator()
@@ -405,7 +405,7 @@ def test_reader_checkpoint_reuses_only_unchanged_source_bound_receipts(card, tmp
     )
     for checked in (original, replay):
         manifest = json.loads((checked / "manifest.json").read_bytes())
-        assert manifest["status"] == "partial_draft"
+        assert manifest["status"] == "complete_with_pending"
         assert manifest["semantic_quality"] == "reader_locations_need_review"
         assert manifest["provisional_locations"] == 1
 
@@ -1272,7 +1272,7 @@ def test_writer_failure_included_as_draft_with_diagnostics_and_raw_bytes(
     assert failed.card_id in (out / "diagnostics.json").read_text("utf-8")
     with ZipFile(out / "report.docx") as archive:
         text = "".join(ET.fromstring(archive.read("word/document.xml")).itertext())
-        assert failed.card_id not in text and "truncated_primary_evidence" not in text
+        assert failed.card_id in text and "truncated_primary_evidence" not in text
         assert "正文生成失败" not in text and "需要人工核查。" in text
         if mixed:
             content = batch["cards"][0].report_content

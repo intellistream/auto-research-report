@@ -481,7 +481,7 @@ def test_final_check_precedes_candidate_inclusion_after_layout(
             return final, native
 
     output = tmp_path / "tampered"
-    if tamper in {"fields", "body"}:
+    if tamper in {"fields", "body", "source", "validator"}:
         with pytest.raises(DailyReportFailed):
             run_daily_report(
                 source,
@@ -505,7 +505,8 @@ def test_final_check_precedes_candidate_inclusion_after_layout(
     assert json.loads((output / "candidate-outcomes.json").read_bytes())[0]["status"] == "pending"
 
 
-def test_real_isolation_keeps_ready_pr_and_precise_binding_failure(pipeline, tmp_path):
+def test_real_isolation_keeps_ready_pr_and_precise_binding_failure(pipeline, tmp_path, monkeypatch):
+    monkeypatch.setenv("SAGE_DAILY_MIN_COMPLETION_RATIO", "0.5")
     source, archive, cards, generator = pipeline(2)
 
     class PartlyBound(generator):
@@ -579,7 +580,7 @@ def test_real_twenty_ready_plus_hardware_evidence_and_binding_omissions(pipeline
     assert all(identity in report["coverage_notice"] for identity in failing)
 
 
-def test_real_budget_failure_is_retryable_and_default_still_stops(pipeline, tmp_path):
+def test_real_budget_failure_is_retryable_and_default_still_stops(pipeline, tmp_path, monkeypatch):
     from sage_vllm_daily.agents.harness import BudgetExceeded
 
     source, archive, cards, generator = pipeline(2)
@@ -599,6 +600,7 @@ def test_real_budget_failure_is_retryable_and_default_still_stops(pipeline, tmp_
             source_collection_path=archive,
             direct_reader_writing=True,
         )
+    monkeypatch.setenv("SAGE_DAILY_MIN_COMPLETION_RATIO", "0.5")
     output = run_daily_report(
         source,
         tmp_path / "retryable",
@@ -649,14 +651,16 @@ def test_stored_receipts_are_rechecked_on_replay(pipeline, tmp_path):
     )
     responses = json.loads((output / "responses.json").read_bytes())
     responses["reader_receipts"][cards[0].card_id]["validator_version"] = "stale"
-    replay = run_daily_report(
-        source,
-        tmp_path / "replay",
-        ReplayGenerator(responses),
-        day=DAY,
-        source_collection_path=archive,
-        direct_reader_writing=True,
-    )
+    replay = tmp_path / "replay"
+    with pytest.raises(DailyReportFailed):
+        run_daily_report(
+            source,
+            replay,
+            ReplayGenerator(responses),
+            day=DAY,
+            source_collection_path=archive,
+            direct_reader_writing=True,
+        )
     issue = json.loads((replay / "publication-decisions.json").read_bytes())
     assert issue["ready_items"] == []
     assert issue["blocked_items"][0]["reasons"] == ["validator_version_mismatch"]
@@ -723,7 +727,8 @@ def test_incomplete_or_foreign_claim_evidence_is_blocked(fault):
     assert decision.status == "blocked"
 
 
-def test_isolated_failure_replays_without_retrying_its_validator(pipeline, tmp_path):
+def test_isolated_failure_replays_without_retrying_its_validator(pipeline, tmp_path, monkeypatch):
+    monkeypatch.setenv("SAGE_DAILY_MIN_COMPLETION_RATIO", "0.5")
     from sage_vllm_daily.daily_report.generation import ReplayGenerator
 
     source, archive, cards, generator = pipeline(2)
@@ -806,15 +811,17 @@ def test_new_orchestration_adapter_failure_gets_current_bound_unverified_receipt
             native["upstream_resolutions"] = [{"unexpected": "malformed"}]
             return final, native
 
-    output = run_daily_report(
-        source,
-        tmp_path / "fresh-adapter-failure",
-        Malformed(),
-        day=DAY,
-        source_collection_path=archive,
-        direct_reader_writing=True,
-        isolate_reader_failures=True,
-    )
+    output = tmp_path / "fresh-adapter-failure"
+    with pytest.raises(DailyReportFailed):
+        run_daily_report(
+            source,
+            output,
+            Malformed(),
+            day=DAY,
+            source_collection_path=archive,
+            direct_reader_writing=True,
+            isolate_reader_failures=True,
+        )
     saved = json.loads((output / "reader-receipts.json").read_bytes())[cards[0].card_id]
     assert (
         saved["status"] == "unverified" and saved["validator_version"] == READER_VALIDATOR_VERSION
