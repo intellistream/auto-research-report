@@ -221,7 +221,7 @@ def test_supplement_table_caption_keeps_prefix_despite_restarted_html_number(
 
 
 @pytest.mark.parametrize("label", ["1", "S1"])
-def test_genuinely_duplicate_caption_numbers_still_fail(reader_factory, label):
+def test_duplicate_caption_numbers_keep_distinct_locators(reader_factory, label):
     body = f"""<article><section id="S1"><h2>Evaluation</h2>
     <figure class="ltx_table" id="S1.T1"><figcaption>Table {label}: First</figcaption>
     <table><tr><td>12 ms</td></tr></table></figure>
@@ -229,14 +229,15 @@ def test_genuinely_duplicate_caption_numbers_still_fail(reader_factory, label):
     <table><tr><td>24 ms</td></tr></table></figure>
     </section></article>""".encode()
     reader, _, _ = reader_factory(lambda _: httpx.Response(200, content=body))
-    with pytest.raises(ArxivError, match="duplicate_table_number"):
-        reader.paper_tables(PAPER, 2)
+    items = reader.paper_tables(PAPER, 2)
+    assert len(items) == 2 and items[0].locator != items[1].locator
+    assert "12 ms" in items[0].text and "24 ms" in items[1].text
 
 
 def test_search_all_sections_and_tables_with_literal_snippets(reader_factory):
     reader, _, _ = reader_factory()
     hits = search_in_paper(PAPER, 2, "3.538 ms", client=reader, retrieved_round=4)
-    assert {i.source_type for i in hits} == {"arxiv_section", "arxiv_table"}
+    assert {i.source_type for i in hits} == {"arxiv_table"}
     originals = reader.paper_sections(PAPER, 2, want=()) + reader.paper_tables(PAPER, 2)
     for hit in hits:
         assert "3.538 ms" in hit.text

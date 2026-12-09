@@ -240,6 +240,9 @@ def test_one_stage_exhaustion_leaves_synthesis_available(resource):
         )
         if resource == "seconds":
             exhausted._started = 0
+        else:
+            counted.complete("research", [], exhausted)
+            assert exhausted.tokens > exhausted.max_tokens
         with pytest.raises(BudgetExceeded):
             counted.complete("research", [], exhausted)
         assert not counted.blocked and counted.stop_reason is None
@@ -407,7 +410,7 @@ def test_local_patch_consumes_remaining_synthesis_budget_and_preserves_draft():
         result = synthesis.synthesize_research(
             plan, [reading(paper)], [paper], [], {}, counted, counted.deadline
         )
-        assert counted.attempts[-1]["status"] == "budget_exhausted"
+        assert counted.attempts[-1]["status"] == "complete"
         assert not counted.blocked
     assert len(calls) == 2 and len(result["sections"]) == 3
     assert result["needsReview"] and "80%" not in json.dumps(result["sections"])

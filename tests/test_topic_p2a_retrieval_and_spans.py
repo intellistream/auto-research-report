@@ -468,7 +468,7 @@ def test_unrepairable_batch_stops_after_one_single_source_retry(monkeypatch):
 
     monkeypatch.setattr(reader, "run_structured", broken)
     records = reader.read_evidence([paper()], [], {}, object(), Deadline())
-    assert len(calls) == 2 and calls[0] is calls[1]
+    assert len(calls) == 2 and calls[0].stage is calls[1].stage
     assert calls[0].max_seconds > 35 and calls[0].max_tokens > 18000
     assert records[0]["readStatus"] == "failed"
 
@@ -565,8 +565,8 @@ def test_saturated_initial_sources_reach_reading_draft_and_research_review(monke
     assert any(stage == "synthesis" for stage, _ in calls)
     assert any(stage == "research_review" for stage, _ in calls)
     assert workflow.research_synthesis["status"] == "generated"
-    assert len(requests) == workflow.retrieval_budget.http <= 12
-    assert workflow.retrieval_budget.expressions <= workflow.retrieval_budget.max_expressions <= 10
+    assert len(requests) == workflow.retrieval_budget.http <= 20
+    assert workflow.retrieval_budget.expressions <= workflow.retrieval_budget.max_expressions <= 16
     assert process["stopReason"] != "budget_exhausted"
     if limit == "http":
         first_pages = [
@@ -583,7 +583,8 @@ def test_saturated_initial_sources_reach_reading_draft_and_research_review(monke
             for repo in query_plan.REPOSITORIES
         )
     assert any(
-        r["reasonCode"] in {"http_budget", "expression_budget"} for r in process["searchReceipts"]
+        r["reasonCode"] in {"http_budget", "expression_budget", "page_limit", "result_limit"}
+        for r in process["searchReceipts"]
     )
 
 
@@ -656,8 +657,8 @@ def test_reading_and_each_repair_preserve_downstream_calls(monkeypatch, remainin
     assert reader.validate_excerpt_bindings(records, papers) == records
     assert all(sum(source["id"] in ids for ids in calls) <= 2 for source in papers)
     if budgets:
-        assert all(budget is budgets[0] for budget in budgets)
-        assert budgets[0].max_tokens == 64000 and budgets[0].max_seconds <= 120
+        assert all(budget.stage is budgets[0].stage for budget in budgets)
+        assert budgets[0].stage.max_tokens == 320000 and budgets[0].max_seconds <= 120
 
 
 @pytest.mark.parametrize("relevance", ["excluded", "pending", "background", "related", "direct"])

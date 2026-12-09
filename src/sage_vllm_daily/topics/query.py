@@ -44,6 +44,8 @@ from .query_plan import (
     github_core_term,
     has_inference_system_intent,
     matches_mechanism,
+    paper_group_matches,
+    relaxed_paper_match,
     safe_term,
     short_topic_term,
 )
@@ -239,17 +241,27 @@ class RetrievalBudget:
     max_http: int = 12
     expressions: int = 0
     http: int = 0
+    parent: "RetrievalBudget | None" = None
+    blocked_reason: str | None = None
 
     def expression(self):
+        if self.blocked_reason:
+            raise RetrievalLimit(self.blocked_reason)
         if self.expressions >= self.max_expressions:
             raise RetrievalLimit("expression_budget")
         if self.http >= self.max_http:
             raise RetrievalLimit("http_budget")
+        if self.parent:
+            self.parent.expression()
         self.expressions += 1
 
     def request(self):
+        if self.blocked_reason:
+            raise RetrievalLimit(self.blocked_reason)
         if self.http >= self.max_http:
             raise RetrievalLimit("http_budget")
+        if self.parent:
+            self.parent.request()
         self.http += 1
 
 
@@ -390,6 +402,7 @@ def _paper_relevance(row, plan):
     topic = short_topic_term(plan).casefold()
     domain_conflict = re.search(
         r"\b(?:kinematic\w*|retarget\w*|robot\w*|grasp\w*|dexterous|motion[ -]capture|"
+        r"humanoid\w*|vision[ -]language[ -]action|vla|motion\s+diffusion|"
         r"mobile\s+gui|gui\s+control|touchscreen|biomedical|clinical|medical|"
         r"biolog\w*|genomic\w*|protein|drug|molecular|crystal\w*|materials?|traffic|transportation|"
         r"financial|portfolio|stock\s+market|trading)\b",
@@ -410,8 +423,44 @@ def _paper_relevance(row, plan):
             "graph compilation",
         ],
     )
-    if system_question and domain_conflict and not explicit_system:
-        return 0
+    if system_question and domain_conflict:
+        language_system = re.compile(
+            r"\b(?:LLM|VLM|language[ -]models?|large[ -]language[ -]models?)\s+"
+            r"(?:inference|serving|systems?|scheduler|decoding)|"
+            r"\bvLLM(?:[ -]Ascend)?\b|\bKV[ -]cache\s+(?:compression|offload|management)",
+            re.I,
+        )
+        conflicting_subject = re.search(
+            r"robot|humanoid|\bvla\b|motion\s+mamba|dexo|mobile\s+gui|gui\s+control", title, re.I
+        )
+        strong_conflict = re.search(
+            r"\b(?:robot\w*|humanoid\w*|vla|grasp\w*|dexterous|kinematic\w*|retarget\w*)\b|"
+            r"vision[ -]language[ -]action|motion[ -](?:capture|diffusion)|mobile\s+gui|gui\s+control",
+            text,
+            re.I,
+        )
+        # A comparator in a robotics/GUI title is not the paper's subject.
+        # Bare vLLM/KV/CUDA names cannot establish language-system focus here.
+        subject_title = re.split(
+            r"\b(?:against|versus|vs|compared|baselines?)\b|"
+            r"\b(?:with|using|via)\b(?=.*\bbaselines?\b)|对照|基线",
+            title,
+            maxsplit=1,
+            flags=re.I,
+        )[0]
+        language_subject = re.search(
+            r"\b(?:LLM|VLM|language[ -]models?|large[ -]language[ -]models?|vLLM(?:[ -]Ascend)?)\s+"
+            r"(?:inference|serving|systems?|scheduler|decoding|compiler)\b|"
+            r"\bKV[ -]cache\s+(?:compression|offload|management)\b",
+            subject_title,
+            re.I,
+        )
+        if (
+            not explicit_system
+            or not language_system.search(text)
+            or ((conflicting_subject or strong_conflict) and not language_subject)
+        ):
+            return 0
     # Include portable mechanisms even when the planner supplied only platform
     # synonyms. These are also used by the zero-paper searches.
     for pattern, terms in (
@@ -517,6 +566,18 @@ def _safe_model_metadata(call):
             "RemoteProtocolError",
         },
         "protocol_error": {"KeyError", "IndexError", "TypeError", "ValueError", "AttributeError"},
+        "protocol_stage": {
+            "request_build",
+            "transport",
+            "response_json",
+            "usage",
+            "billing",
+            "model_identifier",
+            "message",
+            "reasoning",
+            "tool_calls",
+            "final_text",
+        },
     }
     for key, allowed in enums.items():
         value = call.get(key)
@@ -694,15 +755,53 @@ def _finish_search_receipt(receipt, selected, *, incomplete=False):
 
 
 def _search_failure(receipt, error):
+    # Never serialize exception text: it can contain URLs, auth headers or keys.
+    receipt.update(
+        errorType=re.sub(r"[^A-Za-z0-9_]", "", type(error).__name__)[:80],
+        errorStage="arxiv_search" if receipt["track"] != "engineering" else "github_search",
+        failureReason="timeout"
+        if isinstance(error, httpx.TimeoutException)
+        else "network"
+        if isinstance(error, httpx.TransportError)
+        else "http_status"
+        if isinstance(error, httpx.HTTPStatusError)
+        else "budget"
+        if isinstance(error, (RetrievalLimit, ResearchDeadline))
+        else "invalid_source",
+    )
     if isinstance(error, httpx.HTTPStatusError):
+        message = getattr(error, "upstream_message", "")
+        safe_messages = {"More than five AND / OR / NOT operators were used.", "Validation Failed"}
+        rate_limit = error.response.status_code == 403 and (
+            error.response.headers.get("x-ratelimit-remaining") == "0"
+            or re.search(r"rate[ -]limit", message, re.I)
+        )
         receipt.update(
             httpStatus=error.response.status_code,
             errorType=type(error).__name__,
-            upstreamMessage=getattr(error, "upstream_message", ""),
+            upstreamMessage="API rate limit exceeded"
+            if rate_limit
+            else message
+            if message in safe_messages
+            else "HTTP source request failed",
             limited=True,
         )
+        if rate_limit:
+            receipt.update(
+                status="limited", reasonCode="github_rate_limited", stopReason="source_failure"
+            )
+            return
     if isinstance(error, RetrievalLimit):
-        receipt.update(status="budget_exhausted", limited=True, reasonCode=str(error))
+        reason = (
+            str(error)
+            if str(error) in {"http_budget", "expression_budget", "github_rate_limited"}
+            else "http_budget"
+        )
+        receipt.update(
+            status="limited" if reason == "github_rate_limited" else "budget_exhausted",
+            limited=True,
+            reasonCode=reason,
+        )
     elif isinstance(error, ResearchDeadline):
         receipt.update(status="budget_exhausted", limited=True, reasonCode="deadline")
     elif receipt["pageFetched"]:
@@ -792,9 +891,20 @@ def _search_papers(
             if budget:
                 budget.expression()
             for page in range(SEARCH_MAX_PAGES):
-                feed = _arxiv_page(
-                    client, expression, page * PAPER_PAGE_SIZE, deadline, budget, progress
-                )
+                for attempt in range(2):
+                    try:
+                        feed = _arxiv_page(
+                            client, expression, page * PAPER_PAGE_SIZE, deadline, budget, progress
+                        )
+                        break
+                    except (httpx.TimeoutException, httpx.NetworkError) as error:
+                        _search_failure(receipt, error)
+                        if attempt:
+                            raise
+                        receipt["transientRetryCount"] = receipt.get("transientRetryCount", 0) + 1
+                        if deadline and deadline.remaining <= 0.1:
+                            raise
+                        time.sleep(0.1)
                 receipt["pageFetched"] += 1
                 receipt["upstreamTotal"] = receipt["total"] = feed.total_results
                 for paper in feed.papers[:PAPER_PAGE_SIZE]:
@@ -803,11 +913,6 @@ def _search_papers(
                     receipt["fetched"] += 1
                     if not start <= paper.published <= end:
                         receipt["dateRejected"] += 1
-                        continue
-                    if not all(
-                        _matches(paper.title + " " + paper.abstract, group) for group in spec.groups
-                    ):
-                        receipt["phraseRejected"] += 1
                         continue
                     source_id = "arxiv-" + paper.arxiv_id.replace("/", "-")
                     row = {
@@ -823,12 +928,23 @@ def _search_papers(
                         "primary_category": paper.primary_category,
                         "track": track,
                     }
-                    if not _paper_relevance(row, plan):
+                    text = paper.title + " " + paper.abstract
+                    phrase_match = all(paper_group_matches(text, group) for group in spec.groups)
+                    relaxed = (
+                        not phrase_match
+                        and has_inference_system_intent(plan)
+                        and relaxed_paper_match(text, spec.groups)
+                    )
+                    if not phrase_match and not relaxed:
+                        receipt["phraseRejected"] += 1
+                    elif not _paper_relevance(row, plan):
                         receipt["domainRejected"] += 1
                     elif source_id in candidates:
                         receipt["deduplicated"] += 1
                     else:
                         candidates[source_id] = row
+                        if relaxed:
+                            receipt["phraseRelaxed"] = receipt.get("phraseRelaxed", 0) + 1
                 if (
                     len(feed.papers) < PAPER_PAGE_SIZE
                     or (page + 1) * PAPER_PAGE_SIZE >= feed.total_results
@@ -943,6 +1059,7 @@ def _search_prs(
     query_plan=None,
     deferred_pages=None,
 ):
+    budget = budget or RetrievalBudget()
     specs = [
         term
         if isinstance(term, EngineeringQuery)
@@ -1038,6 +1155,8 @@ def _search_prs(
                         yield True
             except SOURCE_ERRORS as error:
                 _search_failure(receipt, error)
+                if budget and receipt.get("reasonCode") == "github_rate_limited":
+                    budget.blocked_reason = "github_rate_limited"
                 if (
                     isinstance(error, httpx.HTTPStatusError)
                     and error.response.status_code == 422
@@ -1087,6 +1206,7 @@ def _search_prs(
     def result():
         totals = [row["total"] for row in queries if row["pageFetched"]]
         limited = False
+        rate_limited = any(row["reasonCode"] == "github_rate_limited" for row in queries)
 
         terms = [term for spec in specs for term in spec.terms]
         rows = _prefer_title(
@@ -1107,6 +1227,8 @@ def _search_prs(
         status = (
             ("limited" if limited else "complete")
             if totals
+            else "limited"
+            if rate_limited
             else (
                 "budget_exhausted"
                 if queries and all(row["status"] == "budget_exhausted" for row in queries)
@@ -1114,7 +1236,9 @@ def _search_prs(
             )
         )
         note = (
-            f"搜索近期更新的公开 PR，每仓最多保留 {PR_LIMIT} 条，优先纳入标题明确命中的条目。"
+            "GitHub 搜索触发率限，已停止同一额度池的后续请求，本次覆盖受限。"
+            if rate_limited
+            else f"搜索近期更新的公开 PR，每仓最多保留 {PR_LIMIT} 条，优先纳入标题明确命中的条目。"
             "更新时间可能来自元数据修改。" + ("部分检索失败或超过采样上限。" if limited else "")
             if totals
             else "GitHub 来源暂时不可用。"
@@ -1473,7 +1597,16 @@ class _ResearchWorkflow:
             self.model = CountedModel(model, deadline, self._checkpoint)
         self.original_query = query if original_query is None else original_query
         self.plan = None
-        self.retrieval_budget = RetrievalBudget()
+        self.retrieval_budget = RetrievalBudget(max_expressions=16, max_http=20)
+        self.academic_budget = RetrievalBudget(
+            max_expressions=4, max_http=8, parent=self.retrieval_budget
+        )
+        self.recovery_budget = RetrievalBudget(
+            max_expressions=4, max_http=4, parent=self.retrieval_budget
+        )
+        self.engineering_budget = RetrievalBudget(
+            max_expressions=8, max_http=8, parent=self.retrieval_budget
+        )
         self.papers, self.pull_requests = [], []
         self.coverage = {
             "startDate": start.date().isoformat(),
@@ -1633,7 +1766,7 @@ class _ResearchWorkflow:
                 start,
                 end,
                 self.deadline,
-                budget=self.retrieval_budget,
+                budget=self.recovery_budget if reason is not None else self.academic_budget,
                 progress=self._checkpoint,
                 track=track,
                 query_plan=self.plan,
@@ -1652,7 +1785,7 @@ class _ResearchWorkflow:
                     self.end,
                     self.token,
                     self.deadline,
-                    budget=self.retrieval_budget,
+                    budget=self.engineering_budget,
                     progress=self._checkpoint,
                     query_plan=self.plan,
                     deferred_pages=deferred_pages,
@@ -2308,6 +2441,20 @@ class _ResearchWorkflow:
                     "httpRequests": self.retrieval_budget.http,
                     "maxExpressions": self.retrieval_budget.max_expressions,
                     "maxHttpRequests": self.retrieval_budget.max_http,
+                    "pools": {
+                        name: {
+                            "expressions": pool.expressions,
+                            "httpRequests": pool.http,
+                            "maxExpressions": pool.max_expressions,
+                            "maxHttpRequests": pool.max_http,
+                            "stopReason": pool.blocked_reason,
+                        }
+                        for name, pool in (
+                            ("academic", self.academic_budget),
+                            ("recovery", self.recovery_budget),
+                            ("engineering", self.engineering_budget),
+                        )
+                    },
                 },
             },
         }

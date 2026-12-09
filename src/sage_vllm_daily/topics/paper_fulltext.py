@@ -72,8 +72,17 @@ def acquire_paper_fulltext(papers, client, deadline, *, progress=None):
                 break
             text = item.text[: min(6000, remaining)]
             if text.strip():
+                start = sum(len(piece) + 2 for piece in pieces)
                 pieces.append(text)
-                sections.append({"url": item.locator, "characters": len(text)})
+                sections.append(
+                    {
+                        "url": item.locator,
+                        "characters": len(text),
+                        "start": start,
+                        "end": start + len(text),
+                        "kind": item.source_type,
+                    }
+                )
                 remaining -= len(text) + 2
         if pieces:
             paper.update(

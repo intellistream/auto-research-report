@@ -478,15 +478,18 @@ class _HTML(HTMLParser):
         self.current.children.append(data)
 
 
-def _text(node: _Node, *, skip_sections=False) -> str:
+def _text(node: _Node, *, skip_sections=False, skip_tables=False) -> str:
     parts = []
     for child in node.children:
         if isinstance(child, str):
             parts.append(child)
         elif child.tag not in {"script", "style", "nav", "noscript", "annotation"} and not (
-            skip_sections and child.tag == "section"
+            skip_sections
+            and child.tag == "section"
+            or skip_tables
+            and (_table_grid(child) or "ltx_table" in (child.attrs.get("class") or "").split())
         ):
-            value = _text(child, skip_sections=skip_sections)
+            value = _text(child, skip_sections=skip_sections, skip_tables=skip_tables)
             if "ltx_tag" in (child.attrs.get("class") or "").split():
                 value += " "
             # Inline tags must not introduce spaces inside words or math symbols.
@@ -529,7 +532,7 @@ def _sections(root: _Node, url: str, want: tuple[str, ...]):
             for title in headings
         ):
             continue
-        content = _text(node, skip_sections=True)
+        content = _text(node, skip_sections=True, skip_tables=True)
         if content:
             anchor = node.attrs.get("id")
             # Without a real id, cite the fixed document plus its heading in text.
@@ -543,7 +546,7 @@ def _table_grid(node: _Node) -> bool:
 
 
 def _tables(root: _Node, url: str):
-    seen = set()
+    seen = {}
     containers = set()
     for node in root.walk():
         if not _table_grid(node) or any(_table_grid(a) for a in node.ancestors()):
@@ -570,9 +573,11 @@ def _tables(root: _Node, url: str):
             continue
         label = number[1].upper()
         table_id = "T" + label
-        if table_id in seen:
-            raise ArxivError("duplicate_table_number")
-        seen.add(table_id)
+        # Appendix/author HTML can repeat display numbers. Keep every table
+        # with a deterministic unique locator and its actual HTML anchor.
+        seen[table_id] = seen.get(table_id, 0) + 1
+        if seen[table_id] > 1:
+            table_id += f"-{seen[table_id]}"
         lines = [f"Table {label}", caption]
         if anchor:
             lines.append("HTML anchor: " + url + "#" + quote(anchor, safe="."))
@@ -610,7 +615,7 @@ def _table_context_locators(root: _Node, url: str, table_numbers) -> set[str]:
     selected = set(table_numbers)
     locators = set()
     for locator, text in _tables(root, url):
-        label = locator.rsplit("#T", 1)[1]
+        label = locator.rsplit("#T", 1)[1].split("-", 1)[0]
         if not label.isdecimal() or int(label) not in selected:
             continue
         match = re.search(r"^HTML anchor: (\S+)$", text, re.M)
@@ -876,10 +881,13 @@ class ArxivClient:
             _item("arxiv_table", loc, text, retrieved_round)
             for loc, text in _tables(root, url)
             if table_numbers is None
-            or ((label := loc.rsplit("#T", 1)[1]).isdecimal() and int(label) in table_numbers)
+            or (
+                (label := loc.rsplit("#T", 1)[1].split("-", 1)[0]).isdecimal()
+                and int(label) in table_numbers
+            )
         ]
         if table_numbers is not None:
-            found = {int(item.locator.rsplit("#T", 1)[1]) for item in items}
+            found = {int(item.locator.rsplit("#T", 1)[1].split("-", 1)[0]) for item in items}
             for number in table_numbers:
                 if number not in found:
                     items.append(

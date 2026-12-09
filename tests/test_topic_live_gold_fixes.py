@@ -301,7 +301,7 @@ def test_html_pdf_fulltext_reading_and_one_paper_fallback_are_isolated():
         _, payload = fixture.unpack(request)
         readings = []
         for source in payload["sources"]:
-            field = "fullText" if source.get("fullText") else "abstract"
+            field = "fullText" if source.get("hasFullText") else "abstract"
             readings.append(
                 {
                     "sourceId": source["sourceId"],
@@ -552,7 +552,8 @@ def test_run_query_fetches_fulltext_and_counts_only_verified_fulltext_excerpts(m
                         "spanIds": [
                             span["spanId"]
                             for span in row["spans"]
-                            if span["field"] == ("fullText" if row.get("fullText") else "summary")
+                            if span["field"]
+                            == ("fullText" if row.get("hasFullText") else "summary")
                         ][:8],
                         "readDepth": row["readDepth"],
                         "readStatus": "read",

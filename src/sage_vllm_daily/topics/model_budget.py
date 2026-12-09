@@ -4,6 +4,8 @@ import time
 
 from sage_vllm_daily.agents.harness import BudgetExceeded, HarnessError
 
+READING_STAGE_TOKENS = 320000
+
 
 class ModelAttemptLimit(HarnessError):
     pass
@@ -65,6 +67,7 @@ class CountedModel:
             self.stop_reason = self.stop_reason or "model_call_limit"
             raise ModelAttemptLimit("Topic model attempt limit reached")
         stage = research_stage(budget.card_id)
+        budget.preserve_completed = True
         if self.stage_policy:
             reserved = {
                 "reading": self.stage_policy.reading_reserve,
@@ -87,7 +90,12 @@ class CountedModel:
             # The opted-in policy supplies larger stage limits, still bounded by
             # the shared deadline. A partially used Budget keeps its consumption.
             budget.max_seconds = route.timeout_seconds
-            budget.max_tokens = route.stage_tokens
+            stage_tokens = (
+                max(route.stage_tokens, READING_STAGE_TOKENS)
+                if stage == "reading"
+                else route.stage_tokens
+            )
+            budget.max_tokens = min(stage_tokens, getattr(budget, "token_share", stage_tokens))
             kwargs["research_stage"] = stage
         budget.max_seconds = min(
             budget.max_seconds, budget.used["seconds"] + self.deadline.remaining

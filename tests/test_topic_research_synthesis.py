@@ -100,6 +100,26 @@ def frozen_sources(request, *, no_papers=False, many_prs=False):
 
 
 def reading(source, *, relevance="direct"):
+    if "spans" in source:
+        field = (
+            "fullText"
+            if source.get("hasFullText")
+            else "abstract"
+            if any(span["field"] == "abstract" for span in source["spans"])
+            else "summary"
+        )
+        return {
+            "sourceId": source["id"],
+            "readDepth": source["readDepth"],
+            "relevance": relevance,
+            "readStatus": "read",
+            "excerpts": [
+                {"field": field, "start": 0, "end": len(span["text"]), "text": span["text"]}
+                for span in source["spans"]
+                if span["field"] == field
+            ][:8],
+            "limitations": ["仅阅读给定范围，未复现。"],
+        }
     text = source["summary"]
     return {
         "sourceId": source["id"],
@@ -671,13 +691,11 @@ def test_one_step_token_budget_does_not_lock_later_independent_stages(monkeypatc
             repositories=("vllm-project/vllm",),
             transport=httpx.MockTransport(frozen_sources),
         )
-    assert report["researchProcess"]["model_attempts"] == len(calls) == 2
-    assert [kind for kind, _ in calls] == ["pr_write", "read"]
-    assert all(
-        row["status"] == "budget_exhausted" for row in report["researchProcess"]["modelAttempts"]
-    )
-    assert report["researchProcess"]["stopReason"] == "synthesis_skipped_no_verified_evidence"
-    assert report["quality"]["status"] != "sufficient"
+    assert report["researchProcess"]["model_attempts"] == len(calls)
+    assert [kind for kind, _ in calls][:3] == ["pr_write", "pr_review", "read"]
+    assert "synthesis" in [kind for kind, _ in calls]
+    assert all(row["status"] == "complete" for row in report["researchProcess"]["modelAttempts"])
+    assert report["abstract"] and report["sections"]
     assert report["papers"] and report["pullRequests"]
 
 

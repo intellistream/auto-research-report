@@ -120,8 +120,12 @@ def test_original_sentence_semantics_cannot_be_cropped_or_promoted(source, claim
 )
 def test_verbatim_results_settings_and_qualified_paraphrases_remain_legal(source, claim):
     paper = {"id": "paper-synthetic", "summary": source}
+    candidate = regression.candidate(claim, [paper["id"]])
+    if claim.startswith("待执行验证计划"):
+        # Experimental inputs belong in the plan paragraph, not the abstract.
+        candidate["abstract"] = source
     assert research_synthesis.validate_research_bindings(
-        regression.candidate(claim, [paper["id"]]), [fixture.reading(paper)], [paper]
+        candidate, [fixture.reading(paper)], [paper]
     )
 
 

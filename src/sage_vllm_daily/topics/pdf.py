@@ -8,10 +8,12 @@ from sage_vllm_daily.topics.reports import (
     _beijing_day,
     query_gap_notice,
     reader_appendix_sections,
+    reader_diagnostic_sections,
     reader_excerpt,
     reader_gap_label,
     reader_gaps,
     reader_inventory_reason,
+    reader_markdown_text,
     reader_metadata,
     reader_pr_coverage,
     reader_pr_entries,
@@ -176,7 +178,7 @@ def render_pdf(report, path, font_path=None):
             ("effects_and_limits", "效果与边界"),
         ):
             text = progress.get(field) or "本次尚未形成该项总结。"
-            story.append(p(f"{label}　{text}"))
+            story.append(p(f"{label}　{reader_markdown_text(text)}"))
     if groups is not None:
         for relevance, title in (
             ("pending", "待筛选 PR"),
@@ -201,7 +203,7 @@ def render_pdf(report, path, font_path=None):
         story.append(linked_title(source["url"], source["title"]))
         story.append(p(metadata, "metaLead" if excerpt else "meta"))
         if excerpt:
-            story.append(p(reader_excerpt(excerpt)))
+            story.append(p(reader_markdown_text(reader_excerpt(excerpt))))
     story.append(p("相关论文", "heading"))
     if not report.get("papers"):
         story.append(p("本次检索范围内没有可展示的论文。"))
@@ -245,6 +247,9 @@ def render_pdf(report, path, font_path=None):
             story.append(linked_title(source.get("url"), label))
 
     version = report.get("version", "")[:12]
+    for heading, rows in reader_diagnostic_sections(report):
+        story.append(p(heading, "heading"))
+        story.extend(p(text) for text, _ids in rows)
 
     def footer(canvas, document):
         width, _height = A4
