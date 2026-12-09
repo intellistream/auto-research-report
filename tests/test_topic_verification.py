@@ -390,7 +390,13 @@ def test_pdf_renders_review_sources_outside_main_bibliography(tmp_path, classifi
 
 def mock_searches(monkeypatch, *, missing_papers=0, empty=False):
     report = workflow_report()
-    paper = {**report["papers"][0], "evidenceLevel": "预印本摘要"}
+    paper = {
+        **report["papers"][0],
+        "evidenceLevel": "预印本摘要",
+        "categories": ["cs.DC"],
+        "title": "KV cache migration",
+        "summary": "KV cache migration during LLM inference.",
+    }
     pr = {
         **report["pullRequests"][0],
         "evidenceLevel": "PR 作者说明",
@@ -493,7 +499,8 @@ def test_dated_pr_evidence_still_requires_independent_paper_supplements(monkeypa
     monkeypatch.setattr(query, "_synthesize", lambda *args, **kwargs: deepcopy(candidate))
     monkeypatch.setattr(query, "review_candidate", lambda *args, **kwargs: deepcopy(review))
     report = run_offline_query(progress=stages.append)
-    assert attempts == [["KV cache", "key value cache"]] * 2 + [["cache", "caching"]]
+    assert attempts[:2] == [["KV cache", "key value cache"]] * 2
+    assert len(attempts) == 3 and {"KV cache", "inference", "LLM"} <= set(attempts[2])
     assert list(dict.fromkeys(stages)) == [
         "searching",
         "supplementing_1",
@@ -572,7 +579,7 @@ def test_review_requests_one_revision_and_rechecks_its_evidence(
         assert report["review"]["status"] == "unavailable"
         assert report["quality"]["bodyProduced"] is False
         assert report["prReview"]["status"] == "needs_review"
-        assert report["researchProcess"]["stopReason"] == "synthesis_unavailable"
+        assert report["researchProcess"]["stopReason"] == "synthesis_skipped_no_verified_evidence"
         assert report["gaps"] == report["sections"] == []
 
 

@@ -93,18 +93,21 @@ def test_compound_topics_split_without_whole_question_quotes(text, labels):
         )
     broad = build_zero_paper_fallback_queries(plan)
     assert len(broad) <= 2
-    assert all(len(spec.groups) == 1 for spec in broad)
-    assert all("ACL" not in compile_arxiv_query(spec) for spec in broad)
+    assert all(len(spec.groups) == 2 for spec in broad)
+    assert all("inference" in compile_arxiv_query(spec) for spec in broad)
 
 
 def test_arxiv_compiler_exact_or_groups_and_and_groups():
     assert compile_arxiv_query([["MoE", "mixture of experts"], ["offload", "offloading"]]) == (
         '(ti:MoE OR abs:MoE OR ti:"mixture of experts" OR abs:"mixture of experts")'
         " AND (ti:offload OR abs:offload OR ti:offloading OR abs:offloading)"
+        " AND (cat:cs.* OR cat:stat.ML)"
     )
     assert compile_arxiv_query([["CUDA graph", "ACL Graph", "static graph"]]) == (
         '(ti:"CUDA graph" OR abs:"CUDA graph" OR ti:"ACL Graph" OR abs:"ACL Graph"'
         ' OR ti:"static graph" OR abs:"static graph")'
+        ' AND (cat:cs.* OR cat:stat.ML OR ti:"CUDA graph" OR abs:"CUDA graph"'
+        ' OR ti:"ACL Graph" OR abs:"ACL Graph")'
     )
 
 
@@ -166,7 +169,7 @@ def test_github_and_arxiv_compilers_discard_injected_qualifiers(value):
     assert expression.startswith('"cache" in:title,body is:public ')
     assert expression.count("repo:") == 1 and expression.count("updated:") == 1
     assert "private" not in expression and "http" not in expression
-    assert compile_arxiv_query([[value]]) == "(ti:cache OR abs:cache)"
+    assert compile_arxiv_query([[value]]) == "(ti:cache OR abs:cache) AND (cat:cs.* OR cat:stat.ML)"
     with pytest.raises(ValueError):
         compile_github_query("private/private", ["cache"], START, NOW)
 
@@ -223,7 +226,16 @@ def test_one_valid_pr_never_short_circuits_zero_paper_supplement(monkeypatch, fo
         expression = request.url.params["search_query"]
         paper_requests.append(expression)
         if len(paper_requests) > 2 and found_on_fallback:
-            return atom([("2611.00001v1", "Cache reuse", "Caching", "2026-11-21T17:00:00Z")])
+            return atom(
+                [
+                    (
+                        "2611.00001v1",
+                        "LLM KV cache reuse",
+                        "KV cache reuse for inference.",
+                        "2026-11-21T17:00:00Z",
+                    )
+                ]
+            )
         return atom()
 
     def unavailable(*args, **kwargs):
@@ -241,7 +253,9 @@ def test_one_valid_pr_never_short_circuits_zero_paper_supplement(monkeypatch, fo
     )
     assert len(report["pullRequests"]) == 1
     assert len(paper_requests) == (3 if found_on_fallback else 4)
-    assert all('"KV cache"' not in expression for expression in paper_requests[2:])
+    assert all(
+        "inference" in expression and "cat:cs.*" in expression for expression in paper_requests[2:]
+    )
     supplements = report["researchProcess"]["supplementRounds"]
     assert 1 <= len(supplements) <= 2
     assert all(
@@ -421,11 +435,13 @@ def test_paper_policy_is_independent_from_dated_pr_material():
     assert assess_evidence([], [pr], requires_papers=False) == []
 
 
-def test_graph_fallback_keeps_mechanism_but_drops_platform():
+def test_graph_fallback_keeps_mechanism_and_inference_domain():
     plan = build_query_plan("ACL Graph", None)
     queries = build_zero_paper_fallback_queries(plan)
     assert len(queries) == 2
-    assert all(compile_arxiv_query(spec) == "(ti:graph OR abs:graph)" for spec in queries)
+    assert all("graph capture" in compile_arxiv_query(spec) for spec in queries)
+    assert all("inference" in compile_arxiv_query(spec) for spec in queries)
+    assert all("(ti:graph OR abs:graph)" not in compile_arxiv_query(spec) for spec in queries)
 
 
 def test_forced_paper_supplement_does_not_need_an_available_model():

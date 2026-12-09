@@ -1,0 +1,497 @@
+"""Offline reproductions of citation isolation, domain drift and failure semantics."""
+
+import json
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from xml.sax.saxutils import escape
+
+import httpx
+import pytest
+import test_topic_research_synthesis as fixture
+
+from sage_vllm_daily.agents.harness import LLMClient, run_structured
+from sage_vllm_daily.config import ModelConfig
+from sage_vllm_daily.topics import evidence_reading, query, query_plan
+from sage_vllm_daily.topics.evidence_reading import read_evidence, validate_excerpt_bindings
+from sage_vllm_daily.topics.verification import CitationError, Deadline
+
+QUESTION = "ACL Graph 在卸载推理的过程中存在的问题：动态 shape、固定地址、CPU-NPU offload 与 KV cache offload"
+NOW = datetime(2026, 12, 9, 1, tzinfo=timezone.utc)
+START = NOW - timedelta(days=7)
+
+
+@pytest.fixture(autouse=True)
+def offline(monkeypatch):
+    monkeypatch.setattr(query, "MINIMUM_INTERVAL_SECONDS", 0)
+    monkeypatch.setattr(query, "_last_arxiv_request", 0)
+
+
+def sources():
+    return [
+        {
+            "id": f"paper-{index}",
+            "summary": f"来源 {index} 🙂\nKV cache offload preserves graph addresses.",
+            "title": "LLM graph capture and KV cache offload",
+            "url": f"https://arxiv.org/abs/2612.1000{index}",
+            "publishedAt": "2026-12-08T00:00:00Z",
+            "evidenceLevel": "Synthetic abstract",
+            "track": "recent",
+        }
+        for index in range(6)
+    ]
+
+
+@pytest.mark.parametrize("field", ["summary", "abstract"])
+@pytest.mark.parametrize("drift", [0, 2])
+def test_exact_unicode_quotes_bind_and_unique_quotes_recover_offsets(field, drift):
+    text = "前言🙂\n中文与 English\nKV cache offload 保持地址。结束"
+    quote = "中文与 English\nKV cache offload 保持地址。"
+    paper = {"id": "paper-1", "summary": text, field: text}
+    reading = fixture.reading(paper)
+    start = text.index(quote)
+    reading["excerpts"] = [
+        {"field": field, "start": start + drift, "end": start + len(quote) + drift, "text": quote}
+    ]
+    before = deepcopy(reading)
+    bound = validate_excerpt_bindings([reading], [paper])[0]["excerpts"][0]
+    assert bound == {"field": field, "start": start, "end": start + len(quote), "text": quote}
+    assert reading == before
+
+
+@pytest.mark.parametrize(
+    "text,quote,code",
+    [
+        (
+            "KV cache moves to CPU.",
+            "The cache is transferred to the host.",
+            "quote_not_found_in_source",
+        ),
+        ("KV cache. KV cache.", "KV cache", "ambiguous_quote_offset"),
+        ("Only a useful sentence.", "a", "degenerate_quote"),
+        ("prefix ........ suffix", "........", "degenerate_quote"),
+        ("aaaaaaaaaaaa", "aaaaaaaa", "ambiguous_quote_offset"),
+        ("Only a useful sentence.", " ", "empty_quote"),
+        ("   ", "words", "invalid_field"),
+    ],
+)
+def test_recovery_never_accepts_paraphrases_ambiguity_or_degenerate_quotes(text, quote, code):
+    paper = {"id": "paper-1", "summary": text}
+    reading = fixture.reading(paper)
+    reading["excerpts"] = [{"field": "summary", "start": 2, "end": 3, "text": quote}]
+    with pytest.raises(CitationError, match=code):
+        validate_excerpt_bindings([reading], [paper])
+
+
+def test_repeated_quote_with_exact_offsets_still_binds():
+    paper = {"id": "paper-1", "summary": "KV cache. KV cache."}
+    reading = fixture.reading(paper)
+    reading["excerpts"] = [{"field": "summary", "start": 10, "end": 18, "text": "KV cache"}]
+    assert validate_excerpt_bindings([reading], [paper]) == [reading]
+
+
+def test_recovered_offsets_cannot_create_duplicate_excerpts():
+    paper = sources()[0]
+    reading = fixture.reading(paper)
+    shifted = {**reading["excerpts"][0], "start": 2, "end": len(paper["summary"]) + 2}
+    reading["excerpts"].append(shifted)
+    with pytest.raises(CitationError, match="duplicate_excerpt"):
+        validate_excerpt_bindings([reading], [paper])
+
+
+def test_strict_binding_helper_rejects_non_object_readings_as_citation_errors():
+    with pytest.raises(CitationError, match="invalid_reading_schema"):
+        validate_excerpt_bindings([None], sources())
+
+
+def test_empty_batch_marks_only_selected_sources_missing_and_keeps_requested_schema():
+    schema = evidence_reading.ReadingBatch.model_json_schema()
+    items = schema["properties"]["readings"]
+    assert items["minItems"] == 1 and items["maxItems"] == 6
+    assert items["items"] == {"$ref": "#/$defs/EvidenceReading"}
+    assert schema["$defs"]["Excerpt"]["properties"]["field"]["enum"] == ["summary", "abstract"]
+    papers = sources()
+    with LLMClient(
+        ModelConfig(base_url="https://model.example/v1", model="fixture-model"),
+        transport=httpx.MockTransport(lambda _: fixture.response({"readings": []})),
+        api_key="public-fixture-key",
+    ) as model:
+        records = read_evidence(papers, [], {}, model, Deadline())
+    assert len(records) == 6
+    assert all(row["reasonCode"] == "missing_source_in_batch" for row in records)
+
+
+@pytest.mark.parametrize(
+    "fault,code",
+    [
+        ("quote", "quote_not_found_in_source"),
+        ("missing", "missing_source_in_batch"),
+        ("depth", "invalid_read_depth"),
+        ("depth_schema", "invalid_read_depth"),
+        ("field", "invalid_field"),
+        ("field_schema", "invalid_field"),
+        ("empty", "missing_excerpts"),
+        ("duplicate", "duplicate_source_in_batch"),
+        ("unknown", "missing_source_in_batch"),
+        ("malformed", "missing_source_in_batch"),
+        ("diagnostic_schema", "invalid_reading_schema"),
+        ("quote_and_missing", "quote_not_found_in_source"),
+    ],
+)
+def test_six_source_batch_keeps_every_other_valid_reading(fault, code):
+    papers = sources()
+    rows = [fixture.reading(paper) for paper in papers]
+    if fault in {"quote", "quote_and_missing"}:
+        rows[0]["excerpts"][0]["text"] = (
+            "Invented private-looking source content must never be logged"
+        )
+    elif fault == "missing":
+        rows.pop(0)
+    elif fault.startswith("depth"):
+        rows[0]["readDepth"] = "full_text" if fault == "depth_schema" else "metadata_excerpt"
+    elif fault.startswith("field"):
+        rows[0]["excerpts"][0]["field"] = "title" if fault == "field_schema" else "abstract"
+    elif fault == "empty":
+        rows[0]["excerpts"] = []
+    elif fault == "duplicate":
+        rows[-1] = deepcopy(rows[0])
+    elif fault == "malformed":
+        rows[0] = None
+    elif fault == "diagnostic_schema":
+        rows[0].update(readStatus="skipped", excerpts=[], reasonCode=[])
+    else:
+        rows[0]["sourceId"] = "unselected-source"
+    if fault == "quote_and_missing":
+        rows.pop()
+    with LLMClient(
+        ModelConfig(base_url="https://model.example/v1", model="fixture-model"),
+        transport=httpx.MockTransport(lambda _: fixture.response({"readings": rows})),
+        api_key="public-fixture-key",
+    ) as model:
+        records = read_evidence(papers, [], {}, model, Deadline())
+    by_id = {row["sourceId"]: row for row in records}
+    assert by_id["paper-0"]["readStatus"] == "failed"
+    assert by_id["paper-0"]["reasonCode"] == code
+    failed_ids = (
+        {"paper-0", "paper-5"} if fault in {"duplicate", "quote_and_missing"} else {"paper-0"}
+    )
+    for paper in papers:
+        record = by_id[paper["id"]]
+        assert record["readStatus"] == ("failed" if paper["id"] in failed_ids else "read")
+        if paper["id"] not in failed_ids:
+            assert record["excerpts"] == fixture.reading(paper)["excerpts"]
+        else:
+            assert record["excerpts"] == []
+            assert paper["summary"] not in json.dumps(record["limitations"], ensure_ascii=False)
+    if len(failed_ids) == 2:
+        assert by_id["paper-5"]["reasonCode"] == "missing_source_in_batch"
+    assert "Invented private-looking" not in json.dumps(records)
+    assert [paper["readStatus"] for paper in papers] == [row["readStatus"] for row in records]
+
+
+def graph_plan():
+    # Model-generated plans put graph first, which caused the production fallback.
+    plan = query_plan.build_query_plan("ACL Graph")
+    return plan.model_copy(update={"originalQuery": QUESTION})
+
+
+def test_zero_paper_fallback_preserves_mechanism_and_inference_anchors():
+    specs = query_plan.build_zero_paper_fallback_queries(graph_plan())
+    assert 1 <= len(specs) <= 2
+    for spec in specs:
+        expression = query_plan.compile_arxiv_query(spec)
+        assert "(ti:Graph OR abs:Graph)" not in expression
+        assert "(ti:graph OR abs:graph)" not in expression
+        assert any(
+            term in expression.lower()
+            for term in ("graph capture", "acl graph", "cuda graph", "offload")
+        )
+        assert any(
+            term in expression.lower() for term in ("llm", "inference", "language model", "serving")
+        )
+        assert "cat:cs.*" in expression and "cat:stat.ML" in expression
+        assert not {"offload", "offloading"} & set(spec.groups[0]) & set(spec.groups[1])
+
+
+@pytest.mark.parametrize(
+    "word",
+    [
+        "graph",
+        "model",
+        "network",
+        "system",
+        "method",
+        "inference",
+        "memory",
+        "cache",
+        "performance",
+    ],
+)
+def test_generic_word_never_becomes_a_bare_fallback(word):
+    for spec in query_plan.build_zero_paper_fallback_queries(query_plan.build_query_plan(word)):
+        assert spec.groups != [[word]]
+        assert len({term.casefold() for group in spec.groups for term in group}) > 1
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("aclgraph", "ACL Graph"),
+        ("Ascend graph", "Ascend graph"),
+        ("CPU-NPU offload", "CPU NPU offload"),
+        ("KV cache offload", "KV cache offload"),
+        ("weight offload", "weight offload"),
+    ],
+)
+def test_offline_vocabulary_supports_inference_system_synonyms(text, expected):
+    plan = query_plan.build_query_plan(text)
+    assert any(
+        expected.casefold() == term.casefold()
+        for concept in plan.concepts
+        for term in concept.terms
+    )
+
+
+NEGATIVES = [
+    (
+        "2612.11708",
+        "Operator-Graph Theory of Binary Black Hole Bayesian Networks",
+        "Graph models of black holes and gravitational waves.",
+        "astro-ph.HE",
+    ),
+    (
+        "2612.11687",
+        "MedNav: Graph Navigation for Surgical Procedure Coding",
+        "A clinical language model uses a graph for surgical procedure coding.",
+        "cs.AI",
+    ),
+]
+POSITIVES = [
+    (
+        "2612.10001",
+        "LLM inference graph capture with KV cache offload",
+        "CUDA graph and ACL Graph execution support CPU-NPU offload and weight offload in vLLM serving.",
+        "cs.DC",
+    ),
+    (
+        "2612.10002",
+        "Graph capture for language model inference",
+        "KV cache offload supports graph replay during inference.",
+        "cs.LG",
+    ),
+]
+
+
+def atom(entries):
+    rows = "".join(
+        f"<entry><id>https://arxiv.org/abs/{identity}</id><title>{escape(title)}</title>"
+        f"<summary>{escape(summary)}</summary><published>2026-12-08T00:00:00Z</published>"
+        "<updated>2026-12-08T00:00:00Z</updated><author><name>Offline fixture</name></author>"
+        f'<category term="{category}"/><arxiv:primary_category term="{category}"/></entry>'
+        for identity, title, summary, category in entries
+    )
+    return httpx.Response(
+        200,
+        text=(
+            '<feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom" '
+            'xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/">'
+            f"<opensearch:totalResults>{len(entries)}</opensearch:totalResults><opensearch:startIndex>0</opensearch:startIndex>"
+            f"<opensearch:itemsPerPage>24</opensearch:itemsPerPage>{rows}</feed>"
+        ),
+    )
+
+
+def test_category_metadata_and_question_relevance_filter_and_rank_candidates():
+    entries = [
+        *NEGATIVES,
+        *POSITIVES,
+        ("2612.10003", "Unrelated graph theory", "Networks and graph algorithms.", "cs.DM"),
+    ]
+    with httpx.Client(transport=httpx.MockTransport(lambda _: atom(entries))) as client:
+        papers, coverage = query._search_papers(
+            client, ["graph"], START, NOW, Deadline(), query_plan=graph_plan()
+        )
+    assert [paper["id"] for paper in papers] == ["arxiv-2612.10001", "arxiv-2612.10002"]
+    assert papers[0]["categories"] == ["cs.DC"] and papers[0]["primary_category"] == "cs.DC"
+    assert papers[0]["relevanceScore"] >= papers[1]["relevanceScore"] > 0
+    assert coverage["returned"] == 2
+
+
+def test_explicit_core_system_phrase_allows_truly_relevant_cross_category_paper():
+    entry = (
+        "2612.10004",
+        "vLLM graph capture with KV cache offload",
+        "CUDA graph execution during language model inference.",
+        "physics.comp-ph",
+    )
+    with httpx.Client(transport=httpx.MockTransport(lambda _: atom([entry]))) as client:
+        papers, _ = query._search_papers(
+            client, ["graph"], START, NOW, Deadline(), query_plan=graph_plan()
+        )
+    assert len(papers) == 1 and papers[0]["primary_category"] == "physics.comp-ph"
+
+
+def test_offload_alone_does_not_make_database_graphs_relevant_to_llm_graph_capture():
+    entry = (
+        "2612.10005",
+        "Database graph query offload",
+        "We offload SQL graph traversal to storage devices.",
+        "cs.DB",
+    )
+    with httpx.Client(transport=httpx.MockTransport(lambda _: atom([entry]))) as client:
+        papers, _ = query._search_papers(
+            client, ["offload"], START, NOW, Deadline(), query_plan=graph_plan()
+        )
+    assert papers == []
+
+
+@pytest.mark.parametrize("relevant_on_fallback", [False, True])
+def test_irrelevant_candidates_never_stop_supplements_or_reach_reading(
+    monkeypatch, relevant_on_fallback
+):
+    requests = []
+    monkeypatch.setattr(query, "build_query_plan", lambda *args, **kwargs: graph_plan())
+
+    def respond(request):
+        if request.url.host == "api.github.com":
+            return httpx.Response(
+                200, json={"total_count": 0, "incomplete_results": False, "items": []}
+            )
+        assert request.url.host == "export.arxiv.org"
+        requests.append(request.url.params["search_query"])
+        entries = POSITIVES if relevant_on_fallback and len(requests) == 3 else NEGATIVES
+        return atom(entries)
+
+    report = query.run_query(
+        QUESTION,
+        now=NOW,
+        days=7,
+        repositories=("vllm-project/vllm",),
+        github_token="",
+        backend="none",
+        transport=httpx.MockTransport(respond),
+    )
+    ids = {paper["id"] for paper in report["papers"]}
+    assert ids == ({"arxiv-2612.10001", "arxiv-2612.10002"} if relevant_on_fallback else set())
+    assert len(requests) == (3 if relevant_on_fallback else 4)
+    assert len(report["researchProcess"]["supplementRounds"]) == (1 if relevant_on_fallback else 2)
+    assert not report["evidenceReadings"]
+    assert report["quality"]["status"] != "sufficient"
+    if not relevant_on_fallback:
+        assert "no_papers" in report["quality"]["reasonCodes"]
+
+
+@pytest.mark.parametrize("transport_failure", [False, True])
+def test_seven_model_receipts_distinguish_local_binding_failure_from_model_failure(
+    monkeypatch, transport_failure
+):
+    def prior_stages(self):
+        self.plan = query_plan.build_query_plan("ACL Graph")
+        self.papers = sources()
+        self.review_status = "approved"
+        for _ in range(6):
+            run_structured(
+                "search",
+                "Offline prior stage",
+                "fixture",
+                query_plan.QueryPlanV1,
+                self.deadline.budget("topic-query-plan", 15, 6000),
+                client=self.model,
+                max_retries=0,
+            )
+        return None
+
+    def model_response(request):
+        wire = json.loads(request.content)
+        if evidence_reading.READING_PROMPT in wire["messages"][0]["content"]:
+            if transport_failure:
+                return httpx.Response(503)
+            rows = [fixture.reading(paper) for paper in sources()]
+            for row in rows:
+                row["excerpts"][0]["text"] = "A paraphrase absent from the source."
+            return fixture.response({"readings": rows})
+        return fixture.response(query_plan.build_query_plan("ACL Graph").model_dump())
+
+    monkeypatch.setattr(query._ResearchWorkflow, "_run_pr", prior_stages)
+    with LLMClient(
+        ModelConfig(base_url="https://model.example/v1", model="fixture-model"),
+        transport=httpx.MockTransport(model_response),
+        api_key="public-fixture-key",
+    ) as model:
+        report = query.run_query(
+            QUESTION,
+            now=NOW,
+            repositories=("vllm-project/vllm",),
+            github_token="",
+            model=model,
+            transport=httpx.MockTransport(lambda _: pytest.fail("No real sources")),
+        )
+    process, quality = report["researchProcess"], report["quality"]
+    assert process["model_attempts"] == len(process["modelCalls"]) == 7
+    assert quality["status"] == "unavailable" and quality["bodyProduced"] is False
+    assert quality["evidence"]["papersRead"] == 0
+    assert "research_draft" not in process["completedStages"]
+    if transport_failure:
+        assert "model_unavailable" in quality["reasonCodes"]
+    else:
+        assert all(call["status"] == "validated" for call in process["modelCalls"])
+        assert "evidence_binding_failed" in quality["reasonCodes"]
+        assert "synthesis_skipped_no_verified_evidence" in quality["reasonCodes"]
+        assert "model_unavailable" not in quality["reasonCodes"]
+
+
+def test_model_receipts_keep_only_safe_scalar_metadata():
+    workflow = query._ResearchWorkflow(
+        "ACL Graph",
+        None,
+        None,
+        start=START,
+        end=NOW,
+        repositories=(),
+        token="",
+        deadline=Deadline(),
+        progress=None,
+    )
+    call = {
+        "kind": "llm",
+        "role": "research",
+        "status": "validated",
+        "elapsed_seconds": 1,
+        "tokens": 123,
+        "prompt_tokens": 100,
+        "completion_tokens": 23,
+        "reasoning_tokens": 5,
+        "finish_reason": "stop",
+        "http_status": 200,
+        "error_code": "rate_limit_exceeded",
+        "prompt": "PRIVATE",
+        "reasoning_content": "PRIVATE",
+        "headers": {"authorization": "PRIVATE"},
+    }
+    malformed = {
+        **call,
+        "finish_reason": {"secret": "PRIVATE"},
+        "http_status": "PRIVATE",
+        "error_code": "Bearer PRIVATE",
+        "reasoning_tokens": ["PRIVATE"],
+    }
+    workflow.model = SimpleNamespace(
+        blocked=False,
+        attempts=[],
+        trace_started=0,
+        trace=SimpleNamespace(records=[call, malformed]),
+    )
+    receipts = workflow.receipts()["researchProcess"]["modelCalls"]
+    for key in (
+        "prompt_tokens",
+        "completion_tokens",
+        "reasoning_tokens",
+        "finish_reason",
+        "http_status",
+        "error_code",
+    ):
+        assert receipts[0][key] == call[key]
+    assert (
+        not {"finish_reason", "http_status", "error_code", "reasoning_tokens"} & receipts[1].keys()
+    )
+    assert "PRIVATE" not in json.dumps(receipts)

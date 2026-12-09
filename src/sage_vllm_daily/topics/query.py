@@ -26,14 +26,13 @@ from sage_vllm_daily.collectors.arxiv_atom import parse_arxiv_feed
 from sage_vllm_daily.config import ModelConfig
 from sage_vllm_daily.retrieval.arxiv_http import API_URL, MINIMUM_INTERVAL_SECONDS
 
-from .evidence_reading import read_evidence
+from .evidence_reading import BINDING_FAILURE_CODES, read_evidence
 from .model_budget import CountedModel, ModelAttemptLimit
 from .pr_evidence import pr_excerpt
 from .quality import apply_research_quality
-
-# Preserve the public prompt import after moving planning into query_plan.
-from .query_plan import PLAN_PROMPT as PLAN_PROMPT
 from .query_plan import (
+    CROSS_DOMAIN_PHRASES,
+    GENERIC_PAPER_WORDS,
     REPOSITORIES,
     EngineeringQuery,
     PaperQuery,
@@ -43,6 +42,9 @@ from .query_plan import (
     compile_github_query,
     safe_term,
 )
+
+# Preserve the public prompt import after moving planning into query_plan.
+from .query_plan import PLAN_PROMPT as PLAN_PROMPT
 from .report_title import fallback_short_title, generate_short_title
 from .reports import digest
 from .research_synthesis import review_research, synthesize_research
@@ -349,6 +351,136 @@ def _prefer_title(rows: list[dict], terms: list[str], date_key: str, limit: int)
     return sorted(ranked[:limit], key=lambda row: row[date_key], reverse=True)
 
 
+def _paper_relevance(row, plan):
+    """A bounded, deterministic gate against the original question, not a broad query."""
+    title = row.get("title", "")
+    text = title + " " + row.get("abstract", row.get("summary", ""))
+    categories = [*row.get("categories", []), row.get("primary_category") or ""]
+    if not any(cat.startswith("cs.") or cat == "stat.ML" for cat in categories) and not _matches(
+        text, list(CROSS_DOMAIN_PHRASES)
+    ):
+        return 0
+    concepts = [concept.terms for concept in plan.concepts]
+    question = plan.originalQuery + " " + " ".join(term for group in concepts for term in group)
+    # Include portable mechanisms even when the planner supplied only platform
+    # synonyms. These are also used by the zero-paper searches.
+    for pattern, terms in (
+        (
+            r"graph|静态图",
+            [
+                "graph capture",
+                "graph execution",
+                "graph replay",
+                "CUDA graph",
+                "ACL Graph",
+                "aclgraph",
+                "Ascend graph",
+            ],
+        ),
+        (
+            r"offload|卸载",
+            ["offload", "offloading", "CPU NPU offload", "KV cache offload", "weight offload"],
+        ),
+        (r"kv[\s-]*cache|键值缓存", ["KV cache", "key value cache"]),
+    ):
+        if re.search(pattern, question, re.I):
+            concepts.append(terms)
+    system_question = bool(
+        re.search(
+            r"offload|inference|llm|language.model|serving|prefill|decod|kv.cache|cuda|acl.?graph|ascend|卸载|推理",
+            question,
+            re.I,
+        )
+    )
+    if system_question and not _matches(
+        text,
+        [
+            "LLM",
+            "language model",
+            "inference",
+            "serving",
+            "prefill",
+            "decode",
+            "decoding",
+            "KV cache",
+            "MoE",
+            "expert offloading",
+            "prompt processing",
+            *CROSS_DOMAIN_PHRASES,
+        ],
+    ):
+        return 0
+    score = 0
+    for group in concepts:
+        specific = [
+            term
+            for term in group
+            if any(word.casefold() not in GENERIC_PAPER_WORDS for word in term.split())
+        ]
+        score += max(
+            (
+                (4 if len(term.split()) > 1 else 2)
+                if _matches(title, [term])
+                else (2 if len(term.split()) > 1 else 1)
+                if _matches(text, [term])
+                else 0
+                for term in specific
+            ),
+            default=0,
+        )
+    return score if score >= 2 else 0
+
+
+def _rank_papers(rows, plan):
+    scored = [{**row, "relevanceScore": _paper_relevance(row, plan)} for row in rows]
+    return sorted(
+        (row for row in scored if row["relevanceScore"] > 0),
+        key=lambda row: (row["relevanceScore"], row["publishedAt"]),
+        reverse=True,
+    )[:PAPER_LIMIT]
+
+
+def _safe_model_metadata(call):
+    """Copy only protocol enums and numeric counters, never arbitrary model text."""
+    result = {}
+    for key in ("prompt_tokens", "completion_tokens", "reasoning_tokens"):
+        value = call.get(key)
+        if type(value) is int and value >= 0:
+            result[key] = value
+    status = call.get("http_status")
+    if type(status) is int and 100 <= status <= 599:
+        result["http_status"] = status
+    enums = {
+        "finish_reason": {"stop", "length", "tool_calls", "function_call", "content_filter"},
+        "error_code": {
+            "rate_limit_exceeded",
+            "insufficient_quota",
+            "model_unavailable",
+            "timeout",
+            "budget_exhausted",
+            "invalid_response",
+            "authentication_error",
+            "server_error",
+        },
+        "transport_error": {
+            "ConnectError",
+            "ConnectTimeout",
+            "ReadError",
+            "ReadTimeout",
+            "WriteError",
+            "WriteTimeout",
+            "PoolTimeout",
+            "RemoteProtocolError",
+        },
+        "protocol_error": {"KeyError", "IndexError", "TypeError", "ValueError", "AttributeError"},
+    }
+    for key, allowed in enums.items():
+        value = call.get(key)
+        if isinstance(value, str) and value in allowed:
+            result[key] = value
+    return result
+
+
 def normalize_query(query: str) -> str:
     if not isinstance(query, str):
         raise ValueError("研究方向须为文本。")
@@ -462,7 +594,16 @@ def _search_failure(receipt, error):
 
 
 def _search_papers(
-    client, terms, start, end, deadline=None, *, budget=None, progress=None, track="recent"
+    client,
+    terms,
+    start,
+    end,
+    deadline=None,
+    *,
+    budget=None,
+    progress=None,
+    track="recent",
+    query_plan=None,
 ):
     global _last_arxiv_request
     spec = (
@@ -545,17 +686,22 @@ def _search_papers(
                     "updatedAt": _stamp(paper.updated),
                     "evidenceLevel": "arXiv 预印本摘要",
                     "summary": _excerpt(paper.abstract),
+                    "abstract": paper.abstract,
+                    "categories": list(paper.categories),
+                    "primary_category": paper.primary_category,
                     "track": track,
                 },
             )
-    rows = _prefer_title(list(candidates.values()), terms, "publishedAt", PAPER_LIMIT)
+    plan = query_plan or build_query_plan(" ".join(terms))
+    rows = _rank_papers(list(candidates.values()), plan)
+    rejected = sum(_paper_relevance(row, plan) == 0 for row in candidates.values())
     limited = feed.total_results != len(rows)
     coverage.update(
         status="limited" if limited else "complete",
         returned=len(rows),
         total=feed.total_results,
         note=(
-            f"读取最近 {PAPER_PAGE_SIZE} 条预印本候选，优先纳入标题相关工作，保留至多 {PAPER_LIMIT} 条。"
+            f"读取最近 {PAPER_PAGE_SIZE} 条预印本候选，经计算领域与原问题相关性筛选，保留至多 {PAPER_LIMIT} 条。"
             + ("已限制样本数或剔除不符合条件的条目。" if limited else "")
         ),
     )
@@ -564,8 +710,13 @@ def _search_papers(
         total=feed.total_results,
         status=coverage["status"],
         limited=limited,
-        reasonCode="result_limit" if limited else "complete",
+        reasonCode="irrelevant_candidates"
+        if rejected and not rows
+        else "result_limit"
+        if limited
+        else "complete",
     )
+    receipt["rejectedCandidates"] = rejected
     return rows, coverage
 
 
@@ -1143,8 +1294,8 @@ class _ResearchWorkflow:
         pool = self.papers if paper else self.pull_requests
         candidates = list({row["id"]: row for row in [*rows, *pool]}.values())
         if paper:
-            self.papers = _prefer_title(
-                candidates, self.coverage["searchTerms"], "publishedAt", PAPER_LIMIT
+            self.papers = _rank_papers(
+                candidates, self.plan or build_query_plan(self.original_query)
             )
             kept = {row["id"] for row in self.papers}
         else:
@@ -1226,6 +1377,7 @@ class _ResearchWorkflow:
                 budget=self.retrieval_budget,
                 progress=self._checkpoint,
                 track=track,
+                query_plan=self.plan,
             )
             self._retain_search(rows, source_coverage)
             received.append(source_coverage)
@@ -1297,7 +1449,7 @@ class _ResearchWorkflow:
                 background = index == 1
                 self._collect(
                     [term for group in spec.groups for term in group],
-                    "零论文强制补查：移除过窄组合词和平台限定。",
+                    "零相关论文强制补查：拓宽机制同义词，保留推理系统领域锚点。",
                     paper_specs=[spec],
                     engineering_specs=[],
                     track="background" if background else "recent",
@@ -1593,7 +1745,12 @@ class _ResearchWorkflow:
         read = [row for row in self.evidence_readings if row["readStatus"] == "read"]
         if not read:
             self.research_synthesis["status"] = "unavailable"
-            self.stop_reason = "synthesis_unavailable"
+            self.stop_reason = "synthesis_skipped_no_verified_evidence"
+            self.research_synthesis["reasonCodes"] = ["synthesis_skipped_no_verified_evidence"]
+            if any(
+                row.get("reasonCode") in BINDING_FAILURE_CODES for row in self.evidence_readings
+            ):
+                self.research_synthesis["reasonCodes"].append("evidence_binding_failed")
             return published
         if not any(row["relevance"] == "direct" for row in read):
             self.research_review = {
@@ -1795,6 +1952,7 @@ class _ResearchWorkflow:
                         "elapsedSeconds": round(call["elapsed_seconds"], 3),
                         "tokens": call["tokens"],
                         "usageEstimated": call.get("usage_estimated", False),
+                        **_safe_model_metadata(call),
                     }
                     for call in getattr(getattr(self.model, "trace", None), "records", [])[
                         self.model.trace_started if self.model is not None else 0 :

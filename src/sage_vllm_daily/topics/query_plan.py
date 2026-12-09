@@ -15,6 +15,12 @@ from sage_vllm_daily.retrieval.search_query import build_query
 from .verification import Deadline, ResearchDeadline, StrictResult
 
 REPOSITORIES = ("vllm-project/vllm", "vllm-project/vllm-ascend")
+GENERIC_PAPER_WORDS = frozenset(
+    "graph model network system method inference memory cache performance learning research "
+    "study analysis comparison compare problem problems llm language serving".split()
+)
+SYSTEM_ANCHORS = ("LLM", "language model", "inference", "KV cache", "serving")
+CROSS_DOMAIN_PHRASES = ("vLLM", "KV cache", "CUDA graph", "ACL Graph", "aclgraph", "Ascend graph")
 Term = Annotated[str, StringConstraints(min_length=1, max_length=80)]
 Identifier = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_-]{0,39}$")]
 
@@ -112,9 +118,9 @@ minimal_validation等简短标识。近期和背景学术查询各最多2个，�
 VOCABULARY = (
     (r"(?:offload|卸载)", "MoE offloading", ["MoE offloading", "expert offloading"]),
     (
-        r"(?:cuda\s*graph|static\s*graph|acl\s*graph|静态图)",
+        r"(?:cuda\s*graph|static\s*graph|acl\s*graph|ascend\s*graph|静态图)",
         "Static graph",
-        ["CUDA graph", "static graph", "ACL Graph"],
+        ["CUDA graph", "static graph", "ACL Graph", "aclgraph", "Ascend graph"],
     ),
     (
         r"(?:动态.*(?:显存|地址)|dynamic.*(?:memory|address))",
@@ -146,7 +152,15 @@ def _fallback_plan(query, requires_papers):
         and selected[0][0] == "MoE offloading"
         and not re.search(r"moe|expert|专家", query, re.I)
     ):
-        selected[0] = ("Offloading", ["offload", "offloading"])
+        terms = ["offload", "offloading"]
+        for pattern, term in (
+            (r"cpu[\s-]*npu", "CPU NPU offload"),
+            (r"kv[\s-]*cache|键值缓存", "KV cache offload"),
+            (r"weight|权重", "weight offload"),
+        ):
+            if re.search(pattern, query, re.I):
+                terms.append(term)
+        selected[0] = ("Offloading", terms)
     if not selected:
         words = safe_term(query).split()
         # Never turn an entire long question into one exact phrase.
@@ -226,6 +240,14 @@ def compile_arxiv_query(query: PaperQuery | list[list[str]], start=None, end=Non
     for group in groups:
         terms = [f'"{term}"' if " " in term else term for term in group]
         clauses.append("(" + " OR ".join(f"ti:{term} OR abs:{term}" for term in terms) + ")")
+    # Default to computing/ML. Cross-category recall is allowed only for an
+    # explicit core systems phrase that is itself part of this query.
+    domain = ["cat:cs.*", "cat:stat.ML"]
+    for phrase in CROSS_DOMAIN_PHRASES:
+        if any(phrase.casefold() in term.casefold() for group in groups for term in group):
+            quoted = f'"{phrase}"' if " " in phrase else phrase
+            domain.extend((f"ti:{quoted}", f"abs:{quoted}"))
+    clauses.append("(" + " OR ".join(domain) + ")")
     expression = " AND ".join(clauses)
     if (start is None) != (end is None):
         raise ValueError("Both dates are required")
@@ -254,28 +276,36 @@ def compile_github_query(repository, terms, start, end):
 
 
 def build_zero_paper_fallback_queries(plan: QueryPlanV1) -> list[PaperQuery]:
-    """Drop platform qualifiers and multi-concept conjunctions, at most two searches."""
-    platform = {"cuda", "acl", "ascend", "huawei", "npu", "gpu"}
-    words = [
-        word
-        for concept in plan.concepts
-        for term in concept.terms
-        for word in term.split()
-        if word.casefold() not in platform
-    ]
-    if not words or not plan.concepts:
+    """Broaden mechanisms without losing their inference-system context."""
+    if not plan.concepts:
         return []
-    preferred = next(
-        (
-            word
-            for word in words
-            if word.lower() in {"offloading", "cache", "prefill", "decode", "graph", "memory"}
-        ),
-        words[0],
-    )
-    synonyms = {"offloading": ["offload", "offloading"], "cache": ["cache", "caching"]}
-    group = synonyms.get(preferred.lower(), [preferred])
+    text = " ".join([plan.originalQuery, *(term for c in plan.concepts for term in c.terms)])
+    mechanisms = []
+    if re.search(r"graph|静态图", text, re.I):
+        mechanisms.append(
+            ["graph capture", "graph execution", "CUDA graph", "ACL Graph", "aclgraph"]
+        )
+    if re.search(r"offload|卸载", text, re.I):
+        mechanisms.append(
+            ["offload", "offloading", "KV cache offload", "weight offload", "CPU NPU offload"]
+        )
+    if not mechanisms:
+        group = list(
+            dict.fromkeys(
+                term
+                for concept in plan.concepts
+                for term in concept.terms
+                if any(word.casefold() not in GENERIC_PAPER_WORDS for word in term.split())
+            )
+        )[:5]
+        if not group:
+            return []
+        mechanisms.append(group)
     return [
-        PaperQuery(id=f"zero-paper-{i}", conceptIds=[plan.concepts[0].id], groups=[group])
-        for i in (1, 2)
+        PaperQuery(
+            id=f"zero-paper-{i + 1}",
+            conceptIds=[concept.id for concept in plan.concepts],
+            groups=[mechanisms[min(i, len(mechanisms) - 1)], list(SYSTEM_ANCHORS)],
+        )
+        for i in range(2)
     ]

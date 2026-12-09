@@ -218,7 +218,7 @@ def test_query_keeps_evidence_and_validates_gap_citations(monkeypatch, gap_citat
         assert result["synthesisStatus"] == "unavailable"
         assert result["review"]["status"] == "unavailable"
         assert result["prReview"]["status"] == "needs_review"
-        assert result["researchProcess"]["stopReason"] == "synthesis_unavailable"
+        assert result["researchProcess"]["stopReason"] == "synthesis_skipped_no_verified_evidence"
         assert result["gaps"] == result["references"] == []
 
     document = html_report(result)
