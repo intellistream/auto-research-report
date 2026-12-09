@@ -39,6 +39,61 @@ def test_real_domain_examples(sample):
 
 
 @pytest.mark.parametrize(
+    "title,abstract",
+    [
+        (
+            "Energy-efficient LLM inference for robotic agents",
+            "We introduce a KV cache compression kernel for large language model inference.",
+        ),
+        ("Low-latency KV cache serving for clinical LLM deployment", "A deployment study."),
+        ("Speculative decoding kernel for electric-grid LLM copilots", "A deployment study."),
+        (
+            "Efficient deployment for robotic agents",
+            "We introduce MoE offloading for VLM serving.",
+        ),
+        ("Clinical diffusion model deployment", "We introduce quantization kernels."),
+    ],
+)
+def test_domain_conflict_requires_review(tmp_path, monkeypatch, title, abstract):
+    c = candidate({"title": title, "abstract": abstract})
+    assert contract.domain_assessment(c)["domain_relevant"] is None
+    assert contract.domain_exclusion("paper", c) is None
+    row = operator.screen_one_candidate(
+        "paper", c, fingerprint="a" * 64, directory=tmp_path, config=None, history={}
+    )
+    assert row["status"] == "pending" and row["domain_relevant"] is None
+    contract._validate_journal(row["attempt_journal_refs"][0], "a" * 64, None, candidate=c)
+
+    def review(*args, **kwargs):
+        raise RuntimeError("model_gate_reached")
+
+    monkeypatch.setattr(operator, "_judge", review)
+    c["substantive_sources"] = True
+    with pytest.raises(RuntimeError, match="model_gate_reached"):
+        operator.screen_one_candidate(
+            "paper",
+            c,
+            fingerprint="b" * 64,
+            directory=tmp_path / "fulltext",
+            config=None,
+            history={},
+        )
+
+
+@pytest.mark.parametrize(
+    "title,abstract",
+    [
+        ("Robotic motion control", "Our kernel accelerates physical control on a GPU."),
+        ("Clinical LLM evaluation", "We evaluate inference latency, memory and compute."),
+        ("Electric power forecasting", "A Transformer improves forecasting accuracy."),
+    ],
+)
+def test_domain_exclusion_requires_both_target_and_system_mechanism(title, abstract):
+    c = candidate({"title": title, "abstract": abstract})
+    assert contract.domain_assessment(c)["domain_relevant"] is False
+
+
+@pytest.mark.parametrize(
     "sample", [s for s in SAMPLES if not s["domain_relevant"]], ids=lambda s: s["arxiv_id"]
 )
 def test_abstract_only_irrelevant_is_excluded_without_model(tmp_path, monkeypatch, sample):
@@ -81,18 +136,24 @@ def test_invalid_threshold_rejected(value):
         contract.completion_readiness(99, 108, minimum=value)
 
 
-def test_policy_invalidates_old_keep(tmp_path):
+@pytest.mark.parametrize(
+    "old_policy",
+    [
+        contract.LEGACY_KEEP_POLICY_SHA256,
+        contract.PRE_DOMAIN_POLICY_SHA256,
+        contract.PRE_CONFLICT_POLICY_SHA256,
+    ],
+)
+def test_policy_invalidates_old_keep(tmp_path, old_policy):
     assert (
         contract.POLICY_SHA256 != "0de7542741888d956a5f508b47fabf0cb2c8295718f33faa1b5040bb317227b6"
     )
     c = candidate(SAMPLES[0])
-    old = contract.candidate_fingerprint(
-        "paper", c, "history", "model", policy_sha256=contract.LEGACY_KEEP_POLICY_SHA256
-    )
+    old = contract.candidate_fingerprint("paper", c, "history", "model", policy_sha256=old_policy)
     directory = tmp_path / old
     directory.mkdir()
     (directory / "final.json").write_text(
-        json.dumps({"fingerprint": old, "decision": {"status": "keep"}})
+        json.dumps({"fingerprint": old, "decision": {"status": "keep"}}), encoding="utf-8"
     )
     fp, _, policy = operator._cache_location(tmp_path, "paper", c, "history", "model")
     assert fp != old and policy == contract.POLICY_SHA256
