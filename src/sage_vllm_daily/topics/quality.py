@@ -4,7 +4,7 @@ This module does no retrieval or model calls. A reviewer status alone is not a
 receipt: answers need cited sections and source-bound independent assessments.
 """
 
-from .evidence_reading import validate_excerpt_bindings
+from .evidence_reading import BINDING_FAILURE_CODES, validate_excerpt_bindings
 
 _STATUS = {
     "sufficient": ("generated", "approved"),
@@ -28,7 +28,19 @@ _REASONS = {
     "budget_exhausted": "本次研究已达到预算或时间上限，不能视为完整完成。",
     "source_unavailable": "检索来源失败，尚未形成可核查的研究结论。",
     "model_unavailable": "综合或审阅未完成，尚不能确认研究结论。",
+    "evidence_binding_failed": "模型返回的证据未通过本地原文绑定校验，不能用于研究结论。",
+    "synthesis_skipped_no_verified_evidence": "没有可验证的已读证据，正文综合未发起。",
 }
+# Consumers retain only the first eight issues. Keep causes ahead of symptoms.
+_REASON_PRIORITY = (
+    "model_unavailable",
+    "evidence_binding_failed",
+    "synthesis_skipped_no_verified_evidence",
+    "no_papers_read",
+    "budget_exhausted",
+    "source_unavailable",
+    "no_papers",
+)
 
 
 def _text(value):
@@ -48,7 +60,7 @@ def _prose(row):
     return any(_text(paragraph) for paragraph in row.get("paragraphs", []))
 
 
-def _read_paper_ids(report):
+def _verified_readings(report):
     """Recheck exact slices; metadata flags and receipt counts are not evidence."""
     papers = report.get("papers", [])
     records = report.get("evidenceReadings")
@@ -72,15 +84,8 @@ def _read_paper_ids(report):
     try:
         readings = validate_excerpt_bindings(records, papers, report.get("pullRequests", []))
     except ValueError:
-        return set()
-    paper_ids = {row.get("id") for row in papers}
-    return {
-        row["sourceId"]
-        for row in readings
-        if row["sourceId"] in paper_ids
-        and row["readStatus"] == "read"
-        and row["readDepth"] == "abstract_only"
-    }
+        return []
+    return [row for row in readings if row["readStatus"] == "read"]
 
 
 def _review(report):
@@ -138,15 +143,23 @@ def evaluate_research_quality(report: dict, *, requires_papers: bool = True) -> 
     """
     papers = report.get("papers", [])
     prs = report.get("pullRequests", [])
-    read_papers = _read_paper_ids(report)
+    readings = _verified_readings(report)
+    verified_read_sources = {row["sourceId"] for row in readings}
     paper_ids = {row.get("id") for row in papers}
+    read_papers = {
+        row["sourceId"]
+        for row in readings
+        if row["sourceId"] in paper_ids and row["readDepth"] == "abstract_only"
+    }
     sources = {
         row["id"]: row
         for row in [*papers, *prs]
         if row.get("id") and (_text(row.get("summary")) or _text(row.get("abstract")))
     }
     references = {row["id"] for row in report.get("references", []) if row.get("id")}
-    allowed = sources.keys() & references
+    # Collected PR author material stays available for display and PR review;
+    # research prose and assessments require verified readings for every source.
+    allowed = sources.keys() & references & verified_read_sources
     sections = report.get("sections", [])
     cited = {source for section in sections for source in _ids(section)}
     cited.update(report.get("abstractSourceIds", []))
@@ -291,15 +304,42 @@ def evaluate_research_quality(report: dict, *, requires_papers: bool = True) -> 
         fail("research_synthesis", "review_not_approved")
     budget_exhausted = stop in {"deadline", "budget_exhausted", "budget_limit", "model_call_limit"}
     budget_exhausted |= synthesis_state == "budget_exhausted"
-    model_failed = any(
-        state in {"unavailable", "failed", "error"} for state in (review_status, outer_status)
-    ) or stop in {
-        "model_unavailable",
-        "review_unavailable",
-        "synthesis_unavailable",
-        "citation_error",
-    }
-    model_failed |= synthesis_state in {"unavailable", "failed", "error"}
+    process = report.get("researchProcess", {})
+    skipped = stop == "synthesis_skipped_no_verified_evidence"
+    binding_failed = stop == "citation_error" or (
+        not read_papers
+        and any(
+            row.get("reasonCode") in BINDING_FAILURE_CODES
+            for row in report.get("evidenceReadings", [])
+        )
+    )
+    local_failure = skipped or binding_failed
+    model_failed = not local_failure and (
+        any(state in {"unavailable", "failed", "error"} for state in (review_status, outer_status))
+        or stop
+        in {
+            "model_unavailable",
+            "review_unavailable",
+            "synthesis_unavailable",
+            "citation_error",
+        }
+        or synthesis_state in {"unavailable", "failed", "error"}
+    )
+    # A successful schema receipt and a local citation failure are different
+    # events. Preserve real failed calls even if evidence binding also failed.
+    model_failed |= any(
+        row.get("status")
+        in {"failed", "error", "unavailable", "budget_exceeded", "budget_exhausted"}
+        for row in [*process.get("modelCalls", []), *process.get("modelAttempts", [])]
+    )
+    model_failed |= any(
+        row.get("reasonCode") == "evidence_reading_model_unavailable"
+        for row in report.get("evidenceReadings", [])
+    )
+    if binding_failed:
+        fail("verified_evidence", "evidence_binding_failed")
+    if skipped:
+        fail("research_synthesis", "synthesis_skipped_no_verified_evidence")
     if source_limited:
         fail("complete_sources", "source_limited")
     if budget_exhausted:
@@ -311,7 +351,7 @@ def evaluate_research_quality(report: dict, *, requires_papers: bool = True) -> 
 
     hard_failure = not body or not direct or (requires_papers and not papers)
     if (hard_failure or not reviewed_answer) and (
-        source_failed or model_failed or budget_exhausted
+        source_failed or model_failed or budget_exhausted or local_failure
     ):
         status = "unavailable"
     elif hard_failure:
@@ -345,7 +385,8 @@ def evaluate_research_quality(report: dict, *, requires_papers: bool = True) -> 
             "relatedSources": len(related),
         },
         "missingRequirements": missing,
-        "reasonCodes": list(dict.fromkeys(reasons)),
+        "reasonCodes": [code for code in _REASON_PRIORITY if code in reasons]
+        + [code for code in dict.fromkeys(reasons) if code not in _REASON_PRIORITY],
         "nextActions": actions,
     }
 

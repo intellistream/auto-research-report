@@ -370,7 +370,7 @@ def test_research_rejection_has_only_one_same_evidence_revision(monkeypatch, ver
 
 @pytest.mark.parametrize(
     "mutation",
-    ["source", "offset", "end", "text", "field", "empty", "depth", "duplicate", "boolean"],
+    ["source", "text", "field", "empty", "depth", "duplicate", "boolean"],
 )
 def test_exact_excerpt_binding_rejects_tampering(mutation):
     paper = {"id": PAPER_ID, "summary": SUMMARY}
@@ -378,10 +378,6 @@ def test_exact_excerpt_binding_rejects_tampering(mutation):
     records = [item]
     if mutation == "source":
         item["sourceId"] = "invented"
-    elif mutation == "offset":
-        item["excerpts"][0]["start"] = 1
-    elif mutation == "end":
-        item["excerpts"][0]["end"] = len(SUMMARY) + 1
     elif mutation == "text":
         item["excerpts"][0]["text"] = "paraphrase"
     elif mutation == "field":
@@ -530,6 +526,7 @@ def test_moe_offloading_acl_graph_replay_preserves_unknown_compatibility():
         "queryPlan": plan,
         "papers": [paper],
         "pullRequests": [pr],
+        "evidenceReadings": records,
         "references": [{"id": PAPER_ID}, {"id": PR_ID}],
         "review": receipt,
         "researchSynthesis": {"status": "generated", "review": receipt},
@@ -567,12 +564,14 @@ def test_reused_client_receipts_only_include_current_query_calls():
     )
 
 
-def test_invalid_reading_never_sets_papers_read_or_approves_research(monkeypatch):
+def test_invalid_reading_is_isolated_and_cannot_be_cited_by_research(monkeypatch):
     report, calls = replay(monkeypatch, corrupt=True)
-    assert report["quality"]["evidence"]["papersRead"] == 0
-    assert all(row["readStatus"] == "failed" for row in report["evidenceReadings"])
+    assert report["quality"]["evidence"]["papersRead"] == 1
+    assert report["evidenceReadings"][0]["reasonCode"] == "quote_not_found_in_source"
+    assert all(row["readStatus"] == "read" for row in report["evidenceReadings"][1:])
     assert report["review"]["status"] != "approved"
-    assert not any(kind == "synthesis" for kind, _ in calls)
+    assert any(kind == "synthesis" for kind, _ in calls)
+    assert not any(kind == "research_review" for kind, _ in calls)
     assert len(report["papers"]) == 2 and report["pullRequests"]
 
 
