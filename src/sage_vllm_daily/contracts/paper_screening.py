@@ -314,7 +314,10 @@ def _validate_journal(reference, fingerprint, base, bound=None, *, candidate=Non
     context = journal.get("reply_context", candidate)
     _require(isinstance(context, dict), "journal_reply_context")
     if candidate is not None and "reply_context" in journal:
-        _require(all(context[key] == candidate[key] for key in context), "journal_reply_context")
+        _require(
+            all(key in candidate and context[key] == candidate[key] for key in context),
+            "journal_reply_context",
+        )
     expected_decision = pending_decision(
         journal["decision"]["card_id"],
         no_material=not context["substantive_sources"] and not journal["calls"],

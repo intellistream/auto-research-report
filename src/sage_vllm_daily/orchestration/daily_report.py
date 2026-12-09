@@ -1577,6 +1577,16 @@ def run_daily_report(
                     "optimization": reference["text"],
                     "method_excerpts": excerpts,
                 }
+        summary_preview = any(
+            (
+                manifest.get("pending_cards", len(batch.pending_cards)),
+                manifest.get("pending_papers", 0),
+                manifest.get("provisional_locations", 0),
+            )
+        )
+        manifest["summary_mode"] = "preview" if summary_preview else "publication"
+        if prepare_summary := getattr(generator, "prepare_summary", None):
+            prepare_summary(preview=summary_preview)
         report = assemble(
             batch,
             generator,

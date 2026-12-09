@@ -286,6 +286,7 @@ class HybridModelGenerator(ModelGenerator):
         self._cache = {}
         self._deep_calls = 0
         self._summary_calls = 0
+        self._summary_preview = False
         self._drafted = set()
         self._repaired = set()
         self._failed_subjects = set()
@@ -733,6 +734,10 @@ class HybridModelGenerator(ModelGenerator):
         self._priority_ids = {row["subject_id"] for row in plan["selected"]}
         return plan
 
+    def prepare_summary(self, *, preview):
+        """Keep the date's deep synthesis reserve for a publishable draft."""
+        self._summary_preview = preview
+
     def _request_client(self, prompt, payload, identity, role):
         if self.priority_plan is None and role != "review" and prompt in (_WRITING | _SUMMARY):
             raise HarnessError("hybrid_priority_plan_not_prepared")
@@ -747,7 +752,8 @@ class HybridModelGenerator(ModelGenerator):
             None,
         )
         deep = role != "review" and (
-            prompt in _SUMMARY or (prompt in _WRITING and subject_id is not None)
+            (prompt in _SUMMARY and not self._summary_preview)
+            or (prompt in _WRITING and subject_id is not None)
         )
         return _RequestClient(
             self,
@@ -810,7 +816,11 @@ class HybridModelGenerator(ModelGenerator):
         if key in self._cache:
             self._record(request, client, "identical_request", cache_hit=True, request_hash=key)
             return copy.deepcopy(self._cache[key])
-        reason = "flash_standard"
+        reason = (
+            "flash_summary_preview"
+            if request.prompt in _SUMMARY and self._summary_preview
+            else "flash_standard"
+        )
         if client is self.deep_client:
             if key in self._completed_requests:
                 self._record(

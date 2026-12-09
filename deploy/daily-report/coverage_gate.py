@@ -1869,8 +1869,9 @@ class _claim_ReaderReviewProtocol(ValueError):
 def _claim_unanchored_fact_numbers(fact, excerpts):
     fact, excerpts = (_claim_display_quantity_text(fact), _claim_display_quantity_text(excerpts))
     missing = _exact_numbers(fact) - _exact_numbers(excerpts)
+    missing_bytes = _claim_byte_quantities(fact) - _claim_byte_quantities(excerpts)
     if not missing:
-        return missing
+        return missing_bytes
     declines = {
         number.value
         for number in _quantity_extract_numbers(excerpts)
@@ -1880,7 +1881,20 @@ def _claim_unanchored_fact_numbers(fact, excerpts):
         amount = match["amount"]
         if Decimal(amount.replace(",", "")).copy_negate() in declines:
             missing.difference_update(_exact_numbers(amount))
-    return missing
+    return missing or missing_bytes
+
+
+def _claim_byte_quantities(text):
+    """Retain byte dimensions as well as values after count-scale normalization."""
+    result = set()
+    for match in re.finditer(
+        f"(?<![A-Za-z\\d_.])([+-]?{_claim_PAIR_VALUE})\\s*(?:(?P<prefix>[kKmMgGtT])(?P<binary>i)?B|B|bytes?|字节)(?![A-Za-z\\d_])",
+        text,
+    ):
+        power = "kmgt".index(match["prefix"].lower()) + 1 if match["prefix"] else 0
+        value = Decimal(match[1].replace(",", "")) * (1024 if match["binary"] else 1000) ** power
+        result.update(("bytes:" + token for token in _exact_numbers(format(value, "f"))))
+    return result
 
 
 def _claim_display_quantity_text(text):
@@ -1897,6 +1911,16 @@ def _claim_display_quantity_text(text):
     }
 
     def scaled(match):
+        if match[2] == "B":
+            suffix = text[match.end() :]
+            byte_rate = re.match("\\s*(?:/|per\\b|bytes?\\b|字节)", suffix)
+            separated = bool(text[match.end(1) : match.start(2)])
+            explicit_count = re.match(
+                "\\s*(?:tokens?|parameters?|params?|samples?)\\b", suffix, re.I
+            )
+            money = re.search("[$€£￥]\\s*$", text[: match.start(1)])
+            if byte_rate or (separated and (not explicit_count) and (not money)):
+                return match[0]
         return format(Decimal(match[1].replace(",", "")) * scales[match[2]], "f")
 
     text = re.sub(
@@ -1905,12 +1929,16 @@ def _claim_display_quantity_text(text):
         text,
     )
     return re.sub(
-        f"(?<![A-Za-z\\d_.])([+-]?{_claim_PAIR_VALUE})\\s*([千kKMB])(?![A-Za-z\\d_.])", scaled, text
+        f"(?<![A-Za-z\\d_.])([+-]?{_claim_PAIR_VALUE})\\s*([千kKMB])(?![A-Za-z\\d_]|\\.[A-Za-z\\d_])",
+        scaled,
+        text,
     )
 
 
 def _claim_display_numbers_anchored(text, excerpts):
     text, excerpts = (_claim_display_quantity_text(text), _claim_display_quantity_text(excerpts))
+    if _claim_byte_quantities(text) - _claim_byte_quantities(excerpts):
+        return False
     readings = _quantity_extract_numbers(text)
     required = set().union(*(_exact_numbers(n.raw) for n in readings))
     required.update(

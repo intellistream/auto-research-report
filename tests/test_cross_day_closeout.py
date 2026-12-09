@@ -1,0 +1,374 @@
+"""Cross-date journal, byte-unit and preview-budget regressions, fully offline."""
+
+import copy
+import json
+from pathlib import Path
+
+import pytest
+import test_reader_publication as publication_fixtures
+import test_resolve_paper_screen_once as resolver
+from test_coverage_arxiv_announcements import gate
+from test_daily_hybrid_routing import FakeClient
+from test_daily_report import fixture
+from test_paper_publication_projection import sealed_selection
+from test_production_daily_report import DAY
+from test_reader_publication import FIELDS_VALUE, SOURCES, native_review, old_card
+from test_upstream_resolution_stage import generator, reply_for
+
+from sage_vllm_daily.agents.harness import Trace
+from sage_vllm_daily.contracts import paper_screening as contract
+from sage_vllm_daily.daily_report.adapter import adapt_cards
+from sage_vllm_daily.daily_report.generation import ReplayGenerator
+from sage_vllm_daily.daily_report.model_routing import HybridModelGenerator
+from sage_vllm_daily.daily_report.publication import decide_publication, receipt_from_native
+from sage_vllm_daily.daily_report.reader import reader_source_hash
+from sage_vllm_daily.daily_report.reader_delivery import (
+    ReaderReviewProtocol,
+    _display_numbers_anchored,
+    _display_quantity_text,
+    _unanchored_fact_numbers,
+    bind_reader_evidence,
+    reader_evidence_number_gaps,
+    review_passages,
+)
+from sage_vllm_daily.operators.search import paper_high_value as operator
+from sage_vllm_daily.orchestration.daily_report import run_daily_report
+
+card = publication_fixtures.card
+pipeline = publication_fixtures.pipeline
+
+
+@pytest.mark.parametrize("amount", [43, 46, 64])
+@pytest.mark.parametrize("unit", [" B", "B/token", "B per token", " bytes"])
+def test_bytes_bind_literal_chinese_in_plan_and_display(amount, unit):
+    fact, source = f"每项占用{amount}字节。", f"The header uses {amount}{unit}"
+    assert not _unanchored_fact_numbers(fact, source)
+    assert not _unanchored_fact_numbers(source, fact)
+    assert _display_numbers_anchored(fact, source)
+    sources = {"paper": source}
+    _, catalog = review_passages(sources)
+    bind_reader_evidence(
+        {"result": {"scope": "behavior", "fact": fact, "citations": ["p1"]}, "boundary": None},
+        sources,
+        catalog=catalog,
+    )
+
+
+@pytest.mark.parametrize(
+    ("fact", "source"),
+    [
+        ("43 B", "44 B"),
+        ("43 B", "43 KB"),
+        ("43 字节", "43 KB"),
+        ("43 KB", "43 B"),
+        ("430亿", "43 B"),
+        ("7B parameters", "7 字节"),
+        ("7 字节", "7B parameters"),
+    ],
+)
+def test_bytes_cannot_bind_wrong_values_scales_or_billions(fact, source):
+    assert _unanchored_fact_numbers(fact, source)
+    assert not _display_numbers_anchored(fact, source)
+    _, catalog = review_passages({"paper": source})
+    with pytest.raises(ReaderReviewProtocol, match="reader_evidence_unanchored_number"):
+        bind_reader_evidence(
+            {"result": {"scope": "behavior", "fact": fact, "citations": ["p1"]}, "boundary": None},
+            {"paper": source},
+            catalog=catalog,
+        )
+
+
+@pytest.mark.parametrize(
+    ("source", "count"),
+    [
+        ("7B", 7_000_000_000),
+        ("7B.", 7_000_000_000),
+        ("70B", 70_000_000_000),
+        ("1.5B tokens", 1_500_000_000),
+        ("5B parameters", 5_000_000_000),
+        ("$43B", 43_000_000_000),
+        ("$43 B", 43_000_000_000),
+        ("5 B parameters", 5_000_000_000),
+    ],
+)
+def test_explicit_billions_retain_their_scale(source, count):
+    assert str(count) in _display_quantity_text(source)
+    assert not _unanchored_fact_numbers(str(count), source)
+
+
+def test_byte_scale_gap_hints_correct_source_without_changing_citations():
+    sources = {"wrong": "A header uses 43 KB", "right": "The header uses 43 B"}
+    _, catalog = review_passages(sources)
+    reply = {
+        "result": {"scope": "behavior", "fact": "头部占用43字节。", "citations": ["p1"]},
+        "boundary": None,
+    }
+    assert reader_evidence_number_gaps(reply, sources, catalog=catalog) == [
+        {
+            "kind": "result",
+            "missing_numbers": ["bytes:43"],
+            "citations": ["p1"],
+            "candidate_citations": ["p2"],
+            "candidate_number_matches": {"p2": ["bytes:43"]},
+        }
+    ]
+    assert reply["result"]["citations"] == ["p1"]
+    with pytest.raises(ReaderReviewProtocol, match="reader_evidence_unanchored_number"):
+        bind_reader_evidence(reply, sources, catalog=catalog)
+
+
+@pytest.mark.parametrize(
+    "signal", ["complete", "pending_cards", "pending_papers", "provisional_locations"]
+)
+def test_export_reserves_deep_summary_budget_for_complete_draft(tmp_path, signal):
+    batch, replies = fixture()
+    if signal.startswith("pending_"):
+        pending = next(
+            card
+            for card in adapt_cards(batch)
+            if (card.source_type == "paper") == (signal == "pending_papers")
+        ).model_copy(deep=True)
+        pending.card_id = pending.work_id = "pending-offline"
+        pending.needs_review = True
+        batch.pending_in_body = False
+        batch.pending_cards.append(pending)
+    elif signal == "provisional_locations":
+        batch.cards[1]["report_content"]["location_basis"] = "title_hint"
+        batch.cards[1]["display_needs_review"] = True
+    flash, deep = FakeClient(), FakeClient(deep=True)
+    flash.trace, deep.trace = Trace(), Trace()
+
+    class Exporter(HybridModelGenerator):
+        def group(self, chapter, cards):
+            return ReplayGenerator(replies).group(chapter, cards)
+
+        def summarize(self, entries):
+            self._generate(
+                "summary_day", {"entries": entries}, "daily-summary:bound", require_json=True
+            )
+            return replies["summary"]
+
+    model = Exporter(flash, deep, state_dir=tmp_path / "budget")
+    source = tmp_path / "input.json"
+    source.write_text(batch.model_dump_json(), encoding="utf-8")
+    result = run_daily_report(source, tmp_path / "export", model, synthetic=True)
+    state = json.loads((tmp_path / "budget/state.json").read_bytes())
+    expected = int(signal == "complete")
+    assert len(deep.calls) == state["deep_calls"] == state["summary_calls"] == expected
+    assert len(flash.calls) == 1 - expected
+    assert json.loads((result / "manifest.json").read_bytes())["status"] != "failed"
+    if signal != "complete":
+        complete, _ = fixture()
+        complete_source = tmp_path / "complete.json"
+        complete_source.write_text(complete.model_dump_json(), encoding="utf-8")
+        run_daily_report(complete_source, tmp_path / "complete-export", model, synthetic=True)
+        state = json.loads((tmp_path / "budget/state.json").read_bytes())
+        assert len(deep.calls) == state["deep_calls"] == state["summary_calls"] == 1
+        assert len(flash.calls) == 1
+        assert model.routes[-1]["reason"] == "global_summary"
+
+
+@pytest.mark.parametrize("day", ["2026-12-03", "2026-12-04", "2026-12-07"])
+def test_contextless_v1_journal_preserved_and_bound_for_v2_screen(tmp_path, monkeypatch, day):
+    original = resolver.original(tmp_path, monkeypatch, day=day)
+    audit, inputs = resolver.validate(original)
+    cards, archive = inputs["parent_cards_ref"]["path"], inputs["collection"]["path"]
+    # Reproduce the v1 journal shape using a real, offline-bound model reply.
+    # Keep the old fingerprint namespace; new policy must judge afresh.
+    row = audit["decisions"][0]
+    cid = row["card_id"]
+    legacy_fp = contract.candidate_fingerprint(
+        cid,
+        inputs["candidates"][cid],
+        inputs["history_sha256"],
+        inputs["model_fingerprint"],
+        policy_sha256=contract.LEGACY_KEEP_POLICY_SHA256,
+    )
+    state = tmp_path / "v1-state"
+    directory = state / "paper-screening" / day / legacy_fp
+    directory.mkdir(parents=True)
+    original_path = Path(row["attempt_journal_refs"][0]["path"])
+    old_path = directory / original_path.name
+    journal = json.loads(original_path.read_bytes())
+    journal["fingerprint"] = legacy_fp
+    del journal["reply_context"]
+    before = contract.canonical(journal)
+    old_path.write_bytes(before)
+    # No final: unfinished/obsolete v1 journals must never become v2 cache hits.
+    path = operator._screen(
+        cards,
+        day=day,
+        collection_path=archive,
+        reader_checkpoint=None,
+        state_dir=state,
+        output_dir=tmp_path / "v2-run",
+        config=resolver.CONFIG,
+    )
+    new, _ = resolver.validate(path)
+    fresh = new["decisions"][0]
+    assert fresh["input_fingerprint"] != legacy_fp and not fresh["cache_hit"]
+    assert old_path.read_bytes() == before
+    assert fresh["usage"]["prior"] == row["usage"]["cumulative"]
+    assert fresh["billing"]["prior"] == row["billing"]["cumulative"]
+    assert fresh["superseded_usage_refs"][0]["path"] == str(old_path)
+
+
+@pytest.mark.parametrize("day", ["2026-12-03", "2026-12-04", "2026-12-07"])
+def test_different_candidate_journal_replays_its_own_context(tmp_path, monkeypatch, day):
+    original = resolver.original(tmp_path, monkeypatch, day=day)
+    audit, inputs = resolver.validate(original)
+    ref = audit["decisions"][0]["attempt_journal_refs"][0]
+    before = Path(ref["path"]).read_bytes()
+    rows = contract.load_items(inputs["parent_cards_ref"]["path"])
+    rows[0]["evidence_items"][1]["text"] = resolver.TEXT.replace("100 ms", "101 ms")
+    resolver.model(monkeypatch, "keep")
+    path = operator._screen(
+        rows,
+        day=day,
+        collection_path=inputs["collection"]["path"],
+        reader_checkpoint=None,
+        state_dir=tmp_path / "state",
+        output_dir=tmp_path / "changed-v2",
+        config=resolver.CONFIG,
+    )
+    fresh, _ = resolver.validate(path)
+    row = fresh["decisions"][0]
+    assert row["input_fingerprint"] != audit["decisions"][0]["input_fingerprint"]
+    assert row["superseded_usage_refs"] == [ref]
+    assert Path(ref["path"]).read_bytes() == before
+    assert row["usage"]["prior"] == audit["usage"]["cumulative"]
+
+
+def test_same_fingerprint_context_tampering_stays_fatal(tmp_path, monkeypatch):
+    _, _, _, _, _, path = sealed_selection(tmp_path, monkeypatch)
+    audit = json.loads(path.read_bytes())
+    inputs = json.loads(Path(audit["inputs_ref"]["path"]).read_bytes())
+    row = audit["decisions"][0]
+    ref = copy.deepcopy(row["attempt_journal_refs"][0])
+    journal = json.loads(Path(ref["path"]).read_bytes())
+    journal["reply_context"]["omitted_source_ids"] = ["forged"]
+    Path(ref["path"]).write_bytes(contract.canonical(journal))
+    ref["sha256"] = contract.sha(Path(ref["path"]).read_bytes())
+    with pytest.raises(ValueError, match="^paper_selection_journal_reply_context$"):
+        contract._validate_journal(
+            ref, row["input_fingerprint"], None, candidate=inputs["candidates"][row["card_id"]]
+        )
+
+
+@pytest.mark.parametrize("source_has_condition", [False, True])
+def test_condition_absence_instruction_and_offline_resolution(source_has_condition):
+    fields = {
+        **FIELDS_VALUE,
+        "effects_and_limits": "接收端可以复用已有块；冻结来源未披露模型名，不能外推到特定模型。",
+    }
+    sources = {"body": SOURCES["body"] + (" Model: Qwen3." if source_has_condition else "")}
+    upstream = old_card(
+        "node_error",
+        [
+            {
+                "issue_id": "model",
+                "issue_type": "condition_missing",
+                "field": "performance",
+                "claim": "模型名缺失",
+            }
+        ],
+    )
+    reply = reply_for(upstream, fields, sources)
+    condition = reply["upstream_resolutions"][1]
+    condition.update(
+        status="still_applicable" if source_has_condition else "resolved_by_reader_evidence",
+        basis="reader_evidence",
+        claim_check_ids=["field:effects_and_limits"],
+        reason="冻结来源写明模型，正文漏写。"
+        if source_has_condition
+        else "冻结来源确实未披露模型，当前效果与局限明确说明，未外推。",
+    )
+    if source_has_condition:
+        reply["upstream_resolutions"][0]["status"] = "still_applicable"
+    model, flash, deep = generator(reply)
+    native = model.resolve_upstream_alerts(
+        "pr", native_review(fields, sources), fields, sources, upstream_card=upstream
+    )
+    prompt = flash.calls[0]["messages"][0]["content"]
+    assert "For condition_missing" in prompt
+    assert "entire frozen source" in " ".join(prompt.split())
+    assert "still_applicable" in prompt
+    assert not deep.calls
+    decision = decide_publication(
+        "pr",
+        receipt_from_native(native, fields, sources, upstream_card=upstream),
+        fields,
+        sources,
+        upstream_card=upstream,
+    )
+    assert (decision.status == "ready") is not source_has_condition
+
+
+def test_cleared_upstream_pending_uses_final_kimi_summary(pipeline, tmp_path):
+    source, archive, _, reader_type = pipeline(escalating=True)
+    flash, deep = FakeClient(), FakeClient(deep=True)
+    flash.trace, deep.trace = Trace(), Trace()
+
+    class Exporter(reader_type, HybridModelGenerator):
+        def __init__(self):
+            HybridModelGenerator.__init__(self, flash, deep)
+            self.payloads = []
+            self.reader_summary_review = reader_type.reader_summary_review
+
+        def confirm_reader_section(self, card_id, title, sources, *, candidate):
+            sid = next(iter(sources))
+            return {
+                "source_sha256": reader_source_hash(sources),
+                "section_id": "request_scheduling",
+                "source_id": sid,
+                "quote": sources[sid],
+                "reason": "原文说明缓存传输。",
+            }
+
+        def summarize_reader(self, entries):
+            self._generate(
+                "summary_day", {"entries": entries}, "daily-summary:bound", require_json=True
+            )
+            return self.summarize(entries)
+
+    model = Exporter()
+    result = run_daily_report(
+        source,
+        tmp_path / "released",
+        model,
+        day=DAY,
+        source_collection_path=archive,
+        direct_reader_writing=True,
+    )
+    manifest = json.loads((result / "manifest.json").read_bytes())
+    assert manifest["upstream_pending_cards"] == 1
+    assert manifest["pending_cards"] == manifest["provisional_locations"] == 0
+    assert model._summary_calls == model._deep_calls == len(deep.calls) == 1
+    assert manifest["summary_mode"] == "publication"
+
+
+@pytest.mark.parametrize(
+    ("display", "source", "accepted"),
+    [
+        ("43 字节", "43 B", True),
+        ("46 字节", "46 B", True),
+        ("43 B", "44 B", False),
+        ("43 B", "43 KB", False),
+        ("70亿参数", "7B parameters", True),
+        ("7 字节", "7B parameters", False),
+    ],
+)
+def test_standalone_bytes_and_billions_match_native(display, source, accepted):
+    from sage_vllm_daily.daily_report.reader_delivery import _validate_display_evidence
+
+    sources = {"body": source}
+    citations = [{"source_id": "body", "quote": source, "start": 0, "end": len(source)}]
+    for validate, error in [
+        (_validate_display_evidence, ReaderReviewProtocol),
+        (gate._claim_validate_display_evidence, gate._claim_ReaderReviewProtocol),
+    ]:
+        if accepted:
+            validate(display, citations, sources)
+        else:
+            with pytest.raises(error, match="number_mismatch"):
+                validate(display, citations, sources)

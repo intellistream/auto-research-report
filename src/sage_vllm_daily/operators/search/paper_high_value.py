@@ -547,7 +547,24 @@ def _screen(
             if path.parent != directory:
                 previous = json.loads(path.read_bytes())
                 if previous["decision"]["card_id"] == cid:
-                    superseded.append(path)
+                    reference = {"path": str(path), "sha256": sha(path.read_bytes())}
+                    # v1 journals did not seal reply_context. Bind one to these
+                    # inputs only when its complete historical fingerprint matches;
+                    # it remains prior usage, never a current-policy judgment.
+                    if "reply_context" not in previous and previous[
+                        "fingerprint"
+                    ] == candidate_fingerprint(
+                        cid,
+                        candidate,
+                        digest(prior),
+                        model_fp,
+                        policy_sha256=LEGACY_KEEP_POLICY_SHA256,
+                    ):
+                        reference.update(
+                            candidate_inputs_ref=input_ref,
+                            candidate_policy_sha256=LEGACY_KEEP_POLICY_SHA256,
+                        )
+                    superseded.append(reference)
         row = screen_one_candidate(
             cid,
             candidate,
@@ -557,9 +574,7 @@ def _screen(
             history=prior,
             decision_policy=decision_policy,
             prior_refs=[{"path": str(path), "sha256": sha(path.read_bytes())} for path in old],
-            superseded_refs=[
-                {"path": str(path), "sha256": sha(path.read_bytes())} for path in superseded
-            ],
+            superseded_refs=superseded,
         )
         journal_refs.extend(row["attempt_journal_refs"] or [row["final_ref"]])
         decisions.append(row)
