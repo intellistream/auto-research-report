@@ -526,6 +526,7 @@ def test_moe_offloading_acl_graph_replay_preserves_unknown_compatibility():
         "queryPlan": plan,
         "papers": [paper],
         "pullRequests": [pr],
+        "evidenceReadings": records,
         "references": [{"id": PAPER_ID}, {"id": PR_ID}],
         "review": receipt,
         "researchSynthesis": {"status": "generated", "review": receipt},

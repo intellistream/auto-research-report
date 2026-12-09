@@ -13,9 +13,10 @@ from test_topic_research_quality import research_report
 
 from sage_vllm_daily.agents.harness import LLMClient, run_structured
 from sage_vllm_daily.config import ModelConfig
-from sage_vllm_daily.topics import evidence_reading, query, query_plan
+from sage_vllm_daily.topics import evidence_reading, query, query_plan, verification
 from sage_vllm_daily.topics.evidence_reading import read_evidence, validate_excerpt_bindings
 from sage_vllm_daily.topics.quality import apply_research_quality, evaluate_research_quality
+from sage_vllm_daily.topics.reports import reader_pr_entries
 from sage_vllm_daily.topics.verification import CitationError, Deadline
 
 QUESTION = "ACL Graph 在卸载推理的过程中存在的问题：动态 shape、固定地址、CPU-NPU offload 与 KV cache offload"
@@ -501,6 +502,179 @@ def test_saved_report_blocks_unread_citations_and_assessments(unread_status, cit
         assert "missing_output" in quality["reasonCodes"]
     for key in ("papers", "pullRequests", "prProgress", "references", "evidenceReadings"):
         assert report[key] == saved[key]
+
+
+def capped_pr_reading_report(*, include_read_pr=True):
+    report = research_report()
+    paper = report["papers"][0]
+    paper["publishedAt"] = "2026-11-21T17:00:00Z"
+    report["pullRequests"] = [
+        {
+            "id": f"pr-audit-{index}",
+            "repository": "vllm-project/vllm",
+            "number": 700 + index,
+            "url": f"https://github.com/vllm-project/vllm/pull/{700 + index}",
+            "title": f"Synthetic inference author material {index}",
+            "summary": "Synthetic author description of KV cache buffer reuse.",
+            "relevance": "direct",
+            "state": "open",
+            "event": "updated",
+            "eventAt": "2026-11-21T17:00:00Z",
+        }
+        for index in range(6)
+    ]
+    report["sources"] = deepcopy([paper, *report["pullRequests"]])
+    report["references"].extend({**row, "kind": "pr"} for row in report["pullRequests"])
+    report["prProgress"] = [
+        {"sourceId": row["id"], "relevance": "direct", "status": "reviewed"}
+        for row in report["pullRequests"]
+    ]
+    report["prCoverage"].update(direct=6)
+    report["prReview"] = {
+        "status": "approved",
+        "approved": True,
+        "issues": [],
+        "supplementQueries": [],
+        "gapAssessments": [],
+        "prAssessments": [
+            {
+                "sourceId": row["id"],
+                "sourceIds": [row["id"]],
+                "verdict": "supported",
+                "relevanceSupported": True,
+                "reason": "Only the corresponding PR author material was assessed.",
+            }
+            for row in report["pullRequests"]
+        ],
+    }
+    selected = evidence_reading._select_sources(
+        report["papers"], report["pullRequests"], report["queryPlan"], []
+    )
+    assert [row["id"] for row in selected] == [paper["id"], *[f"pr-audit-{i}" for i in range(5)]]
+    report["evidenceReadings"] = [fixture.reading(row) for row in selected]
+    assert (
+        validate_excerpt_bindings(
+            report["evidenceReadings"], report["papers"], report["pullRequests"]
+        )
+        == report["evidenceReadings"]
+    )
+    ids = [paper["id"], "pr-audit-0"] if include_read_pr else [paper["id"]]
+    report["abstractSourceIds"] = ids.copy()
+    for row in [
+        *report["sections"],
+        *report["review"]["questionAssessments"],
+        *report["review"]["requirementAssessments"],
+    ]:
+        row["sourceIds"] = ids.copy()
+    return report
+
+
+@pytest.mark.parametrize("include_read_pr", [False, True])
+def test_saved_capped_pr_report_allows_verified_read_sources(include_read_pr):
+    report = capped_pr_reading_report(include_read_pr=include_read_pr)
+    saved = deepcopy(report)
+    quality = evaluate_research_quality(report)
+    assert report == saved
+    assert quality["status"] == "sufficient" and quality["reasonCodes"] == []
+    assert quality["evidence"]["papersRead"] == 1
+    assert quality["questionCoverage"][0]["sourceIds"] == sorted(report["abstractSourceIds"])
+
+
+@pytest.mark.parametrize(
+    "citation_location", ["body", "abstract", "question", "requirement", "all"]
+)
+def test_saved_capped_pr_report_blocks_unselected_pr_everywhere(citation_location):
+    report = capped_pr_reading_report()
+    unselected = "pr-audit-5"
+    assert unselected not in {row["sourceId"] for row in report["evidenceReadings"]}
+    if citation_location in {"body", "all"}:
+        report["sections"][0]["sourceIds"].append(unselected)
+    if citation_location in {"abstract", "all"}:
+        report["abstractSourceIds"].append(unselected)
+    for location, key in (
+        ("question", "questionAssessments"),
+        ("requirement", "requirementAssessments"),
+    ):
+        # Keep body assessments consistent so a different gate cannot hide M3.
+        if citation_location in {location, "body", "all"}:
+            for assessment in report["review"][key]:
+                assessment["sourceIds"].append(unselected)
+    saved = deepcopy(report)
+    quality = evaluate_research_quality(report)
+    assert report == saved
+    apply_research_quality(report)
+    assert report["quality"] == quality
+    for key in (
+        "papers",
+        "pullRequests",
+        "sources",
+        "prProgress",
+        "prCoverage",
+        "references",
+        "evidenceReadings",
+        "prReview",
+    ):
+        assert report[key] == saved[key]
+    assert len(report["sources"]) == len(report["references"]) == 7
+    entries = reader_pr_entries(report)
+    assert [source["id"] for source, _, _ in entries] == [f"pr-audit-{i}" for i in range(6)]
+    assert all(progress["status"] == "reviewed" for _, _, progress in entries)
+    assert entries[-1][0]["summary"] == saved["pullRequests"][-1]["summary"]
+    assert (
+        verification._validate_review(report["prReview"], report, report["sources"])
+        == saved["prReview"]
+    )
+    assert quality["status"] != "sufficient" and quality["reasonCodes"]
+    assert quality["evidence"]["papersRead"] == 1
+    assert all(unselected not in row["sourceIds"] for row in quality["questionCoverage"])
+    if citation_location in {"body", "abstract", "all"}:
+        assert "invalid_citations" in quality["reasonCodes"]
+    if citation_location in {"body", "question", "all"}:
+        assert quality["questionCoverage"][0]["status"] == "unanswered"
+    if citation_location == "requirement":
+        assert "missing_output" in quality["reasonCodes"]
+
+
+@pytest.mark.parametrize("receipt", ["read", "absent", "failed", "skipped", "invalid_quote"])
+def test_saved_pr_receipts_are_verified_without_a_paper_requirement(receipt):
+    report = capped_pr_reading_report()
+    report["papers"] = []
+    report["abstractSourceIds"] = ["pr-audit-0"]
+    for row in [
+        *report["sections"],
+        *report["review"]["questionAssessments"],
+        *report["review"]["requirementAssessments"],
+    ]:
+        row["sourceIds"] = ["pr-audit-0"]
+    record = fixture.reading(report["pullRequests"][0])
+    if receipt in {"failed", "skipped"}:
+        record.update(readStatus=receipt, excerpts=[])
+    elif receipt == "invalid_quote":
+        record["excerpts"][0]["text"] = "This quote does not occur in the PR author material."
+    report["evidenceReadings"] = [] if receipt == "absent" else [record]
+    saved = deepcopy(report)
+    quality = evaluate_research_quality(report, requires_papers=False)
+    assert report == saved
+    assert (quality["status"] == "sufficient") == (receipt == "read")
+    assert bool(quality["reasonCodes"]) == (receipt != "read")
+
+
+@pytest.mark.parametrize("explicit_empty_batch", [False, True])
+@pytest.mark.parametrize("cite_pr", [False, True])
+def test_legacy_reading_receipts_validate_embedded_papers_without_trusting_prs(
+    explicit_empty_batch, cite_pr
+):
+    report = capped_pr_reading_report(include_read_pr=cite_pr)
+    report.pop("evidenceReadings")
+    if explicit_empty_batch:
+        report["evidenceReadings"] = []
+    saved = deepcopy(report)
+    quality = evaluate_research_quality(report)
+    assert report == saved
+    valid_legacy = not explicit_empty_batch and not cite_pr
+    assert (quality["status"] == "sufficient") == valid_legacy
+    assert quality["evidence"]["papersRead"] == (0 if explicit_empty_batch else 1)
+    assert bool(quality["reasonCodes"]) != valid_legacy
 
 
 def test_category_metadata_and_question_relevance_filter_and_rank_candidates():

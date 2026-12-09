@@ -60,7 +60,7 @@ def _prose(row):
     return any(_text(paragraph) for paragraph in row.get("paragraphs", []))
 
 
-def _read_paper_ids(report):
+def _verified_readings(report):
     """Recheck exact slices; metadata flags and receipt counts are not evidence."""
     papers = report.get("papers", [])
     records = report.get("evidenceReadings")
@@ -84,15 +84,8 @@ def _read_paper_ids(report):
     try:
         readings = validate_excerpt_bindings(records, papers, report.get("pullRequests", []))
     except ValueError:
-        return set()
-    paper_ids = {row.get("id") for row in papers}
-    return {
-        row["sourceId"]
-        for row in readings
-        if row["sourceId"] in paper_ids
-        and row["readStatus"] == "read"
-        and row["readDepth"] == "abstract_only"
-    }
+        return []
+    return [row for row in readings if row["readStatus"] == "read"]
 
 
 def _review(report):
@@ -150,22 +143,23 @@ def evaluate_research_quality(report: dict, *, requires_papers: bool = True) -> 
     """
     papers = report.get("papers", [])
     prs = report.get("pullRequests", [])
-    read_papers = _read_paper_ids(report)
+    readings = _verified_readings(report)
+    verified_read_sources = {row["sourceId"] for row in readings}
     paper_ids = {row.get("id") for row in papers}
+    read_papers = {
+        row["sourceId"]
+        for row in readings
+        if row["sourceId"] in paper_ids and row["readDepth"] == "abstract_only"
+    }
     sources = {
         row["id"]: row
         for row in [*papers, *prs]
         if row.get("id") and (_text(row.get("summary")) or _text(row.get("abstract")))
     }
     references = {row["id"] for row in report.get("references", []) if row.get("id")}
-    unread = {
-        row.get("sourceId")
-        for row in report.get("evidenceReadings", [])
-        if row.get("readStatus") != "read"
-    }
-    # Preserve collected PR author material, but never use an explicitly unread
-    # source (or an unverified paper) to bind research prose or assessments.
-    allowed = (sources.keys() & references) - unread - (paper_ids - read_papers)
+    # Collected PR author material stays available for display and PR review;
+    # research prose and assessments require verified readings for every source.
+    allowed = sources.keys() & references & verified_read_sources
     sections = report.get("sections", [])
     cited = {source for section in sections for source in _ids(section)}
     cited.update(report.get("abstractSourceIds", []))
