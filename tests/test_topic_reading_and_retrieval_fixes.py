@@ -9,11 +9,13 @@ from xml.sax.saxutils import escape
 import httpx
 import pytest
 import test_topic_research_synthesis as fixture
+from test_topic_research_quality import research_report
 
 from sage_vllm_daily.agents.harness import LLMClient, run_structured
 from sage_vllm_daily.config import ModelConfig
 from sage_vllm_daily.topics import evidence_reading, query, query_plan
 from sage_vllm_daily.topics.evidence_reading import read_evidence, validate_excerpt_bindings
+from sage_vllm_daily.topics.quality import apply_research_quality, evaluate_research_quality
 from sage_vllm_daily.topics.verification import CitationError, Deadline
 
 QUESTION = "ACL Graph 在卸载推理的过程中存在的问题：动态 shape、固定地址、CPU-NPU offload 与 KV cache offload"
@@ -301,6 +303,206 @@ def atom(entries):
     )
 
 
+SHORT_TOPICS = [
+    ("LLM", "Efficient LLM Inference", "Language model serving.", "cs.LG"),
+    (
+        "inference",
+        "Efficient Inference for Large Language Models",
+        "Inference scheduling for production serving.",
+        "cs.DC",
+    ),
+    ("language model", "Efficient language model inference", "Language models.", "cs.LG"),
+]
+OTHER_TOPICS = [
+    (
+        "database offloading",
+        "Database Offloading to Smart Storage",
+        "We offload SQL operators and joins to storage devices.",
+        "cs.DB",
+    ),
+    (
+        "graph",
+        "Graph algorithms for shortest paths",
+        "Algorithms for computing shortest paths in a graph.",
+        "cs.DS",
+    ),
+    ("consensus", "Raft: A consensus algorithm", "Distributed replicated logs.", "cs.DC"),
+    (
+        "quantization",
+        "Low Bit Quantization for Neural Networks",
+        "Quantization enables efficient neural network execution.",
+        "cs.LG",
+    ),
+]
+
+
+@pytest.mark.parametrize("configured_model", [False, True])
+@pytest.mark.parametrize("topic,title,summary,category", SHORT_TOPICS + OTHER_TOPICS)
+def test_original_short_topics_keep_relevant_computing_papers(
+    configured_model, topic, title, summary, category
+):
+    with LLMClient(
+        ModelConfig(base_url="https://model.example/v1", model="fixture-model"),
+        transport=httpx.MockTransport(lambda _: pytest.fail("Short plans need no model call")),
+        api_key="public-fixture-key",
+    ) as model:
+        plan = query_plan.build_query_plan(topic, model if configured_model else None)
+    entry = ("2612.10006", title, summary, category)
+    with httpx.Client(transport=httpx.MockTransport(lambda _: atom([entry]))) as client:
+        papers, coverage = query._search_papers(
+            client, plan.recentPaperQueries[0], START, NOW, Deadline(), query_plan=plan
+        )
+    assert [paper["id"] for paper in papers] == ["arxiv-2612.10006"]
+    assert papers[0]["relevanceScore"] > 0
+    assert coverage["returned"] == 1
+
+
+@pytest.mark.parametrize("topic,title,summary,category", SHORT_TOPICS)
+def test_short_inference_topics_have_bounded_zero_paper_supplements(
+    topic, title, summary, category
+):
+    specs = query_plan.build_zero_paper_fallback_queries(query_plan.build_query_plan(topic))
+    assert 1 <= len(specs) <= 2
+    for spec in specs:
+        terms = {term.casefold() for group in spec.groups for term in group}
+        assert topic.casefold() in terms
+        assert len(terms) > 1
+        assert "cat:cs.*" in query_plan.compile_arxiv_query(spec)
+
+
+@pytest.mark.parametrize("topic,title,summary,category", OTHER_TOPICS)
+def test_non_inference_supplements_keep_the_original_domain(topic, title, summary, category):
+    specs = query_plan.build_zero_paper_fallback_queries(query_plan.build_query_plan(topic))
+    assert 1 <= len(specs) <= 2
+    for spec in specs:
+        terms = {term.casefold() for group in spec.groups for term in group}
+        assert topic.casefold() in terms
+        assert not terms & {term.casefold() for term in query_plan.SYSTEM_ANCHORS}
+        assert not terms & {"graph capture", "graph execution", "cuda graph", "acl graph"}
+        assert "cat:cs.*" in query_plan.compile_arxiv_query(spec)
+
+
+@pytest.mark.parametrize(
+    "intent",
+    [
+        "ACL Graph",
+        "aclgraph",
+        "Ascend",
+        "vLLM",
+        "KV cache",
+        "CUDA graph",
+        "LLM",
+        "language model",
+        "prefill",
+        "decode",
+        "serving",
+        "推理",
+    ],
+)
+@pytest.mark.parametrize("intent_in_concepts", [False, True])
+def test_explicit_inference_intent_keeps_system_anchors(intent, intent_in_concepts):
+    plan = query_plan.build_query_plan("offload")
+    if intent_in_concepts:
+        plan = plan.model_copy(
+            update={
+                "originalQuery": "graph offloading",
+                "concepts": [
+                    query_plan.Concept(
+                        id="c1",
+                        label="Mechanism",
+                        terms=["inference" if intent == "推理" else intent, "offload"],
+                    )
+                ],
+            }
+        )
+    else:
+        plan = plan.model_copy(update={"originalQuery": f"{intent} offloading"})
+    specs = query_plan.build_zero_paper_fallback_queries(plan)
+    assert specs
+    assert all(spec.groups[-1] == list(query_plan.SYSTEM_ANCHORS) for spec in specs)
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        *NEGATIVES,
+        (
+            "2612.10005",
+            "Database graph query offload",
+            "We offload SQL graph traversal to storage devices.",
+            "cs.DB",
+        ),
+    ],
+)
+def test_acl_graph_still_rejects_cross_domain_and_sql_negatives(entry):
+    with httpx.Client(transport=httpx.MockTransport(lambda _: atom([entry]))) as client:
+        papers, _ = query._search_papers(
+            client, ["graph", "offload"], START, NOW, Deadline(), query_plan=graph_plan()
+        )
+    assert papers == []
+
+
+def mixed_reading_report(unread_status):
+    report = research_report()
+    unread = {**deepcopy(report["papers"][0]), "id": "paper-unread", "sourceId": "paper-unread"}
+    report["papers"].append(unread)
+    report["references"].append({**unread, "kind": "paper"})
+    report["evidenceReadings"] = [
+        fixture.reading(report["papers"][0]),
+        {
+            **fixture.reading(unread),
+            "readStatus": unread_status,
+            "excerpts": [],
+            "reasonCode": "quote_not_found_in_source",
+        },
+    ]
+    return report
+
+
+@pytest.mark.parametrize("unread_status", ["failed", "skipped"])
+def test_saved_mixed_report_passes_when_only_read_evidence_is_cited(unread_status):
+    report = mixed_reading_report(unread_status)
+    saved = deepcopy(report)
+    quality = evaluate_research_quality(report)
+    assert quality["status"] == "sufficient" and quality["reasonCodes"] == []
+    assert quality["evidence"]["papersRead"] == 1
+    assert quality["questionCoverage"][0]["sourceIds"] == [report["papers"][0]["id"]]
+    assert report == saved
+
+
+@pytest.mark.parametrize("unread_status", ["failed", "skipped"])
+@pytest.mark.parametrize(
+    "citation_location", ["body", "abstract", "question", "requirement", "all"]
+)
+def test_saved_report_blocks_unread_citations_and_assessments(unread_status, citation_location):
+    report = mixed_reading_report(unread_status)
+    if citation_location in {"body", "all"}:
+        report["sections"][0]["sourceIds"].append("paper-unread")
+    if citation_location in {"abstract", "all"}:
+        report["abstractSourceIds"].append("paper-unread")
+    for location, key in (
+        ("question", "questionAssessments"),
+        ("requirement", "requirementAssessments"),
+    ):
+        if citation_location in {location, "all"}:
+            for assessment in report["review"][key]:
+                assessment["sourceIds"].append("paper-unread")
+    saved = deepcopy(report)
+    apply_research_quality(report)
+    quality = report["quality"]
+    assert quality["status"] != "sufficient" and quality["reasonCodes"]
+    assert quality["evidence"]["papersRead"] == 1
+    assert all("paper-unread" not in row["sourceIds"] for row in quality["questionCoverage"])
+    if citation_location in {"body", "abstract", "all"}:
+        assert "invalid_citations" in quality["reasonCodes"]
+    if citation_location in {"question", "all"}:
+        assert quality["questionCoverage"][0]["status"] == "unanswered"
+    if citation_location == "requirement":
+        assert "missing_output" in quality["reasonCodes"]
+    for key in ("papers", "pullRequests", "prProgress", "references", "evidenceReadings"):
+        assert report[key] == saved[key]
+
+
 def test_category_metadata_and_question_relevance_filter_and_rank_candidates():
     entries = [
         *NEGATIVES,
@@ -382,8 +584,9 @@ def test_irrelevant_candidates_never_stop_supplements_or_reach_reading(
 
 
 @pytest.mark.parametrize("transport_failure", [False, True])
+@pytest.mark.parametrize("saturated", [False, True])
 def test_seven_model_receipts_distinguish_local_binding_failure_from_model_failure(
-    monkeypatch, transport_failure
+    monkeypatch, transport_failure, saturated
 ):
     def prior_stages(self):
         self.plan = query_plan.build_query_plan("ACL Graph")
@@ -426,17 +629,26 @@ def test_seven_model_receipts_distinguish_local_binding_failure_from_model_failu
             model=model,
             transport=httpx.MockTransport(lambda _: pytest.fail("No real sources")),
         )
-    process, quality = report["researchProcess"], report["quality"]
+    if saturated:
+        report["coverage"]["sources"].append({"status": "unavailable"})
+        report["paperReview"] = {"status": "unavailable"}
+        report["researchSynthesis"]["evidenceSynthesisStatus"] = "budget_exhausted"
+        report["taxonomy"] = [{"sourceIds": ["unknown-source"]}]
+    process, quality = report["researchProcess"], evaluate_research_quality(report)
     assert process["model_attempts"] == len(process["modelCalls"]) == 7
     assert quality["status"] == "unavailable" and quality["bodyProduced"] is False
     assert quality["evidence"]["papersRead"] == 0
     assert "research_draft" not in process["completedStages"]
+    assert len(quality["reasonCodes"]) >= (12 if saturated else 9)
+    # Website consumer contract: MAX_QUALITY_ISSUES=8 keeps only this prefix.
+    website_reason_codes = quality["reasonCodes"][:8]
+    assert "no_papers_read" in website_reason_codes
     if transport_failure:
-        assert "model_unavailable" in quality["reasonCodes"]
+        assert "model_unavailable" in website_reason_codes
     else:
         assert all(call["status"] == "validated" for call in process["modelCalls"])
-        assert "evidence_binding_failed" in quality["reasonCodes"]
-        assert "synthesis_skipped_no_verified_evidence" in quality["reasonCodes"]
+        assert "evidence_binding_failed" in website_reason_codes
+        assert "synthesis_skipped_no_verified_evidence" in website_reason_codes
         assert "model_unavailable" not in quality["reasonCodes"]
 
 

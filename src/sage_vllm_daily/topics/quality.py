@@ -31,6 +31,16 @@ _REASONS = {
     "evidence_binding_failed": "模型返回的证据未通过本地原文绑定校验，不能用于研究结论。",
     "synthesis_skipped_no_verified_evidence": "没有可验证的已读证据，正文综合未发起。",
 }
+# Consumers retain only the first eight issues. Keep causes ahead of symptoms.
+_REASON_PRIORITY = (
+    "model_unavailable",
+    "evidence_binding_failed",
+    "synthesis_skipped_no_verified_evidence",
+    "no_papers_read",
+    "budget_exhausted",
+    "source_unavailable",
+    "no_papers",
+)
 
 
 def _text(value):
@@ -148,7 +158,14 @@ def evaluate_research_quality(report: dict, *, requires_papers: bool = True) -> 
         if row.get("id") and (_text(row.get("summary")) or _text(row.get("abstract")))
     }
     references = {row["id"] for row in report.get("references", []) if row.get("id")}
-    allowed = sources.keys() & references
+    unread = {
+        row.get("sourceId")
+        for row in report.get("evidenceReadings", [])
+        if row.get("readStatus") != "read"
+    }
+    # Preserve collected PR author material, but never use an explicitly unread
+    # source (or an unverified paper) to bind research prose or assessments.
+    allowed = (sources.keys() & references) - unread - (paper_ids - read_papers)
     sections = report.get("sections", [])
     cited = {source for section in sections for source in _ids(section)}
     cited.update(report.get("abstractSourceIds", []))
@@ -374,7 +391,8 @@ def evaluate_research_quality(report: dict, *, requires_papers: bool = True) -> 
             "relatedSources": len(related),
         },
         "missingRequirements": missing,
-        "reasonCodes": list(dict.fromkeys(reasons)),
+        "reasonCodes": [code for code in _REASON_PRIORITY if code in reasons]
+        + [code for code in dict.fromkeys(reasons) if code not in _REASON_PRIORITY],
         "nextActions": actions,
     }
 

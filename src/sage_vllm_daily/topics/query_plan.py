@@ -275,17 +275,57 @@ def compile_github_query(repository, terms, start, end):
     return f"{text} in:title,body is:public {build_query(repository, 'updated', start, end, exclusive=False)}"
 
 
+def has_inference_system_intent(plan: QueryPlanV1) -> bool:
+    """Graph/offload alone also describe algorithms, databases and other domains."""
+    text = " ".join([plan.originalQuery, *(term for c in plan.concepts for term in c.terms)])
+    return bool(
+        re.search(
+            r"\b(?:acl\s*graph|ascend|vllm|cuda[\s-]*graph|kv[\s-]*cache|llms?|"
+            r"(?:large[\s-]+)?language[\s-]+models?|inference|prefill|decod(?:e|ing)|"
+            r"serving|moe|expert[\s-]+offload(?:ing)?|weight[\s-]+offload(?:ing)?)\b|推理",
+            text,
+            re.I,
+        )
+    )
+
+
+def short_topic_term(plan: QueryPlanV1) -> str:
+    """A short original topic remains meaningful even if its words are generic."""
+    query = plan.originalQuery
+    return safe_term(query) if query.isascii() and 1 <= len(query.split()) <= 4 else ""
+
+
 def build_zero_paper_fallback_queries(plan: QueryPlanV1) -> list[PaperQuery]:
-    """Broaden mechanisms without losing their inference-system context."""
+    """Broaden within the user's domain; add system anchors only for that intent."""
     if not plan.concepts:
         return []
     text = " ".join([plan.originalQuery, *(term for c in plan.concepts for term in c.terms)])
-    mechanisms = []
-    if re.search(r"graph|静态图", text, re.I):
+    topic = short_topic_term(plan)
+    system_question = has_inference_system_intent(plan)
+    if not system_question:
+        group = [topic] if topic else [term for c in plan.concepts for term in c.terms]
+        group = list(
+            dict.fromkeys(
+                term
+                for term in group
+                if any(word.casefold() not in GENERIC_PAPER_WORDS for word in term.split())
+            )
+        )[:5]
+        if topic.casefold() == "graph":
+            group = [topic, "graph algorithms", "graph theory"]
+        if not group:
+            return []
+        # Keep a domain-qualified offload topic while relaxing the word form.
+        if topic and re.search(r"\boffloading\b", topic, re.I):
+            group.append(re.sub(r"\boffloading\b", "offload", topic, flags=re.I))
+        mechanisms = [group]
+    else:
+        mechanisms = []
+    if system_question and re.search(r"graph|静态图", text, re.I):
         mechanisms.append(
             ["graph capture", "graph execution", "CUDA graph", "ACL Graph", "aclgraph"]
         )
-    if re.search(r"offload|卸载", text, re.I):
+    if system_question and re.search(r"offload|卸载", text, re.I):
         mechanisms.append(
             ["offload", "offloading", "KV cache offload", "weight offload", "CPU NPU offload"]
         )
@@ -295,7 +335,8 @@ def build_zero_paper_fallback_queries(plan: QueryPlanV1) -> list[PaperQuery]:
                 term
                 for concept in plan.concepts
                 for term in concept.terms
-                if any(word.casefold() not in GENERIC_PAPER_WORDS for word in term.split())
+                if term.casefold() == topic.casefold()
+                or any(word.casefold() not in GENERIC_PAPER_WORDS for word in term.split())
             )
         )[:5]
         if not group:
@@ -305,7 +346,8 @@ def build_zero_paper_fallback_queries(plan: QueryPlanV1) -> list[PaperQuery]:
         PaperQuery(
             id=f"zero-paper-{i + 1}",
             conceptIds=[concept.id for concept in plan.concepts],
-            groups=[mechanisms[min(i, len(mechanisms) - 1)], list(SYSTEM_ANCHORS)],
+            groups=[mechanisms[min(i, len(mechanisms) - 1)]]
+            + ([list(SYSTEM_ANCHORS)] if system_question else []),
         )
         for i in range(2)
     ]

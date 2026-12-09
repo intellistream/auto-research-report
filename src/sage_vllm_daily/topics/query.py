@@ -40,7 +40,9 @@ from .query_plan import (
     build_zero_paper_fallback_queries,
     compile_arxiv_query,
     compile_github_query,
+    has_inference_system_intent,
     safe_term,
+    short_topic_term,
 )
 
 # Preserve the public prompt import after moving planning into query_plan.
@@ -362,6 +364,8 @@ def _paper_relevance(row, plan):
         return 0
     concepts = [concept.terms for concept in plan.concepts]
     question = plan.originalQuery + " " + " ".join(term for group in concepts for term in group)
+    system_question = has_inference_system_intent(plan)
+    topic = short_topic_term(plan).casefold()
     # Include portable mechanisms even when the planner supplied only platform
     # synonyms. These are also used by the zero-paper searches.
     for pattern, terms in (
@@ -383,15 +387,8 @@ def _paper_relevance(row, plan):
         ),
         (r"kv[\s-]*cache|键值缓存", ["KV cache", "key value cache"]),
     ):
-        if re.search(pattern, question, re.I):
+        if system_question and re.search(pattern, question, re.I):
             concepts.append(terms)
-    system_question = bool(
-        re.search(
-            r"offload|inference|llm|language.model|serving|prefill|decod|kv.cache|cuda|acl.?graph|ascend|卸载|推理",
-            question,
-            re.I,
-        )
-    )
     if system_question and not _matches(
         text,
         [
@@ -415,7 +412,8 @@ def _paper_relevance(row, plan):
         specific = [
             term
             for term in group
-            if any(word.casefold() not in GENERIC_PAPER_WORDS for word in term.split())
+            if term.casefold() == topic
+            or any(word.casefold() not in GENERIC_PAPER_WORDS for word in term.split())
         ]
         score += max(
             (
