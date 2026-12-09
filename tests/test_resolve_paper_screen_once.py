@@ -45,6 +45,7 @@ LEGACY_FAILED_REASON = "模型回复或逐字来源绑定未通过，保留原�
 def legacy_pending_journal(tmp_path, monkeypatch, *, no_material=True, day="2026-12-07"):
     path = original(tmp_path, monkeypatch, missing=(0,) if no_material else (), day=day)
     audit, inputs = validate(path)
+    audit.pop("review_checklist", None)  # Historical /1 archives predate this optional field.
     row = audit["decisions"][0]
     ref = row["attempt_journal_refs"][0]
     journal_path = Path(ref["path"])
@@ -621,6 +622,8 @@ def model(monkeypatch, replies=None):
             else "pending"
             if kind == "pending"
             else "keep",
+            "domain_relevant": True,
+            "domain_reason": "合成协议测试：大模型推理缓存机制。",
             "impact": "local" if kind == "exclude" else "material",
             "support": "insufficient" if kind == "omitted" else "direct",
             "novelty": "independent",
@@ -1647,6 +1650,8 @@ def test_scientific_citation_guards_remain_strict(case):
     }
     row = {
         "status": "keep",
+        "domain_relevant": True,
+        "domain_reason": "合成协议测试：大模型推理缓存机制。",
         "impact": "material",
         "support": "direct",
         "novelty": "independent",

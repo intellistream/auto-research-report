@@ -6,6 +6,8 @@ Call validate_coverage_files on the full run archive, not a three-file web bundl
 
 import hashlib
 import json
+import math
+import os
 import re
 import runpy
 import sys
@@ -25,6 +27,69 @@ class CoverageError(ValueError):
 def _require(condition, message):
     if not condition:
         raise CoverageError(message)
+
+
+def completion_ready(decided, total):
+    try:
+        minimum = float(os.environ.get("SAGE_DAILY_MIN_COMPLETION_RATIO", "0.85"))
+    except ValueError:
+        raise CoverageError("Invalid completion minimum") from None
+    _require(math.isfinite(minimum) and 0 < minimum <= 1, "Invalid completion minimum")
+    _require(
+        type(decided) is int and type(total) is int and 0 <= decided <= total,
+        "Invalid completion counts",
+    )
+    return total > 0 and decided / total >= minimum
+
+
+def selection_ready(audit):
+    total = len(audit["eligible_card_ids"])
+    ready = completion_ready(total - len(audit["pending_card_ids"]), total)
+    return ready if total else True
+
+
+def reviewable_draft(manifest):
+    """A sealed, honest review checklist permits delivery, never automatic publishing."""
+    readiness = manifest.get("automation_readiness", {})
+    checklist = manifest.get("review_checklist", [])
+    publication = manifest.get("publication_decision", {})
+    groups = [
+        publication.get(key, [])
+        for key in ("ready_items", "expert_required_items", "retryable_items", "blocked_items")
+    ]
+    if not all(isinstance(rows, list) for rows in groups) or not isinstance(readiness, dict):
+        return False
+    ids = [row.get("item_id") for rows in groups for row in rows if isinstance(row, dict)]
+    ready = {row.get("item_id") for row in groups[0] if isinstance(row, dict)}
+    if (
+        len(ids) != sum(map(len, groups))
+        or len(ids) != len(set(ids))
+        or readiness.get("total") != len(ids)
+        or readiness.get("decided") != len(ready)
+    ):
+        return False
+    return (
+        bool(checklist)
+        and isinstance(checklist, list)
+        and all(
+            isinstance(row, dict)
+            and row.get("status") == "needs_review"
+            and isinstance(row.get("card_id"), str)
+            and row["card_id"]
+            and isinstance(row.get("reason"), str)
+            and row["reason"]
+            for row in checklist
+        )
+        and manifest.get("publication_ready") is False
+        and manifest.get("review_status") == "needs_review"
+        and completion_ready(readiness.get("decided", 0), readiness.get("total", 0))
+    )
+
+
+def _pending_review(manifest, *identities):
+    return reviewable_draft(manifest) and any(
+        row["card_id"] in identities for row in manifest["review_checklist"]
+    )
 
 
 def _sha(raw):
@@ -189,13 +254,19 @@ def validate_candidate_coverage(
         "Outcomes must cover every confirmed ledger candidate exactly once",
     )
     _require(
-        all(row.get("status") in {"included", "excluded"} for row in outcomes),
+        all(row.get("status") in {"included", "excluded", "pending"} for row in outcomes),
         "Pending or unknown outcome remains",
     )
     included = {
         identity for identity, row in zip(outcome_ids, outcomes) if row["status"] == "included"
     }
-    excluded = set(outcome_ids) - included
+    pending = {
+        identity for identity, row in zip(outcome_ids, outcomes) if row["status"] == "pending"
+    }
+    excluded = set(outcome_ids) - included - pending
+    _require(
+        not pending or reviewable_draft(manifest), "Pending candidates lack a reviewable draft"
+    )
     records = collection.get("records", [])
     record_ids = [row["record_id"] for row in records]
     actual = _unique(list(report_ids), "report identity")
@@ -206,8 +277,8 @@ def validate_candidate_coverage(
     )
     selected = {identity for identity, row in decisions.items() if row.get("status") == "selected"}
     _require(
-        actual
-        == included
+        actual == included
+        and included | pending
         == _unique(record_ids, "collection record identity")
         == selected
         == retained,
@@ -230,7 +301,7 @@ def validate_candidate_coverage(
             )
             receipts[identity] = receipt
     _require(
-        _unique(requested, "selected request identity") == included,
+        _unique(requested, "selected request identity") == included | pending,
         "Collection request selects a different report scope",
     )
     _require(set(receipts) == set(by_id), "Screening receipts do not cover the complete ledger")
@@ -257,13 +328,18 @@ def validate_candidate_coverage(
             )
         else:
             _require(decision is None, "Unplanned screening exclusion gained a shortlist decision")
-        if identity in included:
+        if identity in included | pending:
             _require(
                 shortlist is not None
                 and shortlist.get("status") == "selected"
                 and not candidate.get("exclusion_reason"),
                 "Included candidate is not finally selected",
             )
+            if identity in pending:
+                _require(
+                    _pending_review(manifest, identity, candidate.get("event_id")),
+                    "Pending candidate is absent from the review checklist",
+                )
             continue
         _require(
             receipt.get("outcome") == "judged"
@@ -308,7 +384,7 @@ def validate_candidate_coverage(
     coverage = {
         "total": len(confirmed),
         "included": len(included),
-        "pending": 0,
+        "pending": len(pending),
         "excluded": len(excluded),
     }
     _require(
@@ -318,7 +394,8 @@ def validate_candidate_coverage(
         "Native coverage counts disagree with the identity reconciliation",
     )
     _require(
-        type(manifest.get("pending_cards")) is int and manifest["pending_cards"] == 0,
+        type(manifest.get("pending_cards")) is int
+        and (manifest["pending_cards"] == 0 or reviewable_draft(manifest)),
         "Pending cards remain",
     )
     return {
@@ -2353,6 +2430,7 @@ def _paper_coverage(
     manifest,
     publication_selection=None,
     publication_decisions=None,
+    analysis_failed_ids=(),
 ):
     request, records = collection["request"], {}
     window = request["window"]
@@ -2398,7 +2476,10 @@ def _paper_coverage(
         and outcome[0].get("useful_records") == len(records),
         "arXiv collection is incomplete",
     )
-    _require(not manifest.get("pending_papers"), "Pending paper remains in the native report")
+    _require(
+        not manifest.get("pending_papers") or reviewable_draft(manifest),
+        "Pending paper remains in the native report",
+    )
     native = {}
     for card in cards:
         event = card.get("event", {})
@@ -2426,8 +2507,7 @@ def _paper_coverage(
         _require(set(native) == set(records), "Collected paper has no native decision")
     else:
         _require(
-            publication_selection["status"] == "complete"
-            and not publication_selection["pending_card_ids"]
+            selection_ready(publication_selection)
             and set(publication_selection["archive_paper_ids"]) == set(records),
             "Paper publication selection does not cover the complete archive",
         )
@@ -2436,17 +2516,48 @@ def _paper_coverage(
             _require(set(native) == set(records), "Recovery must retain every original paper Card")
         else:
             _require(
-                set(native) == selected_for_publication,
+                set(native) | set(analysis_failed_ids) == selected_for_publication,
                 "Screened native papers differ from the retained selection",
             )
         _require(
-            selected_for_publication <= set(native),
+            selected_for_publication <= set(native) | set(analysis_failed_ids),
             "Selected paper has no native decision",
         )
     included, excluded = set(), set()
     relevance_excluded = set()
-    publication_excluded = set(records) - set(native)
+    screen_pending = (
+        set(publication_selection["pending_card_ids"]) if publication_selection else set()
+    )
+    _require(
+        all(_pending_review(manifest, identity) for identity in screen_pending),
+        "Pending paper screen lacks review checklist entries",
+    )
+    publication_excluded = set(records) - set(native) - screen_pending
+    pending = set(screen_pending) | set(analysis_failed_ids)
+    _require(
+        set(analysis_failed_ids) <= set(records) and not set(analysis_failed_ids) & set(native),
+        "Invalid failed analysis identity",
+    )
+    _require(
+        all(_pending_review(manifest, identity) for identity in analysis_failed_ids),
+        "Failed paper analysis lacks a review checklist entry",
+    )
+    publication_excluded -= set(analysis_failed_ids)
     for identity, card in native.items():
+        if identity in screen_pending:
+            _require(identity not in report, "Pending screen paper was published")
+            continue
+        if selected_for_publication is not None and identity not in selected_for_publication:
+            excluded.add(identity)
+            publication_excluded.add(identity)
+            continue
+        if (
+            identity not in report
+            and (selected_for_publication is None or identity in selected_for_publication)
+            and _pending_review(manifest, identity)
+        ):
+            pending.add(identity)
+            continue
         analysis = card.get("analysis", {})
         relevant = analysis.get("relevant")
         resolved_reader = (
@@ -2484,6 +2595,9 @@ def _paper_coverage(
             excluded.add(identity)
             publication_excluded.add(identity)
             continue
+        if identity not in report and _pending_review(manifest, identity):
+            pending.add(identity)
+            continue
         classification = card.get("report_section") or {}
         _require(
             identity in report
@@ -2503,14 +2617,15 @@ def _paper_coverage(
     excluded.update(publication_excluded)
     delivery_ids = {identity for identity in deliveries if identity.startswith("arxiv:")}
     _require(
-        included == set(report) == delivery_ids, "Published and native paper identities differ"
+        included == set(report) and included <= delivery_ids <= included | pending,
+        "Published and native paper identities differ",
     )
     result = {
         "paper_counts": {
             "total": len(records),
             "included": len(included),
             "excluded": len(excluded),
-            "pending": 0,
+            "pending": len(pending),
         },
         "paper_ids": sorted(included),
         "paper_excluded_ids": sorted(excluded),
@@ -2524,7 +2639,7 @@ def _paper_coverage(
             "screen_excluded": len(publication_selection["excluded_card_ids"]),
             "publication_excluded": len(publication_excluded),
             "relevance_excluded": len(relevance_excluded),
-            "pending": 0,
+            "pending": len(pending),
         }
         result["paper_publication_excluded_ids"] = sorted(publication_excluded)
         result["paper_relevance_excluded_ids"] = sorted(relevance_excluded)
@@ -2715,6 +2830,7 @@ def validate_coverage_files(report_dir, day_root, collection_dir, *, generator_s
             json.loads(line) for line in paper_files["cards.jsonl"].splitlines() if line.strip()
         ]
         publication_selection = None
+        analysis_failed_ids = set()
         selection_name = "paper-selection.json"
         has_selection = selection_name in artifacts
         _require(
@@ -2739,13 +2855,29 @@ def validate_coverage_files(report_dir, day_root, collection_dir, *, generator_s
                 "Paper selection validator source is missing or unsafe",
             )
             try:
-                validator = runpy.run_path(str(contract))["validate_selection"]
+                contract_tools = runpy.run_path(str(contract))
+                validator = contract_tools["validate_selection"]
+                failure_proof = None
+                if "paper-failure-coverage.json" in artifacts:
+                    failure_raw = _read_verified(
+                        report_dir, "paper-failure-coverage.json", artifacts
+                    )
+                    blobs["paper-failure-coverage.json"] = failure_raw
+                    failure_proof = json.loads(failure_raw)
+                    analysis_failed_ids = contract_tools["validate_analysis_failure_coverage"](
+                        failure_proof,
+                        report_dir / "cards.jsonl",
+                        day=report["day"],
+                        collection_path=collection_dir,
+                        selection_sha256=manifest["paper_selection_sha256"],
+                    )
                 publication_selection = validator(
                     report_dir / selection_name,
                     report_dir / "cards.jsonl",
                     day=report["day"],
                     collection_path=collection_dir,
                     source_snapshot_replay=paper_selection_source_replay(source),
+                    coverage_disposition=failure_proof,
                 )
             except (OSError, ValueError, KeyError, TypeError) as error:
                 raise CoverageError("Paper publication selection validation failed") from error
@@ -2782,6 +2914,7 @@ def validate_coverage_files(report_dir, day_root, collection_dir, *, generator_s
             manifest,
             publication_selection,
             publication_decisions,
+            analysis_failed_ids,
         )
         blobs.update(paper_files)
     pr_collection = (

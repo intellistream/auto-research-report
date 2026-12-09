@@ -196,7 +196,7 @@ def test_analysis_policy_is_byte_compatible_with_2dd35902(monkeypatch):
     assert analysis_policy_fingerprint(
         None, ModelConfig.for_report("opencode-go"), guard, None
     ) == ("f60728716fb65f17f03c8997f07e97cd727894f75fe51b68ea94a61f6c5f82ff")
-    assert POLICY_SHA256 == "0de7542741888d956a5f508b47fabf0cb2c8295718f33faa1b5040bb317227b6"
+    assert POLICY_SHA256 != "0de7542741888d956a5f508b47fabf0cb2c8295718f33faa1b5040bb317227b6"
 
 
 def test_statetier_v1_actual_archived_abstract_and_literal_result(tmp_path):

@@ -14,6 +14,7 @@ from sage_vllm_daily.contracts.paper_screening import (
     bound_card_sources,
     canonical,
     digest,
+    domain_assessment,
     paper_identity,
     sha,
     source_digest,
@@ -227,7 +228,13 @@ def candidates(
         )
         material_usage = {"http_requests": 0}
         material_error = None
-        if mode == "normal" and not proofs:
+        off_domain = (
+            domain_assessment({"title": event["title"], "sources": source, "source_kinds": kinds})[
+                "domain_relevant"
+            ]
+            is False
+        )
+        if mode == "normal" and not proofs and not off_domain:
             try:
                 proofs, material_usage = _lookup(
                     event, state_root / "sources" / digest([cid, event["title"]]), title_normalizer

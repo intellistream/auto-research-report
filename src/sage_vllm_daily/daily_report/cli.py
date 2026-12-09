@@ -437,7 +437,10 @@ def run_command(args):
                     **evidence_options,
                 )
                 selection = json.loads(paper_selection.read_bytes())
-                if paper_only or selection["status"] != "complete":
+                from sage_vllm_daily.contracts.paper_screening import selection_readiness
+
+                can_continue = selection_readiness(selection)["can_continue"]
+                if paper_only or not can_continue:
                     print(
                         json.dumps(
                             {
@@ -456,7 +459,7 @@ def run_command(args):
                             ensure_ascii=False,
                         )
                     )
-                    return 0 if selection["status"] == "complete" else 2
+                    return 0 if can_continue else 2
             with ExitStack() as stack:
                 generator = report_generator(
                     stack,

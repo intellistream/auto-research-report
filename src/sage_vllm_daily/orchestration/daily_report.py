@@ -170,6 +170,13 @@ def run_daily_report(
     isolate_reader_failures=False,
 ):
     """No overwrite, no heuristic fallback, no publishing; failures end explicitly."""
+    from sage_vllm_daily.contracts.paper_screening import (
+        POLICY_SHA256,
+        completion_readiness,
+        selection_readiness,
+    )
+
+    completion_readiness(0, 0)  # Validate configuration before any model work.
     output = Path(output)
     if bind_output := getattr(generator, "_bind_overview_output", None):
         bind_output(output)
@@ -390,6 +397,8 @@ def run_daily_report(
         ):
             raise ValueError("Direct paper writing requires the complete paper archive for the day")
         if direct_reader_writing and originals is not None:
+            if not source_collection.records and not originals:
+                raise ReportCheckFailed("no_valid_material", {"collection_records": 0})
             paper_versions = {
                 (record.metadata.identifier, record.metadata.version)
                 for record in source_collection.records
@@ -552,6 +561,7 @@ def run_daily_report(
                         day=day,
                         collection_path=source_collection_path,
                     )
+                    write_json(output / "paper-failure-coverage.json", paper_coverage)
                 paper_selection = validate_selection(
                     selection_path,
                     input_path,
@@ -563,8 +573,30 @@ def run_daily_report(
                     ),
                     coverage_disposition=paper_coverage,
                 )
-                if paper_selection["status"] != "complete" or paper_selection["pending_card_ids"]:
-                    raise ValueError("Pending high-value paper decisions cannot be published")
+                if paper_selection.get("policy_sha256", POLICY_SHA256) != POLICY_SHA256:
+                    raise ValueError("Paper selection requires the current domain policy")
+                if any(
+                    row.get("decision_policy_sha256", POLICY_SHA256) != POLICY_SHA256
+                    for row in paper_selection.get("decisions", [])
+                ):
+                    raise ValueError(
+                        "Paper selection contains decisions requiring domain rescreening"
+                    )
+                if not selection_readiness(paper_selection)["can_continue"]:
+                    raise ValueError("Paper selection completion is below the configured minimum")
+                manifest["paper_screen_readiness"] = selection_readiness(paper_selection)
+                manifest["paper_screen_pending"] = len(paper_selection["pending_card_ids"])
+                manifest["review_checklist"] = [
+                    {
+                        "card_id": row["card_id"],
+                        "stage": "paper_screen",
+                        "status": "needs_review",
+                        "reason": row["reason"],
+                        "boundary": row["boundary"],
+                    }
+                    for row in paper_selection.get("decisions", [])
+                    if row["status"] == "pending"
+                ]
                 if selection_path.read_bytes() != selection_raw:
                     raise ValueError("Paper selection changed while loading")
                 if (
@@ -584,7 +616,7 @@ def run_daily_report(
                     "eligible": len(paper_selection["eligible_card_ids"]),
                     "selected": len(paper_selection["selected_card_ids"]),
                     "excluded": len(paper_selection["excluded_card_ids"]),
-                    "pending": 0,
+                    "pending": len(paper_selection["pending_card_ids"]),
                 }
                 manifest["checks"]["paper_high_value_selection"] = "passed"
                 responses["paper_selection_sha256"] = selection_digest
@@ -1181,6 +1213,12 @@ def run_daily_report(
                     },
                 )
                 manifest["publication_decision"] = initial_publication.model_dump(mode="json")
+                reader_readiness = completion_readiness(
+                    len(initial_publication.ready_items),
+                    len(initial_publication.ready_items) + len(initial_publication.missing_items),
+                )
+                if initial_publication.missing_items and reader_readiness["can_continue"]:
+                    isolate_reader_failures = True
                 write_json(output / "publication-decisions.json", manifest["publication_decision"])
                 write_json(
                     output / "reader-receipts.json",
@@ -1480,8 +1518,10 @@ def run_daily_report(
                     for status in ("included", "pending", "excluded")
                 },
             }
-            manifest["pending_cards"] = manifest["candidate_coverage"]["pending"] + manifest.get(
-                "pending_papers", 0
+            manifest["pending_cards"] = (
+                manifest["candidate_coverage"]["pending"]
+                + manifest.get("pending_papers", 0)
+                + manifest.get("paper_screen_pending", 0)
             )
         manifest["synthetic"] = batch.synthetic
         fingerprint = input_hash(batch)
@@ -1552,6 +1592,66 @@ def run_daily_report(
             "incomplete" if manifest["title_failures"] else "passed"
         )
         manifest["generation_mode"] = type(generator).__name__
+        checklist = manifest.setdefault("review_checklist", [])
+        if publication is not None:
+            checklist.extend(
+                {
+                    "card_id": row.item_id,
+                    "stage": "reader",
+                    "status": "needs_review",
+                    "reason": ",".join(row.reasons) or row.status.value,
+                    "categories": [category.value for category in row.categories],
+                }
+                for row in publication.missing_items
+            )
+        ready = (
+            {row.item_id for row in publication.ready_items} if publication is not None else set()
+        )
+        for card in cards:
+            reasons = []
+            if card.needs_review and card.card_id not in ready:
+                reasons.append("条目保留待审标记")
+            if card.content.title_status == "failed":
+                reasons.append("中文标题待审")
+            if (
+                card.content.location_basis in {"title_hint", "default_scheduling"}
+                or card.card_id in unresolved_locations
+            ):
+                reasons.append("栏目定位待审")
+            if reasons:
+                checklist.append(
+                    {
+                        "card_id": card.card_id,
+                        "stage": "display",
+                        "status": "needs_review",
+                        "reason": "；".join(reasons),
+                    }
+                )
+        if checklist:
+            manifest["review_status"] = "needs_review"
+            manifest["publication_ready"] = False
+            notice = "待人工审稿签字（以下待核不代表已核实）：" + "；".join(
+                row["card_id"] + "（" + row["reason"] + "）" for row in checklist
+            )
+            batch.coverage_notice = "\n\n".join(filter(None, [batch.coverage_notice, notice]))
+        if publication is not None:
+            manifest["automation_readiness"] = completion_readiness(
+                len(ready), len(ready) + len(publication.missing_items)
+            )
+            if (ready or checklist) and not manifest["automation_readiness"]["can_continue"]:
+                raise ReportCheckFailed(
+                    "report_completion_below_minimum", manifest["automation_readiness"]
+                )
+        manifest["review_status"] = "needs_review" if checklist else "awaiting_human_signoff"
+        manifest["publication_ready"] = False
+        write_json(output / "review-checklist.json", checklist)
+        review_ids = {row["card_id"] for row in checklist}
+        for card in cards:
+            if card.card_id in review_ids:
+                card.needs_review = True
+        write_json(
+            output / "normalized-cards.json", [card.model_dump(mode="json") for card in cards]
+        )
         if (
             hasattr(generator, "responses")
             and generator.responses.get("input_sha256") != fingerprint
@@ -1594,6 +1694,11 @@ def run_daily_report(
             reader_mode=reader_writer is not None and input_path.suffix == ".jsonl",
             summary_methods=summary_methods,
         )
+        for chapter in report.chapters:
+            for group in chapter.groups:
+                for entry in group.entries:
+                    if entry.card.card_id in review_ids:
+                        entry.card.needs_review = True
         generation_fallbacks = getattr(generator, "fallbacks", [])
         if "reader_delivery" in responses:
             overview_review = getattr(generator, "reader_summary_review", None)
@@ -1635,6 +1740,17 @@ def run_daily_report(
                 manifest["semantic_quality"] = "reader_overview_needs_review"
         if generation_fallbacks:
             manifest["generation_fallbacks"] = generation_fallbacks
+        if generation_fallbacks or manifest["semantic_quality"] == "reader_overview_needs_review":
+            checklist.append(
+                {
+                    "card_id": "report-summary",
+                    "stage": "summary",
+                    "status": "needs_review",
+                    "reason": "归纳或生成回退保留待人工核对，未视为事实核验通过。",
+                }
+            )
+            manifest["review_status"] = "needs_review"
+            write_json(output / "review-checklist.json", checklist)
         write_json(output / "report.json", report.model_dump(mode="json"))
         write_json(output / "responses.json", responses)
         validate_report(report, cards)
@@ -1688,6 +1804,12 @@ def run_daily_report(
             or (cards and manifest["semantic_quality"] == "reader_entries_need_review")
         ):
             manifest["status"] = "partial_draft"
+        if (
+            checklist
+            and manifest["status"] != "no_cards"
+            and manifest.get("automation_readiness", {}).get("can_continue")
+        ):
+            manifest["status"] = "complete_with_pending"
     except Exception as error:
         manifest["status"] = "failed"
         manifest["error_type"] = type(error).__name__

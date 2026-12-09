@@ -48,6 +48,8 @@ def candidate(*, copies=1):
 def answer(*, source_ref="s5", quote=QUOTE):
     return {
         "status": "keep",
+        "domain_relevant": True,
+        "domain_reason": "合成协议测试：大模型推理缓存机制。",
         "impact": "material",
         "support": "direct",
         "novelty": "independent",

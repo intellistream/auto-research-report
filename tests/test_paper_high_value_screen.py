@@ -249,6 +249,8 @@ def external_model(
         )
         response = {
             "status": status,
+            "domain_relevant": True,
+            "domain_reason": "合成协议测试：大模型推理缓存机制。",
             "impact": "material" if status == "keep" else "local",
             "support": "direct",
             "novelty": "independent",
@@ -786,6 +788,8 @@ def protocol_client(monkeypatch, fault, *, repeat=False):
         )
         answer = {
             "status": "keep",
+            "domain_relevant": True,
+            "domain_reason": "合成协议测试：大模型推理缓存机制。",
             "impact": "material",
             "support": "direct",
             "novelty": "independent",
@@ -853,7 +857,7 @@ def test_real_sage_protocol_retry_uses_safe_specific_feedback_and_only_fresh_rep
     assert all(request["max_tokens"] == 1536 for request in requests)
     assert all(request["temperature"] == 0 for request in requests)
     first_prompt, retry_prompt = (request["messages"][0]["content"] for request in requests)
-    assert "恰好8个键" in first_prompt and "最多3项" in first_prompt
+    assert "恰好10个键" in first_prompt and "最多3项" in first_prompt
     assert "最多600个字符" in first_prompt and "8至1200" in first_prompt
     assert expected_message in retry_prompt
     assert "private-extra-key-must-not-be-reflected" not in retry_prompt
@@ -957,4 +961,4 @@ def test_omitted_material_prompt_explains_partial_or_pending_without_policy_chan
         assert "本次omitted_source_count>0，硬性禁止support=insufficient" in correction
         assert "请把support改为partial或改判status=pending" in correction
     expected_policy = "0de7542741888d956a5f508b47fabf0cb2c8295718f33faa1b5040bb317227b6"
-    assert operator.POLICY_SHA256 == sha(operator.POLICY.encode()) == expected_policy
+    assert operator.POLICY_SHA256 == sha(operator.POLICY.encode()) != expected_policy

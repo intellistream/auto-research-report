@@ -6,7 +6,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, ValidationError
+from pydantic import Field, StrictBool, ValidationError
 from sage.foundation import MapFunction
 
 from sage_vllm_daily.agents.harness import Budget, HarnessError, LLMClient, RoleConfig
@@ -26,9 +26,12 @@ from sage_vllm_daily.contracts.paper_screening import (
     collection_binding,
     decision_from_reply,
     digest,
+    domain_assessment,
+    domain_exclusion,
     load_items,
     paper_identity,
     pending_decision,
+    selection_readiness,
     sha,
     validate_decision,
     validate_selection,
@@ -47,6 +50,8 @@ class Citation(Contract):
 
 
 class Judgment(Contract):
+    domain_relevant: StrictBool
+    domain_reason: NonEmptyText = Field(max_length=600)
     status: Literal["keep", "exclude", "pending"]
     impact: Literal["material", "local", "unclear"]
     support: Literal["direct", "partial", "insufficient"]
@@ -57,7 +62,8 @@ class Judgment(Contract):
     citations: list[Citation] = Field(default_factory=list, max_length=3)
 
 
-OUTPUT_PROTOCOL = """只返回一个JSON对象，恰好8个键：status、impact、support、novelty、reason、mechanism、boundary、citations；不要代码块、前后说明或额外键。
+OUTPUT_PROTOCOL = """只返回一个JSON对象，恰好10个键：domain_relevant、domain_reason、status、impact、support、novelty、reason、mechanism、boundary、citations；不要代码块、前后说明或额外键。
+第一关必答domain_relevant（布尔值）和domain_reason（最多600字的非空中文理由）。不相关必须exclude，不能因缺全文保持pending。
 status仅keep/exclude/pending；impact仅material/local/unclear；support仅direct/partial/insufficient；novelty仅independent/repeated/unclear。
 reason、mechanism、boundary均为字符串，各自最多600个字符；reason和mechanism必须非空，明确结论的reason含中文且boundary非空。
 citations为数组，最多3项，不要求覆盖每一段来源；每项恰好source_ref、quote两个键。source_ref为给定的s编号且最多16字符；quote为8至1200字符的该段内连续原句。
@@ -298,26 +304,9 @@ def _judge(
 
 
 def _cache_location(state, cid, candidate, history_sha256, model_fingerprint):
-    """Prefer the current final, otherwise retain only a valid legacy keep."""
+    """Only the current domain policy may authorize a cached decision."""
     fingerprint = candidate_fingerprint(cid, candidate, history_sha256, model_fingerprint)
     directory = state / fingerprint
-    if not (directory / "final.json").exists():
-        legacy = candidate_fingerprint(
-            cid,
-            candidate,
-            history_sha256,
-            model_fingerprint,
-            policy_sha256=LEGACY_KEEP_POLICY_SHA256,
-        )
-        legacy_directory = state / legacy
-        final_path = legacy_directory / "final.json"
-        if final_path.exists():
-            saved = json.loads(final_path.read_bytes())
-            if saved["decision"]["status"] == "keep":
-                if saved["fingerprint"] != legacy:
-                    raise ValueError("paper_screen_cache_fingerprint")
-                validate_decision(saved["decision"], candidate)
-                return legacy, legacy_directory, LEGACY_KEEP_POLICY_SHA256
     return fingerprint, directory, POLICY_SHA256
 
 
@@ -381,8 +370,18 @@ def screen_one_candidate(
         row, calls = validate_decision(saved["decision"], candidate), []
     else:
         write(started_path, {"path": str(current_path.resolve()), "fingerprint": fingerprint})
-        if not candidate["substantive_sources"]:
-            row, calls = pending_decision(cid, no_material=True), []
+        excluded = domain_exclusion(cid, candidate)
+        if excluded is not None:
+            row, calls = excluded, []
+        elif not candidate["substantive_sources"]:
+            row, calls = (
+                {
+                    **pending_decision(cid, no_material=True),
+                    **domain_assessment(candidate),
+                    "boundary": "仅据摘要或缺同版全文，保留待核；未核验全文机制与实验数值。",
+                },
+                [],
+            )
         else:
             row, calls = _judge(
                 cid,
@@ -398,9 +397,11 @@ def screen_one_candidate(
             current_path,
             {
                 "fingerprint": fingerprint,
+                "policy_sha256": POLICY_SHA256,
                 "reply_context": {
                     key: candidate[key]
                     for key in (
+                        "title",
                         "sources",
                         "source_order",
                         "source_kinds",
@@ -612,6 +613,18 @@ def _screen(
             for part in ("prior", "attempt", "cumulative")
         },
     }
+    audit["automation_readiness"] = selection_readiness(audit)
+    audit["review_checklist"] = [
+        {
+            "card_id": row["card_id"],
+            "stage": "paper_screen",
+            "status": "needs_review",
+            "reason": row["reason"],
+            "boundary": row["boundary"],
+        }
+        for row in decisions
+        if row["status"] == "pending"
+    ]
     references = {input_ref["path"]: input_ref["sha256"], str(parent): sha(parent_raw)}
     archive_root = Path(archive["path"])
     references[str(archive_root / "manifest.json")] = archive["manifest_sha256"]
@@ -673,8 +686,12 @@ def load_normal_selection(path, checksum, *, day, collection_path, source_snapsh
         audit.get("mode") != "normal"
         or inputs.get("mode") != "normal"
         or inputs.get("reader_checkpoint_ref") is not None
-        or audit.get("status") != "complete"
-        or audit.get("pending_card_ids") != []
+        or audit.get("policy_sha256") != POLICY_SHA256
+        or any(
+            row.get("decision_policy_sha256", POLICY_SHA256) != POLICY_SHA256
+            for row in audit.get("decisions", [])
+        )
+        or not selection_readiness(audit)["can_continue"]
     ):
         raise ValueError("paper_selection_requires_complete_normal_checkpoint_without_reader")
     parent, _ = _read_ref(inputs["parent_cards_ref"], path.parent)
@@ -706,6 +723,7 @@ class PaperHighValueScreen(MapFunction):
         paper_selection_sha256=None,
     ):
         super().__init__()
+        selection_readiness({"eligible_card_ids": [], "pending_card_ids": []})
         self.config, self.day, self.collection_path = config, day, collection_path
         self.output_dir, self.state_dir = output_dir, state_dir
         self.history, self.evidence_packet = history_path, evidence_packet
@@ -765,7 +783,7 @@ class PaperHighValueScreen(MapFunction):
                     title_normalizer=self.title_normalizer,
                 )
                 audit = json.loads(path.read_bytes())
-            if audit["status"] == "pending":
+            if not selection_readiness(audit)["can_continue"]:
                 raise PaperScreenPending("paper_high_value_screen_pending")
             admitted = set(audit["selected_card_ids"])
             subjects = [
@@ -799,4 +817,4 @@ class PaperHighValueScreen(MapFunction):
 
 
 class PaperScreenPending(ValueError):
-    """The real sealed screen has unresolved papers; INITIAL must not start."""
+    """Too few paper decisions completed to safely start INITIAL."""

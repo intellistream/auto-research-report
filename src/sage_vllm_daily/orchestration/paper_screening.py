@@ -24,6 +24,8 @@ from sage_vllm_daily.contracts.paper_screening import (
     candidate_fingerprint,
     canonical,
     digest,
+    domain_exclusion,
+    selection_readiness,
     selection_references,
     sha,
     validate_material_usage,
@@ -344,7 +346,11 @@ def validate_resolve_receipt(receipt, old, new, old_inputs, new_inputs):
     if old_journals.intersection(ref["path"] for ref in refs):
         raise ValueError("paper_screen_resolve_reused_old_request")
     for cid, journal in zip(processed, journals, strict=True):
-        if after[cid]["status"] != "pending" and journal["usage"]["requests"] != 1:
+        if (
+            after[cid]["status"] != "pending"
+            and journal["usage"]["requests"] != 1
+            and domain_exclusion(cid, new_inputs["candidates"][cid]) != journal["decision"]
+        ):
             raise ValueError("paper_selection_judgment_never_ran")
     acquisitions = receipt["source_acquisitions"]
     if len({a["card_id"] for a in acquisitions}) != len(acquisitions):
@@ -578,6 +584,18 @@ def _resolve_locked(
     ):
         audit[field] = sorted(cid for cid, row in by_id.items() if row["status"] == status)
     audit["status"] = "pending" if audit["pending_card_ids"] else "complete"
+    audit["automation_readiness"] = selection_readiness(audit)
+    audit["review_checklist"] = [
+        {
+            "card_id": row["card_id"],
+            "stage": "paper_screen",
+            "status": "needs_review",
+            "reason": row["reason"],
+            "boundary": row["boundary"],
+        }
+        for row in decisions
+        if row["status"] == "pending"
+    ]
     audit["required_native_ids"] = (
         audit["archive_paper_ids"] if audit["mode"] == "recovery" else audit["selected_card_ids"]
     )
