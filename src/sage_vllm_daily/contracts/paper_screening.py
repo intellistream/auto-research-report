@@ -188,7 +188,13 @@ def _v3_domain_assessment(candidate, *, policy_sha256):
 
 
 _TARGET = re.compile(
-    r"\b(?:llms?|[mv]llms?|vlms?|large[- ]language|language[- ]models?|vision[- ]language models?|looped transformers?)\b",
+    r"\b(?:llms?|dllms?|[mv]llms?|vlms?|large[- ]language|language[- ]models?|vision[- ]language models?|looped transformers?)\b",
+    re.I,
+)
+_SYSTEM_MECHANISM = re.compile(
+    r"\b(?:kv.?cache|serving|decod(?:e[rs]?|ed|ing)|prefill|sparse.attention|quantiz\w*|prun\w*|offload\w*|kernels?|compil\w*|scheduling|admission|parallelism|data movement|"
+    r"(?:visual|vision)[-\s]+tokens?[-\s]+(?:compression|pruning|merging)|"
+    r"(?:compress\w*|prun\w*|merg\w*)\s+(?:visual|vision)[-\s]+tokens?)\b",
     re.I,
 )
 _CORE_SYSTEM = re.compile(
@@ -231,7 +237,7 @@ def domain_assessment(candidate, *, policy_sha256=POLICY_SHA256):
     # defer exclusion; they never authorize a keep or verify source claims.
     core_text = title + "\n" + "\n".join(candidate.get("sources", {}).values())
     core = _CORE_SYSTEM.search(core_text) or (
-        _TARGET.search(core_text) and _V3_SYSTEM_MECHANISM.search(core_text)
+        _TARGET.search(core_text) and _SYSTEM_MECHANISM.search(core_text)
     )
     matched = next(
         (

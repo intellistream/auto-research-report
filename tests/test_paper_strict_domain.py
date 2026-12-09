@@ -216,6 +216,134 @@ def test_already_available_fulltext_core_signals_also_require_review():
     assert contract.domain_exclusion("paper", c) is None
 
 
+@pytest.mark.parametrize(
+    "title,abstract,v3_domain",
+    [
+        ("Robotic agents: dLLM serving", "We optimize dLLM serving and parallel decoding.", False),
+        (
+            "World models: dLLM parallel decoding",
+            "We implement dLLM parallel decoding and throughput scheduling.",
+            None,
+        ),
+        (
+            "Visual token compression for VLMs in robotic agents",
+            "We compress visual tokens in VLM inference, reducing token counts and latency without retraining.",
+            False,
+        ),
+        (
+            "Robotic agents: dLLMs serving",
+            "We optimize dLLMs serving and parallel decoding.",
+            False,
+        ),
+        (
+            "World models: dLLMs parallel decoding",
+            "We implement dLLMs parallel decoding and throughput scheduling.",
+            None,
+        ),
+    ],
+)
+def test_audit_core_system_probes_require_model_review(
+    tmp_path, monkeypatch, title, abstract, v3_domain
+):
+    c = candidate({"title": title, "abstract": abstract})
+    assert contract.domain_assessment(c)["domain_relevant"] is None
+    assert contract.domain_exclusion("paper", c) is None
+    assert (
+        contract.domain_assessment(c, policy_sha256=contract.V3_POLICY_SHA256)["domain_relevant"]
+        is v3_domain
+    )
+    row = operator.screen_one_candidate(
+        "paper", c, fingerprint="a" * 64, directory=tmp_path, config=None, history={}
+    )
+    assert row["status"] == "pending" and row["domain_relevant"] is None
+    assert row["usage"]["attempt"]["requests"] == 0
+    contract._validate_journal(row["attempt_journal_refs"][0], "a" * 64, None, candidate=c)
+
+    def review(*args, **kwargs):
+        raise RuntimeError("model_gate_reached")
+
+    monkeypatch.setattr(operator, "_judge", review)
+    c["substantive_sources"] = True
+    with pytest.raises(RuntimeError, match="model_gate_reached"):
+        operator.screen_one_candidate(
+            "paper",
+            c,
+            fingerprint="b" * 64,
+            directory=tmp_path / "fulltext",
+            config=None,
+            history={},
+        )
+
+
+@pytest.mark.parametrize("tokens", ["visual tokens", "vision tokens"])
+@pytest.mark.parametrize("operation", ["compress", "prune", "merge"])
+def test_vlm_token_operations_protect_robotics_background(tokens, operation):
+    c = candidate(
+        {
+            "title": "VLM inference for robotic agents",
+            "abstract": f"We {operation} {tokens} during VLM inference.",
+        }
+    )
+    assert contract.domain_assessment(c)["domain_relevant"] is None
+    assert contract.domain_exclusion("paper", c) is None
+
+
+@pytest.mark.parametrize("tokens", ["visual token", "vision token", "visual-token", "vision-token"])
+@pytest.mark.parametrize("operation", ["compression", "pruning", "merging"])
+def test_vlm_token_mechanism_names_protect_robotics_background(tokens, operation):
+    c = candidate(
+        {
+            "title": f"{tokens} {operation} for VLMs in robotic agents",
+            "abstract": "We reduce the VLM input length.",
+        }
+    )
+    assert contract.domain_assessment(c)["domain_relevant"] is None
+    assert contract.domain_exclusion("paper", c) is None
+
+
+@pytest.mark.parametrize(
+    "title,abstract,category",
+    [
+        (
+            "Video diffusion generation",
+            "Sparse attention and visual token compression accelerate video generation.",
+            "visual_generation",
+        ),
+        (
+            "Robotics VLA",
+            "We compress visual tokens for a vision-language-action policy.",
+            "control_robotics",
+        ),
+        (
+            "Zero-knowledge Byzantine certification",
+            "Cryptographic proofs of BF16 inference.",
+            "proof_certification",
+        ),
+        (
+            "Video diffusion generation",
+            "We optimize diffusion inference with parallel decoding and throughput scheduling.",
+            "visual_generation",
+        ),
+    ],
+)
+def test_pure_non_target_probes_still_exclude_without_model(
+    tmp_path, monkeypatch, title, abstract, category
+):
+    monkeypatch.setattr(
+        operator,
+        "_judge",
+        lambda *a, **k: pytest.fail("Pure non-target probes must not call the model"),
+    )
+    c = candidate({"title": title, "abstract": abstract})
+    row = operator.screen_one_candidate(
+        "paper", c, fingerprint="a" * 64, directory=tmp_path, config=None, history={}
+    )
+    assert row["status"] == "exclude" and row["domain_relevant"] is False
+    assert row["domain_category"] == category
+    assert row["usage"]["attempt"]["requests"] == 0
+    contract._validate_journal(row["attempt_journal_refs"][0], "a" * 64, None, candidate=c)
+
+
 @pytest.mark.parametrize("example", V3["assessments"], ids=lambda e: e["candidate"]["title"])
 def test_v3_title_abstract_assessments_replay_byte_for_byte(example):
     assert (
