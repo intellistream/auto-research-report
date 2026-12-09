@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import os
+import stat
 from pathlib import Path
 
 from sage_vllm_daily.contracts.daily_report import DailyReport, DailyReportInput, GroupReply
@@ -57,6 +59,52 @@ class CheckpointGenerator:
         if self.prior_report is not None:
             return self.prior_report.summary
         return f"本期从既有检查点续装 {len(entries)} 条草稿。正文与原自动审读记录一并保留，待人工核对签字；本次未调用模型。"
+
+
+def _checkpoint_title_inputs(source, reference, blobs):
+    """Use hash-bound bundle inputs only; never probe an external reference."""
+    metadata = {"status": "not_provided"}
+    if not reference:
+        return {}, metadata
+    if not isinstance(reference, dict) or not isinstance(reference.get("path"), str):
+        return {}, {"status": "skipped", "reason": "invalid_inputs_ref"}
+    metadata = {"status": "skipped", "path": reference["path"]}
+
+    def skipped(reason):
+        return {}, {**metadata, "reason": reason}
+
+    # abspath normalizes '..' lexically. Reject escapes BEFORE resolve/stat/open,
+    # so even a nonexistent external reference is never probed on the host.
+    candidate = Path(os.path.abspath(source / reference["path"]))
+    if not candidate.is_relative_to(source):
+        return skipped("skipped_out_of_bundle_inputs_ref")
+    current = source
+    try:
+        for part in candidate.relative_to(source).parts:
+            current /= part
+            entry_stat = current.lstat()
+            if stat.S_ISLNK(entry_stat.st_mode) or getattr(entry_stat, "st_reparse_tag", 0):
+                return skipped("skipped_symlink_inputs_ref")
+        resolved = candidate.resolve(strict=True)
+        if not resolved.is_relative_to(source):
+            return skipped("skipped_out_of_bundle_inputs_ref")
+        if not resolved.is_file():
+            return skipped("skipped_missing_inputs_ref")
+        relative = resolved.relative_to(source).as_posix()
+        raw = blobs[relative] if relative in blobs else resolved.read_bytes()
+    except (OSError, ValueError):
+        return skipped("skipped_missing_inputs_ref")
+    if hashlib.sha256(raw).hexdigest() != reference.get("sha256"):
+        return skipped("skipped_inputs_ref_checksum_mismatch")
+    try:
+        candidates = json.loads(raw)["candidates"]
+        if not isinstance(candidates, dict) or not all(
+            isinstance(row, dict) for row in candidates.values()
+        ):
+            return skipped("skipped_invalid_inputs_ref")
+    except (ValueError, KeyError, TypeError):
+        return skipped("skipped_invalid_inputs_ref")
+    return candidates, {"status": "loaded", "path": relative, "sha256": reference["sha256"]}
 
 
 def assemble_from_checkpoint(checkpoint, output, *, day, font_files=None):
@@ -165,14 +213,11 @@ def assemble_from_checkpoint(checkpoint, output, *, day, font_files=None):
         except (ValueError, TypeError, KeyError):
             pass  # The original stays hash-bound; incomplete synthesis needs manual review.
     titles = {card.card_id: card.content.title_zh for card in cards}
-    reference = paper.get("inputs_ref", {})
-    if isinstance(reference, dict) and isinstance(reference.get("path"), str):
-        title_path = Path(reference["path"])
-        if title_path.is_file() and not title_path.is_symlink():
-            title_raw = title_path.read_bytes()
-            if hashlib.sha256(title_raw).hexdigest() == reference.get("sha256"):
-                for cid, candidate in json.loads(title_raw).get("candidates", {}).items():
-                    titles.setdefault(cid, candidate.get("title") or cid)
+    title_inputs, inputs_ref_metadata = _checkpoint_title_inputs(
+        source, paper.get("inputs_ref"), blobs
+    )
+    for cid, candidate in title_inputs.items():
+        titles.setdefault(cid, candidate.get("title") or cid)
     titles.update(
         {
             row["event_id"]: row["title"]
@@ -273,6 +318,7 @@ def assemble_from_checkpoint(checkpoint, output, *, day, font_files=None):
         "synthetic": False,
         "generation_mode": "checkpoint_assembly",
         "checkpoint_synthesis": "reused" if prior_report else "inventory_only",
+        "checkpoint_inputs_ref": inputs_ref_metadata,
         "model_calls": 0,
         "review_status": "needs_review",
         "publication_ready": False,

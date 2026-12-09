@@ -327,6 +327,122 @@ def test_checkpoint_respects_configured_completion_minimum(
     assert manifest["min_completion_ratio"] == 0.98
 
 
+@pytest.mark.parametrize("reference_kind", ["absolute", "parent_escape"])
+def test_checkpoint_never_probes_or_reads_out_of_bundle_inputs(
+    december_checkpoint, tmp_path, monkeypatch, reference_kind
+):
+    checkpoint, day, _, pending, _ = december_checkpoint
+    outside = checkpoint.parent / "external-inputs.json"
+    raw = json.dumps(
+        {"candidates": {cid: {"title": "EXTERNAL MUST NOT BE READ"} for cid in pending}}
+    ).encode()
+    outside.write_bytes(raw)
+    selection = json.loads((checkpoint / "paper-selection.json").read_bytes())
+    selection["inputs_ref"] = {
+        "path": str(outside) if reference_kind == "absolute" else "../external-inputs.json",
+        "sha256": hashlib.sha256(raw).hexdigest(),
+    }
+    (checkpoint / "paper-selection.json").write_text(json.dumps(selection), encoding="utf8")
+    seal(checkpoint, json.loads((checkpoint / "manifest.json").read_bytes()))
+
+    def guarded(method):
+        def checked(path, *args, **kwargs):
+            assert Path(os.path.abspath(path)) != outside, (
+                "Assembler touched an external inputs_ref"
+            )
+            return method(path, *args, **kwargs)
+
+        return checked
+
+    with monkeypatch.context() as patch:
+        for name in ("open", "stat", "resolve"):
+            patch.setattr(Path, name, guarded(getattr(Path, name)))
+        output = assemble_from_checkpoint(checkpoint, tmp_path / "external-skipped", day=day)
+    manifest = json.loads((output / "manifest.json").read_bytes())
+    assert manifest["checkpoint_inputs_ref"]["reason"] == "skipped_out_of_bundle_inputs_ref"
+    assert manifest["checkpoint_inputs_ref"]["status"] == "skipped"
+    assert manifest["status"] == "complete_with_pending" and manifest["completion_ratio"] == 85 / 87
+    assert "EXTERNAL MUST NOT BE READ" not in (output / "review-checklist.json").read_text(
+        encoding="utf8"
+    )
+    assert outside.read_bytes() == raw
+
+
+@pytest.mark.parametrize("reference_kind", ["relative", "absolute_in_bundle"])
+def test_checkpoint_can_load_sealed_in_bundle_title_inputs(
+    december_checkpoint, tmp_path, reference_kind
+):
+    checkpoint, day, _, pending, _ = december_checkpoint
+    raw = json.dumps(
+        {"candidates": {cid: {"title": "封存包内论文标题"} for cid in pending}}
+    ).encode()
+    inputs = checkpoint / "title-inputs.json"
+    inputs.write_bytes(raw)
+    selection = json.loads((checkpoint / "paper-selection.json").read_bytes())
+    selection["inputs_ref"] = {
+        "path": inputs.name if reference_kind == "relative" else str(inputs),
+        "sha256": hashlib.sha256(raw).hexdigest(),
+    }
+    (checkpoint / "paper-selection.json").write_text(json.dumps(selection), encoding="utf8")
+    seal(checkpoint, json.loads((checkpoint / "manifest.json").read_bytes()))
+    output = assemble_from_checkpoint(checkpoint, tmp_path / "internal-loaded", day=day)
+    metadata = json.loads((output / "manifest.json").read_bytes())["checkpoint_inputs_ref"]
+    assert metadata == {
+        "status": "loaded",
+        "path": inputs.name,
+        "sha256": hashlib.sha256(raw).hexdigest(),
+    }
+    rows = json.loads((output / "review-checklist.json").read_bytes())
+    assert all(row["title"] == "封存包内论文标题" for row in rows if row["card_id"] in pending)
+
+
+def test_checkpoint_records_missing_in_bundle_title_inputs(december_checkpoint, tmp_path):
+    checkpoint, day, _, _, _ = december_checkpoint
+    selection = json.loads((checkpoint / "paper-selection.json").read_bytes())
+    selection["inputs_ref"] = {"path": "missing-inputs.json", "sha256": "a" * 64}
+    (checkpoint / "paper-selection.json").write_text(json.dumps(selection), encoding="utf8")
+    seal(checkpoint, json.loads((checkpoint / "manifest.json").read_bytes()))
+    output = assemble_from_checkpoint(checkpoint, tmp_path / "missing-skipped", day=day)
+    manifest = json.loads((output / "manifest.json").read_bytes())
+    assert manifest["checkpoint_inputs_ref"]["reason"] == "skipped_missing_inputs_ref"
+    assert manifest["status"] == "complete_with_pending"
+
+
+def test_checkpoint_does_not_follow_an_in_bundle_symlink(
+    december_checkpoint, tmp_path, monkeypatch
+):
+    checkpoint, day, _, _, _ = december_checkpoint
+    outside = tmp_path / "outside-directory"
+    outside.mkdir()
+    raw = b'{"candidates": {}}'
+    (outside / "inputs.json").write_bytes(raw)
+    link = checkpoint / "alias"
+    try:
+        link.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("Directory symlinks are unavailable on this platform")
+    selection = json.loads((checkpoint / "paper-selection.json").read_bytes())
+    selection["inputs_ref"] = {
+        "path": "alias/inputs.json",
+        "sha256": hashlib.sha256(raw).hexdigest(),
+    }
+    (checkpoint / "paper-selection.json").write_text(json.dumps(selection), encoding="utf8")
+    seal(checkpoint, json.loads((checkpoint / "manifest.json").read_bytes()))
+    original = Path.open
+
+    def guarded(path, *args, **kwargs):
+        assert path != outside / "inputs.json", "Assembler read the symlink target"
+        return original(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", guarded)
+        output = assemble_from_checkpoint(checkpoint, tmp_path / "symlink-skipped", day=day)
+    assert (
+        json.loads((output / "manifest.json").read_bytes())["checkpoint_inputs_ref"]["reason"]
+        == "skipped_symlink_inputs_ref"
+    )
+
+
 def test_checkpoint_keeps_review_markers_for_a_ready_item_with_other_findings(
     december_checkpoint, tmp_path
 ):
