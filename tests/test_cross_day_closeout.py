@@ -8,6 +8,7 @@ import pytest
 import test_reader_publication as publication_fixtures
 import test_resolve_paper_screen_once as resolver
 from test_coverage_arxiv_announcements import gate
+from test_coverage_upstream_resolution import resolved_fixture, scheduler_bundle
 from test_daily_hybrid_routing import FakeClient
 from test_daily_report import fixture
 from test_paper_publication_projection import sealed_selection
@@ -253,6 +254,99 @@ def test_same_fingerprint_context_tampering_stays_fatal(tmp_path, monkeypatch):
         contract._validate_journal(
             ref, row["input_fingerprint"], None, candidate=inputs["candidates"][row["card_id"]]
         )
+
+
+@pytest.mark.parametrize(
+    "candidate_supplied", [True, False], ids=["same-fingerprint", "superseded"]
+)
+@pytest.mark.parametrize(
+    ("key", "remove_key", "invalid_value"),
+    [
+        ("substantive_sources", True, None),
+        ("omitted_source_ids", True, None),
+        ("unknown_context_key", False, None),
+        ("sources", False, None),
+        ("source_order", False, None),
+        ("source_kinds", False, None),
+        ("substantive_sources", False, None),
+        ("substantive_sources", False, 0),
+        ("substantive_sources", False, 1),
+        ("substantive_sources", False, []),
+        ("omitted_source_ids", False, None),
+    ],
+)
+def test_journal_reply_context_rejects_invalid_shape(
+    tmp_path, monkeypatch, candidate_supplied, key, remove_key, invalid_value
+):
+    audit, inputs = resolver.validate(resolver.original(tmp_path, monkeypatch))
+    row = audit["decisions"][0]
+    ref = copy.deepcopy(row["attempt_journal_refs"][0])
+    journal = json.loads(Path(ref["path"]).read_bytes())
+    if remove_key:
+        del journal["reply_context"][key]
+    else:
+        journal["reply_context"][key] = invalid_value
+    raw = contract.canonical(journal)
+    Path(ref["path"]).write_bytes(raw)
+    ref["sha256"] = contract.sha(raw)
+    with pytest.raises(ValueError, match="^paper_selection_journal_reply_context$"):
+        contract._validate_journal(
+            ref,
+            row["input_fingerprint"] if candidate_supplied else None,
+            None,
+            candidate=inputs["candidates"][row["card_id"]] if candidate_supplied else None,
+        )
+
+
+@pytest.mark.parametrize("bound_history", [False, True])
+@pytest.mark.parametrize(
+    "missing_key",
+    ["sources", "source_order", "source_kinds", "substantive_sources", "omitted_source_ids"],
+)
+def test_contextless_journal_rejects_incomplete_candidate(
+    tmp_path, monkeypatch, bound_history, missing_key
+):
+    audit, inputs = resolver.validate(resolver.original(tmp_path, monkeypatch))
+    row = audit["decisions"][0]
+    ref = copy.deepcopy(row["attempt_journal_refs"][0])
+    journal = json.loads(Path(ref["path"]).read_bytes())
+    del journal["reply_context"]
+    raw = contract.canonical(journal)
+    Path(ref["path"]).write_bytes(raw)
+    ref["sha256"] = contract.sha(raw)
+    candidate = inputs["candidates"][row["card_id"]]
+    del candidate[missing_key]
+    if bound_history:
+        historical_path = tmp_path / "incomplete-historical-inputs.json"
+        historical_raw = contract.canonical(inputs)
+        historical_path.write_bytes(historical_raw)
+        ref["candidate_inputs_ref"] = {
+            "path": str(historical_path),
+            "sha256": contract.sha(historical_raw),
+        }
+    with pytest.raises(ValueError, match="^paper_selection_journal_reply_context$"):
+        contract._validate_journal(ref, None, None, candidate=None if bound_history else candidate)
+
+
+@pytest.mark.parametrize(
+    "mode", ["preview", "other", "", False, 1, [], {}, "publication", None, "absent"]
+)
+def test_scheduler_requires_publication_summary_mode(tmp_path, mode):
+    data = resolved_fixture(tmp_path / "bound")
+    _, day_root, _, scheduler, assembly, day = scheduler_bundle(tmp_path, data)
+    manifest_path = assembly / day / "live-regression/daily-report/manifest.json"
+    manifest = json.loads(manifest_path.read_bytes())
+    if mode == "absent":
+        manifest.pop("summary_mode", None)
+    else:
+        manifest["summary_mode"] = mode
+    manifest_path.write_bytes(contract.canonical(manifest))
+    if mode is None or mode in ("publication", "absent"):
+        result = scheduler["check_program_output"](assembly, day, day_root, require_arxiv=True)
+        assert result["candidate_coverage_proof"]["paper_counts"]["included"] == 1
+    else:
+        with pytest.raises(scheduler["GateError"], match="summary_mode"):
+            scheduler["check_program_output"](assembly, day, day_root, require_arxiv=True)
 
 
 @pytest.mark.parametrize("source_has_condition", [False, True])

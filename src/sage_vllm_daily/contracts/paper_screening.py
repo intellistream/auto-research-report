@@ -300,6 +300,31 @@ def _validate_journal(reference, fingerprint, base, bound=None, *, candidate=Non
         historical = json.loads(historical_raw)
         cid = journal["decision"]["card_id"]
         candidate = historical["candidates"][cid]
+    context_types = {
+        "sources": dict,
+        "source_order": list,
+        "source_kinds": dict,
+        "substantive_sources": bool,
+        "omitted_source_ids": list,
+    }
+    context = journal.get("reply_context", candidate)
+    _require(
+        isinstance(context, dict)
+        and (
+            context.keys() == context_types.keys()
+            if "reply_context" in journal
+            else context_types.keys() <= context.keys()
+        )
+        and all(type(context[key]) is kind for key, kind in context_types.items()),
+        "journal_reply_context",
+    )
+    if candidate is not None and "reply_context" in journal:
+        _require(
+            isinstance(candidate, dict)
+            and all(key in candidate and context[key] == candidate[key] for key in context_types),
+            "journal_reply_context",
+        )
+    if historical_ref is not None:
         _require(
             candidate_fingerprint(
                 cid,
@@ -310,13 +335,6 @@ def _validate_journal(reference, fingerprint, base, bound=None, *, candidate=Non
             )
             == journal["fingerprint"],
             "journal_candidate_fingerprint",
-        )
-    context = journal.get("reply_context", candidate)
-    _require(isinstance(context, dict), "journal_reply_context")
-    if candidate is not None and "reply_context" in journal:
-        _require(
-            all(key in candidate and context[key] == candidate[key] for key in context),
-            "journal_reply_context",
         )
     expected_decision = pending_decision(
         journal["decision"]["card_id"],
