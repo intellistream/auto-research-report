@@ -51,7 +51,7 @@ def test_real_domain_examples(sample):
             "Efficient deployment for robotic agents",
             "We introduce MoE offloading for VLM serving.",
         ),
-        ("Clinical diffusion model deployment", "We introduce quantization kernels."),
+        ("Clinical VLM deployment", "We introduce quantization kernels."),
     ],
 )
 def test_domain_conflict_requires_review(tmp_path, monkeypatch, title, abstract):
@@ -142,6 +142,7 @@ def test_invalid_threshold_rejected(value):
         contract.LEGACY_KEEP_POLICY_SHA256,
         contract.PRE_DOMAIN_POLICY_SHA256,
         contract.PRE_CONFLICT_POLICY_SHA256,
+        contract.V3_POLICY_SHA256,
     ],
 )
 def test_policy_invalidates_old_keep(tmp_path, old_policy):

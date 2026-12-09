@@ -26,12 +26,18 @@ from sage_vllm_daily.retrieval import dispatch
 V2 = json.loads(
     (Path(__file__).parent / "fixtures/paper-screen-policy-v2.json").read_text(encoding="utf-8")
 )
+V2.update(policy_version="paper-high-value-v2", policy_sha256=contract.PRE_DOMAIN_POLICY_SHA256)
+V3 = json.loads(
+    (Path(__file__).parent / "fixtures/paper-screen-policy-v3.json").read_text(encoding="utf-8")
+)
 
 
-def test_v2_december8_selection_loads_and_rescreens_using_existing_source_cache(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("historical", [V2, V3], ids=["v2", "v3"])
+def test_historical_december8_selection_loads_and_rescreens_using_existing_source_cache(
+    tmp_path, monkeypatch, historical
 ):
-    assert contract.sha(V2["policy"].encode()) == contract.PRE_DOMAIN_POLICY_SHA256
+    old_policy = historical["policy_sha256"]
+    assert contract.sha(historical["policy"].encode()) == old_policy
     _, _, archive, prepared, config = normal_checkpoint(
         tmp_path / "seed",
         monkeypatch,
@@ -82,6 +88,8 @@ def test_v2_december8_selection_loads_and_rescreens_using_existing_source_cache(
             "boundary": "合成离线契约，不代表真实论文价值判断。",
             "citations": [{"source_ref": sid, "quote": source["text"][:400]}],
         }
+        if historical is V3:
+            answer.update(domain_relevant=True, domain_reason="旧版领域契约：LLM缓存执行。")
         return httpx.Response(
             200,
             json={
@@ -91,10 +99,8 @@ def test_v2_december8_selection_loads_and_rescreens_using_existing_source_cache(
         )
 
     def old_location(root, cid, c, history, model):
-        fp = contract.candidate_fingerprint(
-            cid, c, history, model, policy_sha256=contract.PRE_DOMAIN_POLICY_SHA256
-        )
-        return fp, root / fp, contract.PRE_DOMAIN_POLICY_SHA256
+        fp = contract.candidate_fingerprint(cid, c, history, model, policy_sha256=old_policy)
+        return fp, root / fp, old_policy
 
     def screen(name):
         return operator._screen(
@@ -112,24 +118,35 @@ def test_v2_december8_selection_loads_and_rescreens_using_existing_source_cache(
     with monkeypatch.context() as old:
         # Generate the historical eight-field reply through the real harness;
         # validation of its sealed artifacts still uses the production contract.
+        if historical is V2:
+            old.setattr(
+                operator,
+                "Judgment",
+                create_model(
+                    "V2Judgment",
+                    __base__=operator.Judgment.__bases__[0],
+                    **{
+                        name: (field.annotation, deepcopy(field))
+                        for name, field in operator.Judgment.model_fields.items()
+                        if not name.startswith("domain_")
+                    },
+                ),
+            )
+            old.setattr(operator, "OUTPUT_PROTOCOL", V2["output_protocol"])
+        old.setattr(operator, "POLICY", historical["policy"])
+        old.setattr(operator, "POLICY_VERSION", historical["policy_version"])
+        old.setattr(operator, "POLICY_SHA256", old_policy)
+        old.setattr(operator, "_cache_location", old_location)
         old.setattr(
             operator,
-            "Judgment",
-            create_model(
-                "V2Judgment",
-                __base__=operator.Judgment.__bases__[0],
-                **{
-                    name: (field.annotation, deepcopy(field))
-                    for name, field in operator.Judgment.model_fields.items()
-                    if not name.startswith("domain_")
-                },
-            ),
+            "domain_exclusion",
+            lambda cid, c: contract.domain_exclusion(cid, c, policy_sha256=old_policy),
         )
-        old.setattr(operator, "POLICY", V2["policy"])
-        old.setattr(operator, "OUTPUT_PROTOCOL", V2["output_protocol"])
-        old.setattr(operator, "POLICY_VERSION", "paper-high-value-v2")
-        old.setattr(operator, "POLICY_SHA256", contract.PRE_DOMAIN_POLICY_SHA256)
-        old.setattr(operator, "_cache_location", old_location)
+        old.setattr(
+            operator,
+            "domain_assessment",
+            lambda c: contract.domain_assessment(c, policy_sha256=old_policy),
+        )
         old.setattr(
             operator,
             "LLMClient",
@@ -140,7 +157,7 @@ def test_v2_december8_selection_loads_and_rescreens_using_existing_source_cache(
                 **kwargs,
             ),
         )
-        old_path = screen("v2-selection")
+        old_path = screen("historical-selection")
     replay = make_source_snapshot_replay(title_normalizer=_fulltext_title)
     old_audit = contract.validate_selection(
         old_path,
@@ -151,7 +168,7 @@ def test_v2_december8_selection_loads_and_rescreens_using_existing_source_cache(
     )
     assert len(old_calls) == 1
     assert old_audit["decisions"][0]["status"] == "keep"
-    assert "domain_relevant" not in old_audit["decisions"][0]
+    assert ("domain_relevant" in old_audit["decisions"][0]) is (historical is V3)
     old_inputs = json.loads(Path(old_audit["inputs_ref"]["path"]).read_bytes())
     protected.update({Path(p): Path(p).read_bytes() for p in old_audit["files_sha256"]})
     protected[old_path] = old_path.read_bytes()
@@ -228,3 +245,63 @@ def test_pre_fix_domain_exclusion_is_readable_but_cannot_authorize_new_cache(tmp
     )
     assert row["status"] == "pending" and row["domain_relevant"] is None
     assert not row["cache_hit"]
+
+
+@pytest.mark.parametrize(
+    "old_policy", [contract.V3_POLICY_SHA256, contract.PRE_CONFLICT_POLICY_SHA256]
+)
+@pytest.mark.parametrize("arxiv_id", ["2612.08121", "2612.06476"])
+def test_v3_zero_call_journals_replay_original_reasons_after_scope_tightening(
+    tmp_path, old_policy, arxiv_id
+):
+    examples = json.loads(
+        (Path(__file__).parent / "fixtures/paper-domain-20261207-08-strict.json").read_text(
+            encoding="utf8"
+        )
+    )["papers"]
+    c = candidate(next(s for s in examples if s["arxiv_id"] == arxiv_id))
+    old = contract.domain_exclusion("paper", c, policy_sha256=old_policy) or {
+        **contract.pending_decision("paper", no_material=True),
+        **contract.domain_assessment(c, policy_sha256=old_policy),
+        "boundary": "仅据摘要或缺同版全文，保留待核；未核验全文机制与实验数值。",
+    }
+    fp = contract.candidate_fingerprint("paper", c, "history", "model", policy_sha256=old_policy)
+    ref = write(
+        tmp_path / fp / "attempt-0001.json",
+        {
+            "fingerprint": fp,
+            "policy_sha256": old_policy,
+            "reply_context": {
+                key: c[key]
+                for key in (
+                    "title",
+                    "sources",
+                    "source_order",
+                    "source_kinds",
+                    "substantive_sources",
+                    "omitted_source_ids",
+                )
+            },
+            "decision": old,
+            "calls": [],
+            "usage": {"tokens": 0, "requests": 0, "seconds": 0},
+            "billing": contract.billing_sum([]),
+        },
+    )
+    raw = Path(ref["path"]).read_bytes()
+    assert contract._validate_journal(ref, fp, None, candidate=c)["decision"] == old
+    current, directory, policy = operator._cache_location(tmp_path, "paper", c, "history", "model")
+    assert current != fp and policy == contract.POLICY_SHA256
+    row = operator.screen_one_candidate(
+        "paper",
+        c,
+        fingerprint=current,
+        directory=directory,
+        config=None,
+        history={},
+        superseded_refs=[ref],
+    )
+    assert row["status"] == "exclude" and row["domain_relevant"] is False
+    assert row["usage"]["cumulative"]["requests"] == 0
+    assert not row["cache_hit"] and row["superseded_usage_refs"] == [ref]
+    assert Path(ref["path"]).read_bytes() == raw

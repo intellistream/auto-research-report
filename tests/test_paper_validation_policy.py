@@ -55,9 +55,9 @@ def decision(**updates):
     return row | updates
 
 
-def test_v1_policy_provenance_and_only_two_supported_fingerprint_policies():
+def test_v1_policy_provenance_and_supported_fingerprint_policies():
     assert contract.sha(LEGACY_POLICY.encode()) == contract.LEGACY_KEEP_POLICY_SHA256
-    assert contract.POLICY_VERSION == "paper-high-value-v3-domain"
+    assert contract.POLICY_VERSION == "paper-high-value-v4-domain"
     assert contract.POLICY_SHA256 != contract.LEGACY_KEEP_POLICY_SHA256
     args = (
         "arxiv:2610.00001@v1",
