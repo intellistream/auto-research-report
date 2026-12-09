@@ -1,4 +1,6 @@
-"""Per-query guard around the caller's client; never owns a transport or model."""
+"""Per-query attempts and opt-in stage routing on the caller's transport."""
+
+import time
 
 from sage_vllm_daily.agents.harness import BudgetExceeded, HarnessError
 
@@ -7,12 +9,45 @@ class ModelAttemptLimit(HarnessError):
     pass
 
 
+def research_stage(card_id):
+    if card_id in {
+        "topic-research-synthesis",
+        "topic-research-revision",
+        "topic-research-local-repair",
+    }:
+        return "synthesis"
+    if card_id == "topic-research-review":
+        return "review"
+    if card_id.startswith("topic-evidence-reading"):
+        return "reading"
+    return "planning"
+
+
 class CountedModel:
-    def __init__(self, client, deadline, progress=None, *, max_attempts=10):
+    def __init__(self, client, deadline, progress=None, *, max_attempts=None):
         self.client = client
         self.deadline = deadline
         self.progress = progress
-        self.max_attempts = min(max_attempts, 10)
+        self.stage_policy = getattr(client, "research_stage_policy", None)
+        if max_attempts is None:
+            max_attempts = (
+                client.max_attempts
+                if isinstance(client, CountedModel)
+                else self.stage_policy.max_attempts
+                if self.stage_policy
+                else 10
+            )
+        if type(max_attempts) is not int or not 1 <= max_attempts <= 64:
+            raise ValueError("Topic model attempt limit must be between 1 and 64")
+        self.max_attempts = max_attempts
+        if (
+            self.stage_policy
+            and max_attempts
+            < self.stage_policy.reading_reserve
+            + self.stage_policy.synthesis_reserve
+            + self.stage_policy.review_reserve
+        ):
+            raise ValueError("Topic attempt budget cannot cover final-stage reserves")
         self.attempts = []
         self.blocked = False
         self.stop_reason = None
@@ -29,24 +64,51 @@ class CountedModel:
             self.blocked = True
             self.stop_reason = self.stop_reason or "model_call_limit"
             raise ModelAttemptLimit("Topic model attempt limit reached")
+        stage = research_stage(budget.card_id)
+        if self.stage_policy:
+            reserved = {
+                "reading": self.stage_policy.reading_reserve,
+                "synthesis": self.stage_policy.synthesis_reserve,
+                "review": self.stage_policy.review_reserve,
+            }
+            remaining_reserve = sum(
+                max(0, count - sum(row.get("researchStage") == name for row in self.attempts))
+                for name, count in reserved.items()
+                if name != stage
+            )
+            if len(self.attempts) >= self.max_attempts - remaining_reserve:
+                raise ModelAttemptLimit("Topic calls reserved for final synthesis and review")
         # Role-specific prompts are independent; their model must stay approved.
         settings = self.client.roles[role]
         if settings.model not in (None, self.client.config.model):
             raise HarnessError("Topic roles must use the caller's configured model")
+        if self.stage_policy:
+            route = self.stage_policy.route(stage)
+            # The opted-in policy supplies larger stage limits, still bounded by
+            # the shared deadline. A partially used Budget keeps its consumption.
+            budget.max_seconds = route.timeout_seconds
+            budget.max_tokens = route.stage_tokens
+            kwargs["research_stage"] = stage
         budget.max_seconds = min(
             budget.max_seconds, budget.used["seconds"] + self.deadline.remaining
         )
-        record = {"stage": budget.card_id, "role": role, "status": "failed"}
+        record = {"stage": budget.card_id, "role": role, "status": "failed", "researchStage": stage}
         self.attempts.append(record)
         try:
             # LLMClient's internal 429 retry would otherwise evade this counter.
             kwargs["retry_rate_limit"] = False
+            request_deadline = min(
+                self.deadline.expires, time.monotonic() + budget.remaining_seconds
+            )
+            if kwargs.get("deadline") is not None:
+                request_deadline = min(request_deadline, kwargs["deadline"])
+            kwargs["deadline"] = request_deadline
             result = self.client.complete(role, messages, budget, **kwargs)
             record["status"] = "complete"
             return result
         except BudgetExceeded as error:
-            self.blocked = True
-            self.stop_reason = "budget_exhausted"
+            # A card's tokens/timeout do not exhaust this query's attempts or
+            # deadline. Retain the local failure and let later stages proceed.
             record.update(status="budget_exhausted", resource=error.resource)
             raise
         finally:

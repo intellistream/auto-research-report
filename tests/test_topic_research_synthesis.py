@@ -588,7 +588,17 @@ def test_budget_exhaustion_retains_material_and_never_fake_approves(monkeypatch,
     report, calls = replay(monkeypatch, max_attempts=limit, verdicts=(False, True))
     assert len(calls) <= limit
     assert report["researchProcess"]["model_attempts"] == len(calls)
-    assert report["researchProcess"]["stopReason"] == "model_call_limit"
+    if limit in {2, 4}:
+        assert report["researchProcess"]["stopReason"] == "synthesis_skipped_no_verified_evidence"
+        assert report["evidenceReadings"]
+        assert all(
+            row["readStatus"] == "skipped"
+            and row["reasonCode"] == "evidence_reading_downstream_reserved"
+            for row in report["evidenceReadings"]
+        )
+        assert not any(stage in {"read", "synthesis", "research_review"} for stage, _ in calls)
+    else:
+        assert report["researchProcess"]["stopReason"] == "model_call_limit"
     assert report["quality"]["status"] != "sufficient"
     assert report["papers"] and report["pullRequests"]
     assert report["review"]["status"] != "approved"
@@ -628,7 +638,7 @@ def test_role_override_cannot_switch_approved_model():
         assert counted.attempts == []
 
 
-def test_one_step_token_budget_stops_all_further_model_calls(monkeypatch):
+def test_one_step_token_budget_does_not_lock_later_independent_stages(monkeypatch):
     calls = []
     respond = model_responder(calls)
 
@@ -651,8 +661,12 @@ def test_one_step_token_budget_stops_all_further_model_calls(monkeypatch):
             repositories=("vllm-project/vllm",),
             transport=httpx.MockTransport(frozen_sources),
         )
-    assert report["researchProcess"]["model_attempts"] == len(calls) == 1
-    assert report["researchProcess"]["stopReason"] == "budget_exhausted"
+    assert report["researchProcess"]["model_attempts"] == len(calls) == 2
+    assert [kind for kind, _ in calls] == ["pr_write", "read"]
+    assert all(
+        row["status"] == "budget_exhausted" for row in report["researchProcess"]["modelAttempts"]
+    )
+    assert report["researchProcess"]["stopReason"] == "synthesis_skipped_no_verified_evidence"
     assert report["quality"]["status"] != "sufficient"
     assert report["papers"] and report["pullRequests"]
 
@@ -673,7 +687,7 @@ def test_cancellation_stops_before_the_next_call(monkeypatch, stage):
         replay(monkeypatch, progress=cancel, verdicts=(False, True))
 
 
-def test_reading_selection_is_representative_bounded_and_single_batch():
+def test_reading_selection_is_representative_and_bounded_in_small_batches():
     papers = [
         {
             "id": f"paper-{index}",
@@ -707,7 +721,9 @@ def test_reading_selection_is_representative_bounded_and_single_batch():
         records = read_evidence(
             papers, prs, query_plan.build_query_plan(PUBLIC_QUERY).model_dump(), client, Deadline()
         )
-    assert len(records) == 6 and len(calls) == 1
+    assert len(records) == 6 and len(calls) == 2
+    assert all(len(call["sources"]) <= 3 for call in calls)
+    assert len({source["id"] for call in calls for source in call["sources"]}) == 6
     assert {row.get("track") for row in calls[0]["sources"]} >= {"recent", "background"}
     assert any(row.get("repository") for row in calls[0]["sources"])
 

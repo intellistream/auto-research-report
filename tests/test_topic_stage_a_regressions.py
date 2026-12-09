@@ -231,7 +231,9 @@ def test_cross_metric_body_is_rejected_before_a_model_approval_can_release_it(mo
     assert report["quality"]["status"] != "sufficient"
     assert report["review"]["status"] != "approved"
     assert "Latency improved by 50%" not in report["abstract"]
-    assert not any(kind == "research_review" for kind, _ in calls)
+    assert any(kind == "research_review" for kind, _ in calls)
+    assert report["quality"]["bodyProduced"] and report["needsReview"]
+    assert "待人工复核" in report["abstract"]
 
 
 @pytest.mark.parametrize(
@@ -373,11 +375,16 @@ def test_budget_exhaustion_during_revision_preserves_last_draft_and_first_review
     assert report["sections"] and report["abstract"]
     assert report["researchSynthesis"]["checks"][0]["status"] == "needs_revision"
     assert report["researchProcess"]["model_attempts"] <= 10
-    assert report["researchProcess"]["modelAttempts"][-1]["status"] == "budget_exhausted"
+    attempts = report["researchProcess"]["modelAttempts"]
+    assert any(
+        row["status"] == "budget_exhausted" and row["stage"] == "topic-research-revision"
+        for row in attempts
+    )
+    assert attempts[-1]["status"] == "complete"  # Later title generation still has a chance.
     assert report["researchSynthesis"]["revisionUsed"] is True
-    assert report["researchSynthesis"]["evidenceSynthesisStatus"] == "budget_exhausted"
+    assert report["researchSynthesis"]["evidenceSynthesisStatus"] == "needs_revision"
     assert report["researchProcess"]["unfinishedStage"] == "revising_research"
-    assert report["researchProcess"]["stopReason"] == "budget_exhausted"
+    assert report["researchProcess"]["stopReason"] == "review_unavailable"
 
 
 class TimedNetworkStream:

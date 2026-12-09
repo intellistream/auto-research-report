@@ -1,7 +1,7 @@
 """Explicit backend selection; credentials remain in the environment."""
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from urllib.parse import urlsplit
 
 BACKENDS = {
@@ -138,3 +138,86 @@ def personal_api_key(config: ModelConfig | None = None) -> str:
     if not key:
         raise ValueError(f"{name} is missing; configure your personal key")
     return key
+
+
+@dataclass(frozen=True)
+class ResearchStageConfig:
+    """An explicit, bounded paid-Go route; never affects daily report defaults."""
+
+    model: str
+    reasoning_effort: str
+    max_tokens: int
+    timeout_seconds: float
+    stage_tokens: int
+
+    def __post_init__(self):
+        efforts = {"deepseek-v4.1-flash": {"none", "high"}, "kimi-k3.1-pro": {"high", "max"}}
+        if self.model not in efforts or self.reasoning_effort not in efforts[self.model]:
+            raise ValueError("Research stages require an approved ZDR Go model and effort")
+        if (
+            type(self.max_tokens) is not int
+            or not 1 <= self.max_tokens <= 16384
+            or type(self.timeout_seconds) not in (int, float)
+            or not 1 <= self.timeout_seconds <= 240
+            or type(self.stage_tokens) is not int
+            or not self.max_tokens <= self.stage_tokens <= 128000
+        ):
+            raise ValueError("Research stage output, time or token budget is out of bounds")
+
+
+@dataclass(frozen=True)
+class ResearchStagePolicy:
+    """Opt in on LLMClient, retaining its transport, trace and caller deadline.
+
+    No environment switch or ModelConfig field: daily configuration serialization
+    and analysis fingerprints remain byte compatible. Deployment/wallet approval
+    of these routes remains the caller's responsibility.
+    """
+
+    planning: ResearchStageConfig = ResearchStageConfig(
+        "deepseek-v4.1-flash", "none", 4096, 90, 32000
+    )
+    reading: ResearchStageConfig = ResearchStageConfig("kimi-k3.1-pro", "high", 8192, 180, 64000)
+    synthesis: ResearchStageConfig = ResearchStageConfig("kimi-k3.1-pro", "high", 16384, 240, 96000)
+    review: ResearchStageConfig = ResearchStageConfig("kimi-k3.1-pro", "high", 8192, 180, 64000)
+    max_attempts: int = 64
+    reading_reserve: int = 1
+    synthesis_reserve: int = 2
+    review_reserve: int = 2
+
+    def __post_init__(self):
+        if any(
+            not isinstance(route, ResearchStageConfig)
+            for route in (self.planning, self.reading, self.synthesis, self.review)
+        ):
+            raise ValueError("Invalid research stage route")
+        if (
+            type(self.max_attempts) is not int
+            or not 1 <= self.max_attempts <= 64
+            or any(
+                type(value) is not int or value < 1
+                for value in (self.reading_reserve, self.synthesis_reserve, self.review_reserve)
+            )
+            or self.reading_reserve + self.synthesis_reserve + self.review_reserve
+            > self.max_attempts
+        ):
+            raise ValueError("Invalid research attempt limits or final-stage reserves")
+
+    def route(self, stage: str) -> ResearchStageConfig:
+        if stage not in {"planning", "reading", "synthesis", "review"}:
+            raise ValueError("Unknown research stage")
+        return getattr(self, stage)
+
+    def model_config(self, base: ModelConfig, stage: str) -> ModelConfig:
+        if base.provider != "opencode-go" or base.base_url != BACKENDS["opencode-go"]:
+            raise ValueError("Research stage policy requires the pinned paid Go endpoint")
+        if base.model not in {"deepseek-v4.1-flash", "kimi-k3.1-pro"}:
+            raise ValueError("Research stage policy requires an approved base model")
+        route = self.route(stage)
+        return replace(
+            base,
+            model=route.model,
+            reasoning_effort=route.reasoning_effort,
+            max_tokens=route.max_tokens,
+            timeout_seconds=route.timeout_seconds,
+        )

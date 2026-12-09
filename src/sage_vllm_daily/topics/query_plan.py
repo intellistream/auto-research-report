@@ -23,14 +23,38 @@ SYSTEM_ANCHORS = ("LLM", "language model", "inference", "KV cache", "serving")
 CROSS_DOMAIN_PHRASES = ("vLLM", "KV cache", "CUDA graph", "ACL Graph", "aclgraph", "Ascend graph")
 Term = Annotated[str, StringConstraints(min_length=1, max_length=80)]
 Identifier = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_-]{0,39}$")]
+TECHNICAL_WORD = r"[a-zA-Z0-9]+(?:\+\+|#)?"
 
 
 def safe_term(value: str) -> str:
     """Keep technical words; discard query operators, qualifiers and URLs."""
     value = unicodedata.normalize("NFKC", value)
     value = re.sub(r"https?://\S+|\b[\w-]+:[^\s]+", " ", value)
-    words = re.findall(r"[A-Za-z0-9]+(?:\+\+|#(?=\s|$))?", value)
+    words = re.findall(TECHNICAL_WORD, value)
     return " ".join(word for word in words if word.upper() not in {"AND", "OR", "NOT"})
+
+
+def matches_mechanism(value: str, terms: list[str]) -> bool:
+    """Recall complete mechanism word groups, without requiring adjacent words."""
+    words = set(
+        re.findall(
+            TECHNICAL_WORD + r"|[\u4e00-\u9fff]+", unicodedata.normalize("NFKC", value).casefold()
+        )
+    )
+
+    def forms(word):
+        if word in {"offload", "offloading", "offloaded"}:
+            return {"offload", "offloading", "offloaded"}
+        return {word, word + "s"}
+
+    for term in terms:
+        tokens = re.findall(
+            TECHNICAL_WORD + r"|[\u4e00-\u9fff]+", unicodedata.normalize("NFKC", term).casefold()
+        )
+        tokens = [word for word in tokens if word not in {"of", "the", "and", "for", "with"}]
+        if tokens and all(forms(word) & words for word in tokens):
+            return True
+    return False
 
 
 class Concept(StrictResult):
@@ -239,7 +263,13 @@ def compile_arxiv_query(query: PaperQuery | list[list[str]], start=None, end=Non
     clauses = []
     for group in groups:
         terms = [f'"{term}"' if " " in term else term for term in group]
-        clauses.append("(" + " OR ".join(f"ti:{term} OR abs:{term}" for term in terms) + ")")
+        alternatives = [f"ti:{term} OR abs:{term}" for term in terms]
+        for term in group:
+            if len(term.split()) >= 3:
+                alternatives.append(
+                    "(" + " AND ".join(f"(ti:{word} OR abs:{word})" for word in term.split()) + ")"
+                )
+        clauses.append("(" + " OR ".join(alternatives) + ")")
     # Default to computing/ML. Cross-category recall is allowed only for an
     # explicit core systems phrase that is itself part of this query.
     domain = ["cat:cs.*", "cat:stat.ML"]
@@ -269,8 +299,14 @@ def compile_github_query(repository, terms, start, end):
     _dates(start, end)
     terms = _terms(terms)
     # Quoting only these sanitized terms prevents Boolean/qualifier injection.
-    text = " OR ".join(f'"{term}"' for term in terms)
-    if len(terms) > 1:
+    alternatives = [f'"{term}"' for term in terms]
+    alternatives.extend(
+        "(" + " AND ".join(f'"{word}"' for word in term.split()) + ")"
+        for term in terms
+        if len(term.split()) >= 3
+    )
+    text = " OR ".join(alternatives)
+    if len(alternatives) > 1:
         text = f"({text})"
     return f"{text} in:title,body is:public {build_query(repository, 'updated', start, end, exclusive=False)}"
 
@@ -351,3 +387,32 @@ def build_zero_paper_fallback_queries(plan: QueryPlanV1) -> list[PaperQuery]:
         )
         for i in range(2)
     ]
+
+
+def build_coverage_queries(plan: QueryPlanV1, missing: list[str]) -> list[PaperQuery]:
+    """Prioritize explicitly uncovered question mechanisms within the same domain."""
+    uncovered = [
+        question for question in plan.questions if any(question.id in reason for reason in missing)
+    ]
+    concepts = sorted(
+        plan.concepts,
+        key=lambda concept: any(
+            matches_mechanism(question.text, [concept.label, *concept.terms])
+            for question in uncovered
+        ),
+        reverse=True,
+    )
+    queries = []
+    for concept in concepts:
+        terms = [term for term in concept.terms if term.casefold() != "graph"]
+        if not terms:
+            continue
+        queries.append(
+            PaperQuery(
+                id=f"coverage-{concept.id}",
+                conceptIds=[concept.id],
+                groups=[terms]
+                + ([list(SYSTEM_ANCHORS)] if has_inference_system_intent(plan) else []),
+            )
+        )
+    return queries[:2] or build_zero_paper_fallback_queries(plan)

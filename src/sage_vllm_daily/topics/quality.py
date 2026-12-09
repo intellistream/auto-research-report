@@ -30,6 +30,7 @@ _REASONS = {
     "model_unavailable": "综合或审阅未完成，尚不能确认研究结论。",
     "evidence_binding_failed": "模型返回的证据未通过本地原文绑定校验，不能用于研究结论。",
     "synthesis_skipped_no_verified_evidence": "没有可验证的已读证据，正文综合未发起。",
+    "local_claims_need_review": "局部结果未充分绑定，已撤回相关句子，其余正文保留供人工复核。",
 }
 # Consumers retain only the first eight issues. Keep causes ahead of symptoms.
 _REASON_PRIORITY = (
@@ -39,6 +40,7 @@ _REASON_PRIORITY = (
     "no_papers_read",
     "budget_exhausted",
     "source_unavailable",
+    "local_claims_need_review",
     "no_papers",
 )
 
@@ -58,6 +60,39 @@ def _bound(row, allowed):
 
 def _prose(row):
     return any(_text(paragraph) for paragraph in row.get("paragraphs", []))
+
+
+_SAMPLING_REASONS = {
+    "result_limit",
+    "page_limit",
+    "filtered_candidates",
+    "irrelevant_candidates",
+}
+
+
+def _sampling_only(row):
+    """Bounded retrieval and relevance filtering describe scope, not missing evidence."""
+    if row.get("status") != "limited" or row.get("reasonCode") not in {
+        None,
+        "",
+        *_SAMPLING_REASONS,
+    }:
+        return False
+    queries = row.get("queries", [])
+    if queries:
+        return (
+            row.get("reasonCode") in _SAMPLING_REASONS
+            or any(_sampling_only(item) for item in queries)
+        ) and all(_complete_receipt(item) or _sampling_only(item) for item in queries)
+    return row.get("reasonCode") in _SAMPLING_REASONS
+
+
+def _complete_receipt(row):
+    return (
+        row.get("status") == "complete"
+        and row.get("reasonCode") in {None, "", "complete"}
+        and all(_complete_receipt(item) for item in row.get("queries", []))
+    )
 
 
 def _verified_readings(report):
@@ -294,8 +329,25 @@ def evaluate_research_quality(report: dict, *, requires_papers: bool = True) -> 
         fail("independent_review", "review_not_approved")
 
     coverage = report.get("coverage", {}).get("sources", [])
-    source_failed = any(row.get("status") in {"unavailable", "failed", "error"} for row in coverage)
-    source_limited = any(row.get("status") != "complete" for row in coverage)
+    source_failed = any(
+        row.get("status") in {"unavailable", "failed", "error"}
+        for source in coverage
+        for row in [source, *source.get("queries", [])]
+    )
+    source_limited = any(not _complete_receipt(row) and not _sampling_only(row) for row in coverage)
+    coverage_warnings = [
+        {
+            **{
+                key: row[key]
+                for key in ("source", "repository", "returned", "total", "queries")
+                if key in row
+            },
+            "reasonCode": "result_limit",
+            "notice": "检索采用有界采样，不代表穷尽覆盖。",
+        }
+        for row in coverage
+        if row.get("status") == "limited" and _sampling_only(row)
+    ]
     source_limited |= bool(report.get("prCoverage", {}).get("pending"))
     stop = report.get("researchProcess", {}).get("stopReason")
     synthesis = report.get("researchSynthesis", {})
@@ -342,6 +394,8 @@ def evaluate_research_quality(report: dict, *, requires_papers: bool = True) -> 
         fail("research_synthesis", "synthesis_skipped_no_verified_evidence")
     if source_limited:
         fail("complete_sources", "source_limited")
+    if report.get("needsReview"):
+        fail("local_claim_review", "local_claims_need_review")
     if budget_exhausted:
         fail("research_budget", "budget_exhausted")
     if source_failed:
@@ -388,6 +442,7 @@ def evaluate_research_quality(report: dict, *, requires_papers: bool = True) -> 
         "reasonCodes": [code for code in _REASON_PRIORITY if code in reasons]
         + [code for code in dict.fromkeys(reasons) if code not in _REASON_PRIORITY],
         "nextActions": actions,
+        "coverageWarnings": coverage_warnings,
     }
 
 

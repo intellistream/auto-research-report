@@ -99,7 +99,8 @@ def test_compound_topics_split_without_whole_question_quotes(text, labels):
 
 def test_arxiv_compiler_exact_or_groups_and_and_groups():
     assert compile_arxiv_query([["MoE", "mixture of experts"], ["offload", "offloading"]]) == (
-        '(ti:MoE OR abs:MoE OR ti:"mixture of experts" OR abs:"mixture of experts")'
+        '(ti:MoE OR abs:MoE OR ti:"mixture of experts" OR abs:"mixture of experts"'
+        " OR ((ti:mixture OR abs:mixture) AND (ti:of OR abs:of) AND (ti:experts OR abs:experts)))"
         " AND (ti:offload OR abs:offload OR ti:offloading OR abs:offloading)"
         " AND (cat:cs.* OR cat:stat.ML)"
     )
@@ -296,7 +297,7 @@ def test_global_expression_and_http_caps_include_both_repositories_and_fallback(
     [
         ("zero", "complete", "complete"),
         ("failed", "unavailable", "source_failure"),
-        ("limited", "limited", "result_limit"),
+        ("limited", "limited", "page_limit"),
         ("expression", "budget_exhausted", "expression_budget"),
         ("http", "budget_exhausted", "http_budget"),
         ("deadline", "budget_exhausted", "deadline"),

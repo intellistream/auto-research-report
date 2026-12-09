@@ -203,7 +203,9 @@ def test_end_to_end_cropped_or_reversed_claim_cannot_obtain_approval(monkeypatch
         assert report["quality"]["status"] != "sufficient"
         assert report["review"]["status"] != "approved"
         assert claim not in report["abstract"]
-        assert not any(kind == "research_review" for kind, _ in calls)
+        assert any(kind == "research_review" for kind, _ in calls)
+        assert report["quality"]["bodyProduced"] and report["needsReview"]
+        assert "待人工复核" in report["abstract"]
 
 
 @pytest.mark.parametrize(

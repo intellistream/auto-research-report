@@ -36,11 +36,13 @@ from .query_plan import (
     REPOSITORIES,
     EngineeringQuery,
     PaperQuery,
+    build_coverage_queries,
     build_query_plan,
     build_zero_paper_fallback_queries,
     compile_arxiv_query,
     compile_github_query,
     has_inference_system_intent,
+    matches_mechanism,
     safe_term,
     short_topic_term,
 )
@@ -69,9 +71,10 @@ from .verification import (
 )
 
 BEIJING = timezone(timedelta(hours=8))
-PAPER_LIMIT = 12
+PAPER_LIMIT = 24
 PAPER_PAGE_SIZE = 24
-PR_LIMIT = 12
+SEARCH_MAX_PAGES = 2
+PR_LIMIT = 24
 PR_PAGE_SIZE = 24
 SYNTHESIS_LIMIT = 6
 PR_BATCH_SIZE = 6
@@ -342,13 +345,31 @@ def _phrase(value: str) -> str:
 
 
 def _matches(value: str, terms: list[str]) -> bool:
-    normalized = f" {_phrase(value).casefold()} "
-    return any(f" {term.casefold()} " in normalized for term in terms)
+    return matches_mechanism(value, terms)
 
 
-def _prefer_title(rows: list[dict], terms: list[str], date_key: str, limit: int) -> list[dict]:
+def _prefer_title(
+    rows: list[dict], terms: list[str], date_key: str, limit: int, *, query_plan=None
+) -> list[dict]:
+    def mechanism_score(row):
+        if query_plan is None:
+            return 0
+        title = row["title"]
+        text = title + " " + row.get("summary", "")
+        return sum(
+            2 if _matches(title, concept.terms) else 1 if _matches(text, concept.terms) else 0
+            for concept in query_plan.concepts
+        )
+
     ranked = sorted(
-        rows, key=lambda row: (_matches(row["title"], terms), row[date_key]), reverse=True
+        rows,
+        key=lambda row: (
+            mechanism_score(row),
+            sum(_matches(row["title"], [term]) for term in terms),
+            sum(_matches(row.get("summary", ""), [term]) for term in terms),
+            row[date_key],
+        ),
+        reverse=True,
     )
     return sorted(ranked[:limit], key=lambda row: row[date_key], reverse=True)
 
@@ -580,7 +601,52 @@ def _search_receipt(query_id, track, expression, start, end):
         "total": None,
         "limited": False,
         "reasonCode": "source_failure",
+        "upstreamTotal": None,
+        "pageFetched": 0,
+        "fetched": 0,
+        "identityRejected": 0,
+        "dateRejected": 0,
+        "phraseRejected": 0,
+        "domainRejected": 0,
+        "deduplicated": 0,
+        "selected": 0,
+        "selectionLimitRejected": 0,
     }
+
+
+def _finish_search_receipt(receipt, selected, *, incomplete=False):
+    """Fetched rows partition into rejects, duplicates, retained and capped rows."""
+    receipt["selected"] = selected
+    rejected = sum(
+        receipt[key]
+        for key in (
+            "identityRejected",
+            "dateRejected",
+            "phraseRejected",
+            "domainRejected",
+            "deduplicated",
+        )
+    )
+    receipt["selectionLimitRejected"] = receipt["fetched"] - rejected - selected
+    receipt["rejectedCandidates"] = receipt["domainRejected"]
+    if receipt["status"] == "budget_exhausted" or receipt.get("stopReason") == "source_failure":
+        return
+    sampled = incomplete or (receipt["upstreamTotal"] or 0) > receipt["fetched"]
+    filtered = rejected - receipt["deduplicated"]
+    limited = sampled or filtered > 0 or receipt["selectionLimitRejected"] > 0
+    receipt.update(
+        status="limited" if limited else "complete",
+        limited=limited,
+        reasonCode="page_limit"
+        if sampled
+        else "result_limit"
+        if receipt["selectionLimitRejected"]
+        else "irrelevant_candidates"
+        if receipt["domainRejected"] and not selected
+        else "filtered_candidates"
+        if filtered
+        else "complete",
+    )
 
 
 def _search_failure(receipt, error):
@@ -588,7 +654,52 @@ def _search_failure(receipt, error):
         receipt.update(status="budget_exhausted", limited=True, reasonCode=str(error))
     elif isinstance(error, ResearchDeadline):
         receipt.update(status="budget_exhausted", limited=True, reasonCode="deadline")
+    elif receipt["pageFetched"]:
+        receipt.update(
+            status="limited", limited=True, reasonCode="source_failure", stopReason="source_failure"
+        )
     # ExecutionCancelled is deliberately not part of SOURCE_ERRORS.
+
+
+def _arxiv_page(client, expression, offset, deadline, budget, progress):
+    global _last_arxiv_request
+    # Every page follows the same public endpoint, pacing and shared HTTP budget.
+    while not ARXIV_LOCK.acquire(timeout=0.1):
+        if progress:
+            progress()
+        if deadline:
+            deadline.check()
+    try:
+        delay = _last_arxiv_request + MINIMUM_INTERVAL_SECONDS - time.monotonic()
+        if deadline and delay >= deadline.remaining:
+            raise ResearchDeadline("arXiv pacing exceeded research deadline")
+        while delay > 0:
+            if progress:
+                progress()
+            time.sleep(min(delay, 0.1))
+            delay = _last_arxiv_request + MINIMUM_INTERVAL_SECONDS - time.monotonic()
+        _last_arxiv_request = time.monotonic()
+        raw = _request(
+            client,
+            API_URL,
+            params={
+                "search_query": expression,
+                "start": offset,
+                "max_results": PAPER_PAGE_SIZE,
+                "sortBy": "submittedDate",
+                "sortOrder": "descending",
+            },
+            headers={"Accept": "application/atom+xml"},
+            deadline=deadline,
+            budget=budget,
+            progress=progress,
+        )
+        feed = parse_arxiv_feed(raw)
+        if feed.start_index != offset:
+            raise ValueError("Unexpected arXiv page offset")
+        return feed
+    finally:
+        ARXIV_LOCK.release()
 
 
 def _search_papers(
@@ -602,8 +713,8 @@ def _search_papers(
     progress=None,
     track="recent",
     query_plan=None,
+    deferred_pages=None,
 ):
-    global _last_arxiv_request
     spec = (
         terms
         if isinstance(terms, PaperQuery)
@@ -622,103 +733,97 @@ def _search_papers(
     }
     if progress:
         progress()
-    try:
-        if budget:
-            budget.expression()
-        # arXiv requires sequential access and at least three seconds between calls.
-        while not ARXIV_LOCK.acquire(timeout=0.1):
-            if progress:
-                progress()
-            if deadline:
-                deadline.check()
-        try:
-            delay = _last_arxiv_request + MINIMUM_INTERVAL_SECONDS - time.monotonic()
-            if deadline and delay >= deadline.remaining:
-                raise ResearchDeadline("arXiv pacing exceeded research deadline")
-            while delay > 0:
-                if progress:
-                    progress()
-                time.sleep(min(delay, 0.1))
-                delay = _last_arxiv_request + MINIMUM_INTERVAL_SECONDS - time.monotonic()
-            _last_arxiv_request = time.monotonic()
-            raw = _request(
-                client,
-                API_URL,
-                params={
-                    "search_query": expression,
-                    "start": 0,
-                    "max_results": PAPER_PAGE_SIZE,
-                    "sortBy": "submittedDate",
-                    "sortOrder": "descending",
-                },
-                headers={"Accept": "application/atom+xml"},
-                deadline=deadline,
-                budget=budget,
-                progress=progress,
-            )
-        finally:
-            ARXIV_LOCK.release()
-        feed = parse_arxiv_feed(raw)
-        if feed.start_index != 0:
-            raise ValueError("Unexpected arXiv page offset")
-    except SOURCE_ERRORS as error:
-        _search_failure(receipt, error)
-        coverage["status"] = receipt["status"]
-        return [], coverage
-
     candidates = {}
-    for paper in feed.papers:
-        if progress:
-            progress()
-        if start <= paper.published <= end and all(
-            _matches(paper.title, group) or _matches(paper.abstract, group) for group in spec.groups
-        ):
-            source_id = "arxiv-" + paper.arxiv_id.replace("/", "-")
-            candidates.setdefault(
-                source_id,
-                {
-                    "id": source_id,
-                    "title": paper.title,
-                    "url": f"https://arxiv.org/abs/{paper.arxiv_id}{paper.version or ''}",
-                    "publishedAt": _stamp(paper.published),
-                    "updatedAt": _stamp(paper.updated),
-                    "evidenceLevel": "arXiv 预印本摘要",
-                    "summary": _excerpt(paper.abstract),
-                    "abstract": paper.abstract,
-                    "categories": list(paper.categories),
-                    "primary_category": paper.primary_category,
-                    "track": track,
-                },
-            )
     plan = query_plan or build_query_plan(" ".join(terms))
-    rows = _rank_papers(list(candidates.values()), plan)
-    rejected = sum(_paper_relevance(row, plan) == 0 for row in candidates.values())
-    limited = feed.total_results != len(rows)
-    coverage.update(
-        status="limited" if limited else "complete",
-        returned=len(rows),
-        total=feed.total_results,
-        note=(
-            f"读取最近 {PAPER_PAGE_SIZE} 条预印本候选，经计算领域与原问题相关性筛选，保留至多 {PAPER_LIMIT} 条。"
-            + ("已限制样本数或剔除不符合条件的条目。" if limited else "")
-        ),
-    )
-    receipt.update(
-        returned=len(rows),
-        total=feed.total_results,
-        status=coverage["status"],
-        limited=limited,
-        reasonCode="irrelevant_candidates"
-        if rejected and not rows
-        else "result_limit"
-        if limited
-        else "complete",
-    )
-    receipt["rejectedCandidates"] = rejected
-    return rows, coverage
+
+    def fetch_pages():
+        try:
+            if budget:
+                budget.expression()
+            for page in range(SEARCH_MAX_PAGES):
+                feed = _arxiv_page(
+                    client, expression, page * PAPER_PAGE_SIZE, deadline, budget, progress
+                )
+                receipt["pageFetched"] += 1
+                receipt["upstreamTotal"] = receipt["total"] = feed.total_results
+                for paper in feed.papers[:PAPER_PAGE_SIZE]:
+                    if progress:
+                        progress()
+                    receipt["fetched"] += 1
+                    if not start <= paper.published <= end:
+                        receipt["dateRejected"] += 1
+                        continue
+                    if not all(
+                        _matches(paper.title + " " + paper.abstract, group) for group in spec.groups
+                    ):
+                        receipt["phraseRejected"] += 1
+                        continue
+                    source_id = "arxiv-" + paper.arxiv_id.replace("/", "-")
+                    row = {
+                        "id": source_id,
+                        "title": paper.title,
+                        "url": f"https://arxiv.org/abs/{paper.arxiv_id}{paper.version or ''}",
+                        "publishedAt": _stamp(paper.published),
+                        "updatedAt": _stamp(paper.updated),
+                        "evidenceLevel": "arXiv 预印本摘要",
+                        "summary": _excerpt(paper.abstract),
+                        "abstract": paper.abstract,
+                        "categories": list(paper.categories),
+                        "primary_category": paper.primary_category,
+                        "track": track,
+                    }
+                    if not _paper_relevance(row, plan):
+                        receipt["domainRejected"] += 1
+                    elif source_id in candidates:
+                        receipt["deduplicated"] += 1
+                    else:
+                        candidates[source_id] = row
+                if (
+                    len(feed.papers) < PAPER_PAGE_SIZE
+                    or (page + 1) * PAPER_PAGE_SIZE >= feed.total_results
+                ):
+                    break
+                if page + 1 < SEARCH_MAX_PAGES:
+                    yield True
+        except SOURCE_ERRORS as error:
+            _search_failure(receipt, error)
+            if not receipt["pageFetched"]:
+                coverage["status"] = receipt["status"]
+                return
+
+    def result():
+        if not receipt["pageFetched"]:
+            return [], coverage
+        rows = _rank_papers(list(candidates.values()), plan)
+        failed = receipt["reasonCode"] == "source_failure" and receipt["limited"]
+        _finish_search_receipt(receipt, len(rows), incomplete=failed)
+        receipt["returned"] = len(rows)
+        coverage.update(
+            status=receipt["status"],
+            returned=len(rows),
+            total=receipt["total"],
+            note=(
+                f"最多读取 {SEARCH_MAX_PAGES} 页、每页 {PAPER_PAGE_SIZE} 条预印本候选，"
+                f"按原问题与计算领域筛选，保留至多 {PAPER_LIMIT} 条；分层计数见查询回执。"
+            ),
+        )
+        return rows, coverage
+
+    pages = fetch_pages()
+    if deferred_pages is None:
+        for _ in pages:
+            pass
+    elif next(pages, False):
+
+        def resume():
+            next(pages, None)
+            return result()
+
+        deferred_pages.append((receipt, resume))
+    return result()
 
 
-def _pr_row(item, repository, term, start, end):
+def _pr_row(item, repository, term, start, end, *, receipt=None):
     number = item["number"]
     pull = item["pull_request"]
     expected = f"https://github.com/{repository}/pull/{number}"
@@ -733,13 +838,20 @@ def _pr_row(item, repository, term, start, end):
     ):
         raise ValueError("Invalid PR identity")
     title, body = item["title"], item.get("body") or ""
-    if not (_matches(title, [term]) or _matches(body, [term])):
-        return None
+    if not isinstance(body, str):
+        raise ValueError("Invalid PR description")
     updated = _time(item["updated_at"])
     created = _time(item["created_at"])
     closed = _time(item["closed_at"]) if item.get("closed_at") else None
     merged = _time(pull["merged_at"]) if pull.get("merged_at") else None
     if not start <= updated <= end:
+        if receipt is not None:
+            receipt["dateRejected"] += 1
+        return None
+    terms = [term] if isinstance(term, str) else term
+    if not _matches(title + " " + body, terms):
+        if receipt is not None:
+            receipt["phraseRejected"] += 1
         return None
     # Ordered from most specific event to last metadata update for equal timestamps.
     events = {"merged": merged, "closed": closed, "created": created, "updated": updated}
@@ -754,7 +866,7 @@ def _pr_row(item, repository, term, start, end):
         "repository": repository,
         "number": number,
         "title": _excerpt(title, 450),
-        "summary": pr_excerpt(body, lambda text: _matches(text, [term])),
+        "summary": pr_excerpt(body, lambda text: _matches(text, terms)),
         "evidenceLevel": "GitHub PR 元数据与作者描述" if body.strip() else "GitHub PR 元数据",
         "state": "merged" if merged else item["state"],
         "createdAt": _stamp(created),
@@ -767,7 +879,18 @@ def _pr_row(item, repository, term, start, end):
 
 
 def _search_prs(
-    client, repository, terms, start, end, token, deadline=None, *, budget=None, progress=None
+    client,
+    repository,
+    terms,
+    start,
+    end,
+    token,
+    deadline=None,
+    *,
+    budget=None,
+    progress=None,
+    query_plan=None,
+    deferred_pages=None,
 ):
     specs = [
         term
@@ -781,9 +904,8 @@ def _search_prs(
         **({"Authorization": "Bearer " + token} if token else {}),
     }
     candidates = {}
-    totals = []
-    limited = False
     queries = []
+    origins = {}
     for spec in specs:
         if progress:
             progress()
@@ -792,89 +914,126 @@ def _search_prs(
             f"{repository.rsplit('/', 1)[1]}-{spec.id}", "engineering", expression, start, end
         )
         queries.append(receipt)
-        try:
-            if budget:
-                budget.expression()
-            raw = _request(
-                client,
-                "https://api.github.com/search/issues",
-                params={
-                    "q": expression,
-                    "sort": "updated",
-                    "order": "desc",
-                    "per_page": PR_PAGE_SIZE,
-                },
-                headers=headers,
-                deadline=deadline,
-                budget=budget,
-                progress=progress,
-            )
-            data = json.loads(raw)
-            items, total = data["items"], data["total_count"]
-            if type(total) is not int or total < 0 or not isinstance(items, list):
-                raise ValueError("Invalid GitHub search response")
-        except SOURCE_ERRORS as error:
-            _search_failure(receipt, error)
-            limited = True
-            continue
-        totals.append(total)
-        term_limited = data.get("incomplete_results") is not False or total != len(items)
-        matched = set()
-        for item in items[:PR_PAGE_SIZE]:
-            if progress:
-                progress()
-            try:
-                row = next(
-                    (
-                        row
-                        for term in spec.terms
-                        if (row := _pr_row(item, repository, term, start, end))
-                    ),
-                    None,
-                )
-            except PR_ROW_ERRORS:
-                term_limited = True
-                continue
-            if row:
-                matched.add(row["id"])
-                candidates.setdefault(row["workId"], row)
-        term_limited |= len(matched) != total
-        limited |= term_limited
-        receipt.update(
-            returned=len(matched),
-            total=total,
-            status="limited" if term_limited else "complete",
-            limited=term_limited,
-            reasonCode="result_limit" if term_limited else "complete",
-        )
 
-    terms = [term for spec in specs for term in spec.terms]
-    rows = _prefer_title(list(candidates.values()), terms, "eventAt", PR_LIMIT)
-    limited |= len(candidates) > PR_LIMIT
-    status = (
-        ("limited" if limited else "complete")
-        if totals
-        else (
-            "budget_exhausted"
-            if queries and all(row["status"] == "budget_exhausted" for row in queries)
-            else "unavailable"
+        def fetch_pages(spec=spec, receipt=receipt, expression=expression):
+            matched = set()
+            try:
+                if budget:
+                    budget.expression()
+                incomplete = False
+                for page in range(1, SEARCH_MAX_PAGES + 1):
+                    raw = _request(
+                        client,
+                        "https://api.github.com/search/issues",
+                        params={
+                            "q": expression,
+                            "sort": "updated",
+                            "order": "desc",
+                            "per_page": PR_PAGE_SIZE,
+                            "page": page,
+                        },
+                        headers=headers,
+                        deadline=deadline,
+                        budget=budget,
+                        progress=progress,
+                    )
+                    data = json.loads(raw)
+                    items, total = data["items"], data["total_count"]
+                    if type(total) is not int or total < 0 or not isinstance(items, list):
+                        raise ValueError("Invalid GitHub search response")
+                    receipt["pageFetched"] += 1
+                    receipt["upstreamTotal"] = receipt["total"] = total
+                    incomplete |= data.get("incomplete_results") is not False
+                    for item in items[:PR_PAGE_SIZE]:
+                        if progress:
+                            progress()
+                        receipt["fetched"] += 1
+                        try:
+                            row = _pr_row(item, repository, spec.terms, start, end, receipt=receipt)
+                        except PR_ROW_ERRORS:
+                            receipt["identityRejected"] += 1
+                            continue
+                        if row:
+                            matched.add(row["workId"])
+                            if row["workId"] in candidates:
+                                receipt["deduplicated"] += 1
+                            else:
+                                candidates[row["workId"]] = row
+                                origins[row["workId"]] = receipt
+                    receipt["returned"] = len(matched)
+                    _finish_search_receipt(
+                        receipt,
+                        sum(origin is receipt for origin in origins.values()),
+                        incomplete=incomplete,
+                    )
+                    if len(items) < PR_PAGE_SIZE or page * PR_PAGE_SIZE >= total:
+                        break
+                    if page < SEARCH_MAX_PAGES:
+                        yield True
+            except SOURCE_ERRORS as error:
+                _search_failure(receipt, error)
+                if not receipt["pageFetched"]:
+                    return
+                incomplete = True
+
+        pages = fetch_pages()
+        if deferred_pages is None:
+            for _ in pages:
+                pass
+        elif next(pages, False):
+
+            def resume(pages=pages):
+                next(pages, None)
+                return result()
+
+            deferred_pages.append((receipt, resume))
+
+    def result():
+        totals = [row["total"] for row in queries if row["pageFetched"]]
+        limited = False
+
+        terms = [term for spec in specs for term in spec.terms]
+        rows = _prefer_title(
+            list(candidates.values()), terms, "eventAt", PR_LIMIT, query_plan=query_plan
         )
-    )
-    note = (
-        f"搜索近期更新的公开 PR，每仓最多保留 {PR_LIMIT} 条，优先纳入标题明确命中的条目。"
-        "更新时间可能来自元数据修改。" + ("部分检索失败或超过采样上限。" if limited else "")
-        if totals
-        else "GitHub 来源暂时不可用。"
-    )
-    return rows, {
-        "source": "GitHub",
-        "repository": repository,
-        "status": status,
-        "returned": len(rows),
-        **({"total": totals[0]} if len(terms) == 1 and totals else {}),
-        "note": note,
-        "queries": queries,
-    }
+        selected_ids = {row["workId"] for row in rows}
+        for receipt in queries:
+            if receipt["pageFetched"]:
+                _finish_search_receipt(
+                    receipt,
+                    sum(
+                        origin is receipt and key in selected_ids for key, origin in origins.items()
+                    ),
+                    incomplete=receipt["limited"] and receipt["reasonCode"] == "page_limit",
+                )
+            limited |= receipt["limited"]
+        limited |= len(candidates) > PR_LIMIT
+        status = (
+            ("limited" if limited else "complete")
+            if totals
+            else (
+                "budget_exhausted"
+                if queries and all(row["status"] == "budget_exhausted" for row in queries)
+                else "unavailable"
+            )
+        )
+        note = (
+            f"搜索近期更新的公开 PR，每仓最多保留 {PR_LIMIT} 条，优先纳入标题明确命中的条目。"
+            "更新时间可能来自元数据修改。" + ("部分检索失败或超过采样上限。" if limited else "")
+            if totals
+            else "GitHub 来源暂时不可用。"
+        )
+        return rows, {
+            "source": "GitHub",
+            "repository": repository,
+            "status": status,
+            "returned": len(rows),
+            **({"total": totals[0]} if len(terms) == 1 and totals else {}),
+            "note": note,
+            "queries": queries,
+        }
+
+    return result()
 
 
 def _synthesis_sources(coverage, papers, pull_requests, preferred_ids=()):
@@ -1305,6 +1464,7 @@ class _ResearchWorkflow:
                     self.coverage["searchTerms"],
                     "eventAt",
                     PR_LIMIT,
+                    query_plan=self.plan,
                 )
             ]
             kept = {row["id"] for row in self.pull_requests}
@@ -1322,7 +1482,11 @@ class _ResearchWorkflow:
         combined = {**source}
         if old:
             combined.pop("total", None)
-            combined["queries"] = [*old.get("queries", []), *source.get("queries", [])]
+            prior = old.get("queries", [])
+            combined["queries"] = [
+                *prior,
+                *(row for row in source.get("queries", []) if not any(row is old for old in prior)),
+            ]
             combined["note"] = old["note"] + " 补查记录见各次查询回执。"
             if old["status"] != source["status"] or old["status"] == "limited":
                 combined["status"] = "limited"
@@ -1345,6 +1509,7 @@ class _ResearchWorkflow:
         track="recent",
         start=None,
         end=None,
+        deferred_pages=None,
     ):
         self._checkpoint()
         start, end = start or self.start, end or self.end
@@ -1376,6 +1541,7 @@ class _ResearchWorkflow:
                 progress=self._checkpoint,
                 track=track,
                 query_plan=self.plan,
+                deferred_pages=deferred_pages,
             )
             self._retain_search(rows, source_coverage)
             received.append(source_coverage)
@@ -1392,6 +1558,8 @@ class _ResearchWorkflow:
                     self.deadline,
                     budget=self.retrieval_budget,
                     progress=self._checkpoint,
+                    query_plan=self.plan,
+                    deferred_pages=deferred_pages,
                 )
                 self._retain_search(rows, source_coverage)
                 received.append(source_coverage)
@@ -1426,10 +1594,13 @@ class _ResearchWorkflow:
         terms = list(
             dict.fromkeys(term for concept in self.plan.concepts for term in concept.terms)
         )
+        # Sample every initial source/track before spending requests on page two.
+        deferred_pages = []
         self._collect(
             terms,
             paper_specs=self.plan.recentPaperQueries,
             engineering_specs=self.plan.engineeringQueries,
+            deferred_pages=deferred_pages,
         )
         self._collect(
             terms,
@@ -1438,7 +1609,12 @@ class _ResearchWorkflow:
             track="background",
             start=datetime(1991, 1, 1, tzinfo=timezone.utc),
             end=self.start - timedelta(seconds=1),
+            deferred_pages=deferred_pages,
         )
+        for _, resume in sorted(deferred_pages, key=lambda row: row[0]["selected"], reverse=True):
+            self._checkpoint()
+            rows, source = resume()
+            self._retain_search(rows, source)
         # Paper policy is independent of PR hits and of model availability.
         if self.plan.requiresPapers and not self.papers:
             for index, spec in enumerate(build_zero_paper_fallback_queries(self.plan)):
@@ -1456,9 +1632,38 @@ class _ResearchWorkflow:
                 )
                 if self.papers:
                     break
+        # A dated background hit must not make a PD/other mechanism question
+        # look covered. These bounded searches also work without a model client.
+        missing = assess_evidence(self.papers, self.pull_requests, query_plan=self.plan)
+        if self.papers and missing:
+            for spec in build_coverage_queries(self.plan, missing):
+                if len(self.rounds) >= MAX_SUPPLEMENT_ROUNDS:
+                    break
+                if (
+                    self.retrieval_budget.expressions >= self.retrieval_budget.max_expressions
+                    or self.retrieval_budget.http >= self.retrieval_budget.max_http
+                ):
+                    break
+                self._notify(f"supplementing_{len(self.rounds) + 1}")
+                self._collect(
+                    [term for group in spec.groups for term in group],
+                    "；".join(missing),
+                    paper_specs=[spec],
+                    engineering_specs=[],
+                )
+                missing = assess_evidence(self.papers, self.pull_requests, query_plan=self.plan)
+                if not missing:
+                    break
+            if missing and len(self.rounds) >= MAX_SUPPLEMENT_ROUNDS:
+                self.stop_reason = "supplement_limit"
 
     def _supplement(self, reasons, proposed=None):
         self._checkpoint()
+        if (
+            self.retrieval_budget.expressions >= self.retrieval_budget.max_expressions
+            or self.retrieval_budget.http >= self.retrieval_budget.max_http
+        ):
+            return False
         if len(self.rounds) >= MAX_SUPPLEMENT_ROUNDS:
             self.stop_reason = "supplement_limit"
             return False
@@ -1615,22 +1820,25 @@ class _ResearchWorkflow:
 
     def _run_pr(self):
         self._initial_search()
-        if any(
-            receipt.get("status") == "budget_exhausted"
-            for source in self.coverage["sources"]
-            for receipt in source.get("queries", [])
-        ):
-            self.stop_reason = "deadline" if not self.deadline.remaining else "budget_exhausted"
+        if not self.deadline.remaining:
+            self.stop_reason = "deadline"
             return None
         if self.model is None:
-            self.stop_reason = "model_unavailable"
+            if self.stop_reason == "completed":
+                self.stop_reason = "model_unavailable"
             return None
-        missing = assess_evidence(self.papers, self.pull_requests, requires_papers=True)
+        missing = assess_evidence(
+            self.papers, self.pull_requests, requires_papers=True, query_plan=self.plan
+        )
         while missing and len(self.rounds) < MAX_SUPPLEMENT_ROUNDS:
             if not self._supplement(missing):
                 break
             self._checkpoint()
-            missing = assess_evidence(self.papers, self.pull_requests, requires_papers=True)
+            missing = assess_evidence(
+                self.papers, self.pull_requests, requires_papers=True, query_plan=self.plan
+            )
+        if missing and len(self.rounds) >= MAX_SUPPLEMENT_ROUNDS:
+            self.stop_reason = "supplement_limit"
         if not self.papers and not self.pull_requests:
             self.review_status = "insufficient_evidence"
             self.stop_reason = (
@@ -1717,11 +1925,7 @@ class _ResearchWorkflow:
         self._save_stage("pr_analysis", published)
         if self.model is None or not (self.papers or self.pull_requests):
             return published
-        if (
-            self.model.blocked
-            or not self.deadline.remaining
-            or self.stop_reason == "budget_exhausted"
-        ):
+        if self.model.blocked or not self.deadline.remaining:
             return self._interrupted(
                 self.model.stop_reason
                 or ("deadline" if not self.deadline.remaining else "budget_exhausted")
@@ -1891,8 +2095,8 @@ class _ResearchWorkflow:
         searches = [
             receipt for source in self.coverage["sources"] for receipt in source.get("queries", [])
         ]
-        if any(receipt.get("status") == "budget_exhausted" for receipt in searches):
-            self.stop_reason = "deadline" if not self.deadline.remaining else "budget_exhausted"
+        if not self.deadline.remaining:
+            self.stop_reason = "deadline"
         if self.model is not None and self.model.blocked:
             self.stop_reason = self.model.stop_reason
         pr_review = getattr(self, "pr_review", self._pr_review_receipt())
@@ -1941,7 +2145,7 @@ class _ResearchWorkflow:
                 "deadlineSeconds": self.deadline.seconds,
                 "elapsedSeconds": round(time.monotonic() - self.deadline.started, 3),
                 "model_attempts": len(self.model.attempts) if self.model is not None else 0,
-                "maxModelAttempts": 10,
+                "maxModelAttempts": getattr(self.model, "max_attempts", 10),
                 "modelAttempts": self.model.attempts if self.model is not None else [],
                 "modelCalls": [
                     {
@@ -1961,6 +2165,31 @@ class _ResearchWorkflow:
                 "completedStages": list(self.completed_stages),
                 "unfinishedStage": self.research_synthesis.get("unfinishedStage"),
                 "searchReceipts": searches,
+                "evidenceCoverage": {
+                    "papers": {
+                        "recent": sum(row.get("track") != "background" for row in self.papers),
+                        "background": sum(row.get("track") == "background" for row in self.papers),
+                        "direct": sum(
+                            row.get("relevance") == "direct"
+                            or (
+                                row.get("track") != "background"
+                                and row.get("relevanceScore", 0) > 0
+                                and row.get("relevance") not in {"background", "related"}
+                            )
+                            for row in self.papers
+                        ),
+                    },
+                    "pullRequests": {
+                        "retrieved": len(self.pull_requests),
+                        "direct": sum(row["relevance"] == "direct" for row in self.pr_decisions),
+                    },
+                    "missing": assess_evidence(
+                        self.papers,
+                        self.pull_requests,
+                        query_plan=self.plan,
+                        pr_decisions=self.pr_decisions,
+                    ),
+                },
                 "retrievalBudget": {
                     "expressions": self.retrieval_budget.expressions,
                     "httpRequests": self.retrieval_budget.http,
