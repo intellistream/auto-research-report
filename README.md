@@ -49,7 +49,7 @@ flowchart TB
 
 检索与筛选按运行影响、证据和往期增量决定完整取材名单。分析与审查以归档绑定的 PR 版本或 arXiv 版本为依据，需返工的卡片走定向补查。论文首次分析以归档摘要为必需证据：问题写成陈述句，优化方法按 `Key idea` 与编号 `Design` 组织，效果只引用实验或结论材料。组稿读取卡片和同批归档，独立核对实际入稿文字，再按入稿条目写首章。
 
-2026-12-07 Reader 合同核对（PR #118）：既有组稿阶段另以来源、最终四字段和历史告警绑定的 `ReaderReceipt / PublicationDecision` 守住入稿，输出 `reader-receipts.json / publication-decisions.json`。Python 组稿 API 的 `isolate_reader_failures=True`（默认关闭，要求直接写作）只将 ready 项送入正文、概览和图，未就绪项明示缺项，不自动发布。指定 PR 的轻量复审使用 `validate-reader-once`，另存 `validate-reader-once.json`，不重跑整套组稿；[合同与离线样例](docs/daily-report-assembly.md#单次-pr-reader-复审)。这些是既有阶段内部守卫和独立工具，图中节点、连接与算子类计数不变，维护职责沿用原登记。
+Reader 合同以来源、最终四字段和历史告警绑定的 `ReaderReceipt / PublicationDecision` 记录发布资格，输出 `reader-receipts.json / publication-decisions.json`。直接读者写作达到完整草稿率门槛（默认 85%）即可交付全部已写草稿和四件套；未通过审读的完整草稿保留待审标记，原收据不升级。待核项统一列入 `review-checklist.json`，交付 `complete_with_pending`，不自动发布。`assemble-from-checkpoint` 可在新目录零模型调用续装失败检查点。指定 PR 的轻量复审仍使用 `validate-reader-once`；[合同与离线样例](docs/daily-report-assembly.md)。这些是既有阶段内部守卫和独立工具，图中节点、连接与算子类计数不变，维护职责沿用原登记。
 
 [筛选配置与历史索引](docs/operators/input/search-events.md) · [架构与数据契约](docs/architecture.md) · [日报组稿接口](docs/daily-report-assembly.md)
 

@@ -182,6 +182,11 @@ class DailyReportInput(Contract):
         exclude_if=lambda items: items is None,
         description="Optional publication projection; upstream Cards and candidate rows stay intact.",
     )
+    reader_draft_ids: list[NonEmptyText] | None = Field(
+        default=None,
+        exclude_if=lambda items: items is None,
+        description="Written preview entries, independent of publication permission.",
+    )
 
     @model_validator(mode="after")
     def synthetic_notice(self):

@@ -61,11 +61,34 @@ def reviewable_draft(manifest):
         return False
     ids = [row.get("item_id") for rows in groups for row in rows if isinstance(row, dict)]
     ready = {row.get("item_id") for row in groups[0] if isinstance(row, dict)}
+    if readiness.get("basis") == "written_drafts":
+        written, expected = (
+            readiness.get("written_item_ids", []),
+            readiness.get("expected_item_ids", []),
+        )
+        if (
+            not isinstance(written, list)
+            or not isinstance(expected, list)
+            or not all(isinstance(cid, str) and cid for cid in written + expected)
+            or len(written) != len(set(written))
+            or len(expected) != len(set(expected))
+            or not set(written) <= set(expected)
+            or readiness.get("decided") != len(written)
+            or readiness.get("total") != len(expected)
+            or not set(ids) <= set(expected)
+            or not isinstance(checklist, list)
+            or not (set(expected) - ready)
+            <= {row.get("card_id") for row in checklist if isinstance(row, dict)}
+        ):
+            return False
+        decided, total = len(written), len(expected)
+    else:
+        decided, total = len(ready), len(ids)
     if (
         len(ids) != sum(map(len, groups))
         or len(ids) != len(set(ids))
-        or readiness.get("total") != len(ids)
-        or readiness.get("decided") != len(ready)
+        or readiness.get("total") != total
+        or readiness.get("decided") != decided
     ):
         return False
     return (
@@ -277,7 +300,11 @@ def validate_candidate_coverage(
     )
     selected = {identity for identity, row in decisions.items() if row.get("status") == "selected"}
     _require(
-        actual == included
+        (
+            included <= actual <= included | pending
+            if reviewable_draft(manifest)
+            else actual == included
+        )
         and included | pending
         == _unique(record_ids, "collection record identity")
         == selected
@@ -2431,6 +2458,7 @@ def _paper_coverage(
     publication_selection=None,
     publication_decisions=None,
     analysis_failed_ids=(),
+    drafts=None,
 ):
     request, records = collection["request"], {}
     window = request["window"]
@@ -2551,6 +2579,22 @@ def _paper_coverage(
             excluded.add(identity)
             publication_excluded.add(identity)
             continue
+        if identity in report and _pending_review(manifest, identity):
+            fields = ("title_zh", "problem", "optimization", "effects_and_limits")
+            displayed = report[identity]
+            final = deliveries.get(identity, {}).get("final", {})
+            if not all(final.get(key) for key in fields):
+                final = (drafts or {}).get(identity, {}).get("fields", {})
+            _require(
+                displayed.get("needs_review") is True
+                and all(
+                    displayed["content"].get(key) == final.get(key) and final.get(key)
+                    for key in fields
+                ),
+                "Pending paper draft changed or lost its review marker: " + identity,
+            )
+            pending.add(identity)
+            continue
         if (
             identity not in report
             and (selected_for_publication is None or identity in selected_for_publication)
@@ -2617,7 +2661,8 @@ def _paper_coverage(
     excluded.update(publication_excluded)
     delivery_ids = {identity for identity in deliveries if identity.startswith("arxiv:")}
     _require(
-        included == set(report) and included <= delivery_ids <= included | pending,
+        included <= set(report) <= included | pending
+        and included <= delivery_ids <= included | pending,
         "Published and native paper identities differ",
     )
     result = {
@@ -2829,6 +2874,12 @@ def validate_coverage_files(report_dir, day_root, collection_dir, *, generator_s
         cards = [
             json.loads(line) for line in paper_files["cards.jsonl"].splitlines() if line.strip()
         ]
+        drafts = {}
+        if "reader-entries.json" in artifacts:
+            paper_files["reader-entries.json"] = _read_verified(
+                report_dir, "reader-entries.json", artifacts
+            )
+            drafts = json.loads(paper_files["reader-entries.json"])
         publication_selection = None
         analysis_failed_ids = set()
         selection_name = "paper-selection.json"
@@ -2915,6 +2966,7 @@ def validate_coverage_files(report_dir, day_root, collection_dir, *, generator_s
             publication_selection,
             publication_decisions,
             analysis_failed_ids,
+            drafts,
         )
         blobs.update(paper_files)
     pr_collection = (

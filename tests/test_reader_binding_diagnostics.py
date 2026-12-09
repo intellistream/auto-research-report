@@ -22,7 +22,7 @@ from sage_vllm_daily.daily_report.generation import ModelGenerator
 from sage_vllm_daily.daily_report.reader import reader_source_hash
 from sage_vllm_daily.daily_report.reader_delivery import ReaderReviewProtocol, review_passages
 from sage_vllm_daily.daily_report.relation_audit import DIMENSIONS, RelationAuditError
-from sage_vllm_daily.orchestration.daily_report import DailyReportFailed, run_daily_report
+from sage_vllm_daily.orchestration.daily_report import run_daily_report
 from sage_vllm_daily.retrieval.contracts import ArxivSource, Window
 
 
@@ -318,27 +318,27 @@ def test_real_report_failure_persists_bounded_artifact_and_manifest_sha(tmp_path
         generator = DiagnosedPaperGenerator()
         generator.client = client
         output = tmp_path / "report"
-        with pytest.raises(DailyReportFailed):
-            run_daily_report(
-                input_path,
-                output,
-                generator,
-                day=day,
-                source_collection_path=archive,
-                collection_complete=True,
-                direct_reader_writing=True,
-            )
+        run_daily_report(
+            input_path,
+            output,
+            generator,
+            day=day,
+            source_collection_path=archive,
+            collection_complete=True,
+            direct_reader_writing=True,
+        )
     artifact_path = output / "reader-binding-failures.json"
     artifact = json.loads(artifact_path.read_bytes())
     [failure] = artifact["failures"]
     assert failure["error_code"] == "paper_relation_unknown_source_quote"
     manifest = json.loads((output / "manifest.json").read_bytes())
-    assert manifest["status"] == "failed" and manifest["next_action"] == "review_paper_relations"
+    assert manifest["status"] == "complete_with_pending" and manifest["publication_ready"] is False
+    assert "paper_relation_unknown_source_quote" in json.dumps(manifest["review_checklist"])
     assert (
         manifest["artifacts"][artifact_path.name]
         == hashlib.sha256(artifact_path.read_bytes()).hexdigest()
     )
     assert "Synthetic nonexistent source quote." not in (output / "model.trace.jsonl").read_text()
     assert input_path.read_bytes() == original_input
-    assert not (output / "report.docx").exists()
+    assert (output / "report.docx").exists()
     assert len(calls) == 1

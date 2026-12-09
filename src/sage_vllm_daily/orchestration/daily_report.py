@@ -141,6 +141,29 @@ def verify_diagram(master, generated, numbers):
         raise ValueError("diagram placeholder remains")
 
 
+def export_report(report, output, manifest, stage, *, font_files=None):
+    """Run the same real renderers and export checks for live and offline delivery."""
+    stage("diagram")
+    master = Path(__file__).parents[1] / "daily_report" / "master.svg"
+    write_json(output / "numbers.json", report.diagram_numbers)
+    fill(master, output / "numbers.json", output / "flow.svg")
+    verify_diagram(master, output / "flow.svg", report.diagram_numbers)
+    manifest["checks"]["diagram_structure_positions_numbers"] = "passed"
+    manifest["diagram_fonts"] = rasterize(
+        output / "flow.svg", output / "flow.png", font_files=font_files
+    )
+    stage("markdown")
+    (output / "report.md").write_text(markdown(report), encoding="utf-8")
+    stage("word")
+    word(report, output / "report.docx", output / "flow.png")
+    stage("export_checks")
+    verify_exports(report, output)
+    manifest["checks"]["markdown_word_text_sources_image"] = "passed"
+    manifest["checks"]["word_font_settings"] = "passed"
+    manifest["checks"]["word_figure_alignment"] = "passed"
+    manifest["checks"]["page_layout"] = "not_checked_by_runtime"
+
+
 def run_daily_report(
     input_path,
     output,
@@ -777,12 +800,14 @@ def run_daily_report(
                 repeated_method,
             )
             from sage_vllm_daily.daily_report.reader_delivery import (
+                ReaderReviewProtocol,
                 checkpoint_reader_evidence,
                 rejected_reader_claims,
                 replay_reader_review,
                 validate_reader_evidence,
             )
 
+            write_json(output / "projection-input.json", batch.model_dump(mode="json"))
             stage("reader_projection")
             responses["reader_entries"] = {}
             diagnostics["reader_benchmarks"] = {}
@@ -1025,10 +1050,12 @@ def run_daily_report(
                     )
                 from sage_vllm_daily.schemas import is_paper_source
 
+                if not isinstance(final, dict) or not isinstance(receipt, dict):
+                    raise ReaderReviewProtocol("reader_review_wire_shape")
                 if (
                     direct_reader_writing
                     and is_paper_source(original_cards.get(card_id))
-                    and receipt["status"] == "verified"
+                    and receipt.get("status") == "verified"
                 ):
                     from sage_vllm_daily.daily_report.relation_audit import (
                         DIMENSIONS,
@@ -1133,15 +1160,17 @@ def run_daily_report(
                     for card_id, entry in replayed.get("reader_entries", {}).items()
                     if isinstance(entry, dict) and "error_code" in entry
                 },
-                isolate_entry_failures=isolate_reader_failures,
+                isolate_entry_failures=direct_reader_writing or isolate_reader_failures,
                 selected_paper_ids=paper_selection["selected_card_ids"] if paper_selection else (),
                 on_entry_failure=record_reader_failure,
             )
             diagnostics["reader_blockers"] = blockers
-            if isolate_reader_failures:
+            if direct_reader_writing or isolate_reader_failures:
                 manifest["reader_failure_policy"] = "isolate"
                 for card_id, blocker in blockers.items():
-                    entry = responses["reader_entries"].get(card_id, {})
+                    entry = responses["reader_entries"].get(
+                        card_id, replayed.get("reader_entries", {}).get(card_id, {})
+                    )
                     responses["reader_entries"][card_id] = {
                         **entry,
                         "source_sha256": blocker.get("source_sha256", entry.get("source_sha256")),
@@ -1153,144 +1182,23 @@ def run_daily_report(
                     for row in getattr(generator, "fallbacks", [])
                     if row.get("stage", "").removeprefix("reader-entry:") in blockers
                 ]
-            unverified = {
-                card_id: entry["receipt"]["status"]
-                for card_id, entry in responses.get("reader_delivery", {}).items()
-                if direct_reader_writing and entry["receipt"]["status"] != "verified"
-            }
-            if direct_reader_writing and (
-                (not paper_only and pr_candidates is not None) or paper_selection is not None
-            ):
-                deferred = {
-                    card_id
-                    for card_id in blockers.keys() | unverified.keys()
-                    if is_paper_source(original_cards.get(card_id))
-                }
-                if deferred:
-                    from sage_vllm_daily.daily_report.production import pending_display_card
-
-                    diagnostics["deferred_reader_papers"] = {}
-                    for card_id in sorted(deferred):
-                        record = blockers.get(card_id, {})
-                        if "error_code" in record:
-                            fields = responses["reader_entries"].get(card_id, {}).get("fields", {})
-                            responses["reader_entries"][card_id] = {**record, "fields": fields}
-                        diagnostics["deferred_reader_papers"][card_id] = record or {
-                            "review_status": unverified[card_id]
-                        }
-                        if not any(item.card_id == card_id for item in batch.pending_cards):
-                            batch.pending_cards.append(
-                                pending_display_card(card=original_cards[card_id])
-                            )
-                    batch.cards = [item for item in batch.cards if item["card_id"] not in deferred]
-                    batch.pending_papers_in_body = False
-                    manifest["selected_cards"] = len(batch.cards)
-                    manifest["pending_cards"] = len(batch.pending_cards)
-                    save_pending_papers(batch)
-                    blockers = {
-                        card_id: row for card_id, row in blockers.items() if card_id not in deferred
-                    }
-                    unverified = {
-                        card_id: status
-                        for card_id, status in unverified.items()
-                        if card_id not in deferred
-                    }
             save_diagnostics()
             write_json(output / "reader-entries.json", responses["reader_entries"])
             if audit_reader is not None:
                 write_json(output / "reader-delivery.json", responses["reader_delivery"])
-            if audit_reader is not None:
-                # Filter only the display projection. Archived Cards, pending rows
-                # and native receipts retain their original statuses and history.
-                current_sources = reader_publication_sources(batch, original_cards, archived)
-                initial_publication = reader_publication_decisions(
-                    batch,
-                    original_cards,
-                    current_sources,
-                    publication_receipts,
-                    failures={
-                        key: row.get("error_code", "format") for key, row in blockers.items()
-                    },
-                )
-                manifest["publication_decision"] = initial_publication.model_dump(mode="json")
-                reader_readiness = completion_readiness(
-                    len(initial_publication.ready_items),
-                    len(initial_publication.ready_items) + len(initial_publication.missing_items),
-                )
-                if initial_publication.missing_items and reader_readiness["can_continue"]:
-                    isolate_reader_failures = True
-                write_json(output / "publication-decisions.json", manifest["publication_decision"])
-                write_json(
-                    output / "reader-receipts.json",
-                    {
-                        key: receipt.model_dump(mode="json")
-                        for key, receipt in publication_receipts.items()
-                    },
-                )
-                if isolate_reader_failures or paper_selection is not None:
-                    batch.reader_ready_ids = [
-                        row.item_id for row in initial_publication.ready_items
-                    ]
-                    if paper_selection is not None:
-                        # Preserve verified prose and its receipt even when an upstream
-                        # conflict still prevents publication. One display row per work.
-                        missing_ids = {row.item_id for row in initial_publication.missing_items}
-                        withheld = [
-                            item
-                            for item in adapt_cards(
-                                batch.model_copy(update={"reader_ready_ids": None})
-                            )
-                            if item.source_type == "paper"
-                            and item.card_id in missing_ids
-                            and not any(p.card_id == item.card_id for p in batch.pending_cards)
-                        ]
-                        batch.pending_cards.extend(
-                            item.model_copy(update={"needs_review": True}) for item in withheld
-                        )
-                        batch.cards = [
-                            row
-                            for row in batch.cards
-                            if row["card_id"] not in {item.card_id for item in withheld}
-                        ]
-                        batch.pending_papers_in_body = False
-                        save_pending_papers(batch)
-                    if isolate_reader_failures:
-                        diagnostics["isolated_reader_failures"] = manifest["publication_decision"]
-            if blockers or unverified:
-                if batch.pr_outcomes is not None:
-                    write_json(
-                        output / "candidate-outcomes.json",
-                        [r.model_dump(mode="json") for r in batch.pr_outcomes],
-                    )
-            if blockers and (
-                not isolate_reader_failures
-                or any(row.get("error_type") == "HybridDeepFailed" for row in blockers.values())
-            ):
-                manifest["next_action"] = "review_reader_entry"
-                raise ReportCheckFailed(
-                    "reader_fields_incomplete",
-                    {
-                        "entries": {
-                            card_id: row.get("fields", [row.get("error_code", "format")])
-                            for card_id, row in blockers.items()
-                        }
-                    },
-                )
-            if unverified and not isolate_reader_failures:
-                manifest["semantic_quality"] = "reader_entries_need_review"
-                if any(
-                    responses["reader_delivery"][card_id]["receipt"]
-                    .get("paper_relations", {})
-                    .get("status")
-                    == "needs_revision"
-                    for card_id in unverified
-                ):
-                    from sage_vllm_daily.daily_report.relation_audit import RelationAuditError
+            if direct_reader_writing:
+                from sage_vllm_daily.daily_report.draft_delivery import retain_written_drafts
 
-                    raise RelationAuditError("paper_relations_unverified")
-                raise ReportCheckFailed(
-                    "direct_reader_verification_incomplete", {"entries": unverified}
+                draft_readiness = retain_written_drafts(
+                    batch,
+                    responses["reader_entries"],
+                    responses.get("reader_delivery", {}),
+                    expected_ids=paper_selection["selected_card_ids"] if paper_selection else (),
+                    failures=failures,
                 )
+                manifest["automation_readiness"] = draft_readiness
+            elif blockers and not isolate_reader_failures:
+                raise ReportCheckFailed("reader_fields_incomplete", {"entries": blockers})
             if direct_reader_writing:
                 confirm_location = getattr(generator, "confirm_reader_section", None)
                 if confirm_location is not None:
@@ -1452,7 +1360,9 @@ def run_daily_report(
                         upstream_card=original_cards.get(card_id),
                     )
             for card_id, receipt in replayed.get("reader_receipts", {}).items():
-                if card_id in current_sources:
+                if card_id in current_sources and card_id not in diagnostics.get(
+                    "reader_blockers", {}
+                ):
                     publication_receipts[card_id] = ReaderReceipt.model_validate(receipt)
             publication = reader_publication_decisions(
                 batch,
@@ -1469,9 +1379,29 @@ def run_daily_report(
                 for key, receipt in publication_receipts.items()
             }
             manifest["publication_decision"] = publication.model_dump(mode="json")
+            if direct_reader_writing:
+                batch.reader_ready_ids = [row.item_id for row in publication.ready_items]
+                paper_ids = {cid for cid, card in original_cards.items() if is_paper_source(card)}
+                paper_ids.update((paper_selection or {}).get("selected_card_ids", []))
+                pending_paper_ids = {row.item_id for row in publication.missing_items} & paper_ids
+                manifest["pending_papers"] = len(pending_paper_ids)
+                all_entries = adapt_cards(
+                    batch.model_copy(update={"reader_ready_ids": None, "reader_draft_ids": None})
+                )
+                write_json(
+                    output / "pending-papers.json",
+                    [
+                        item.model_dump(mode="json")
+                        for item in all_entries
+                        if item.card_id in pending_paper_ids
+                    ],
+                )
+                diagnostics["reader_pending_papers"] = sorted(pending_paper_ids)
             write_json(output / "reader-receipts.json", responses["reader_receipts"])
             write_json(output / "publication-decisions.json", manifest["publication_decision"])
-            if isolate_reader_failures or paper_selection is not None:
+            if not direct_reader_writing and (
+                isolate_reader_failures or paper_selection is not None
+            ):
                 batch.reader_ready_ids = [row.item_id for row in publication.ready_items]
                 manifest["selected_cards"] = len(adapt_cards(batch))
                 if publication.missing_items:
@@ -1484,7 +1414,11 @@ def run_daily_report(
                     )
         if paper_selection_checkpoint is not None and "paper_coverage" in manifest:
             selected_papers = set(paper_selection["selected_card_ids"])
-            ready_papers = selected_papers & set(batch.reader_ready_ids or ())
+            ready_papers = (
+                selected_papers & {row.item_id for row in publication.ready_items}
+                if publication
+                else set()
+            )
             manifest["paper_coverage"].update(
                 ready=len(ready_papers),
                 pending=len(selected_papers - ready_papers),
@@ -1529,6 +1463,8 @@ def run_daily_report(
         responses["input_sha256"] = fingerprint
         write_json(output / "input.json", batch.model_dump(mode="json"))
         cards = adapt_cards(batch)
+        if direct_reader_writing:
+            manifest["selected_cards"] = len(cards)
         if "reader_delivery" in responses:
             decisions = responses["reader_delivery"]
             counts = dict.fromkeys(("verified", "needs_revision", "unverified"), 0)
@@ -1537,11 +1473,22 @@ def run_daily_report(
                 brief = responses.get("brief_delivery", {}).get(card.card_id)
                 if brief and brief["final"] is not None:
                     decision = brief
-                status = decision["receipt"]["status"] if decision else "unverified"
-                if decision and (
-                    card.content.body is not None
-                    or decision["receipt"]["fields_sha256"]
-                    != reader_source_hash({key: getattr(card.content, key) for key in FIELDS})
+                status = (
+                    decision.get("receipt", {}).get("status", "unverified")
+                    if decision
+                    else "unverified"
+                )
+                if status not in counts:
+                    status = "unverified"
+                if (
+                    decision
+                    and status == "verified"
+                    and decision.get("receipt", {}).get("fields_sha256") is not None
+                    and (
+                        card.content.body is not None
+                        or decision["receipt"]["fields_sha256"]
+                        != reader_source_hash({key: getattr(card.content, key) for key in FIELDS})
+                    )
                 ):
                     raise ValueError("Display prose changed after reader review")
                 counts[status] += 1
@@ -1634,13 +1581,68 @@ def run_daily_report(
                 row["card_id"] + "（" + row["reason"] + "）" for row in checklist
             )
             batch.coverage_notice = "\n\n".join(filter(None, [batch.coverage_notice, notice]))
-        if publication is not None:
-            manifest["automation_readiness"] = completion_readiness(
-                len(ready), len(ready) + len(publication.missing_items)
+        if direct_reader_writing:
+            from sage_vllm_daily.daily_report.draft_delivery import (
+                require_written_drafts,
+                review_checklist,
             )
-            if (ready or checklist) and not manifest["automation_readiness"]["can_continue"]:
-                raise ReportCheckFailed(
-                    "report_completion_below_minimum", manifest["automation_readiness"]
+
+            all_display = adapt_cards(
+                batch.model_copy(update={"reader_ready_ids": None, "reader_draft_ids": None})
+            )
+            titles = {card.card_id: card.content.title_zh for card in all_display}
+            for failure_id, event in failed_events:
+                titles.setdefault(failure_id, event.title)
+            for record in source_collection.records:
+                if record.source_type == "arxiv" and getattr(record, "title", None):
+                    titles.setdefault(
+                        f"arxiv:{record.metadata.identifier}@{record.metadata.version}",
+                        record.title,
+                    )
+            for row in (paper_selection or {}).get("decisions", []):
+                titles.setdefault(row["card_id"], row.get("title") or row["card_id"])
+            checklist.extend(
+                {
+                    "card_id": cid,
+                    "stage": "reader",
+                    "status": "needs_review",
+                    "reason": blocker.get("error_code") or "reader_fields_incomplete",
+                    "categories": ["reader_failure"],
+                    "details": blocker,
+                }
+                for cid, blocker in diagnostics.get("reader_blockers", {}).items()
+            )
+            checklist = review_checklist(
+                checklist,
+                titles=titles,
+                failures=failures,
+                entries=responses.get("reader_entries", {}),
+                deliveries=responses.get("reader_delivery", {}),
+                publication=manifest.get("publication_decision"),
+                expected_ids=draft_readiness["expected_item_ids"],
+                written_ids=draft_readiness["written_item_ids"],
+            )
+            manifest["review_checklist"] = checklist
+            manifest["pending_review_items"] = len(checklist)
+            manifest["pending_cards"] = len(
+                {row["card_id"] for row in checklist} - {"report-summary"}
+            )
+            write_json(output / "review-checklist.json", checklist)
+            if not draft_readiness["can_continue"]:
+                stage("reader_projection")
+            require_written_drafts(manifest, draft_readiness)
+            if checklist:
+                batch.coverage_notice = "\n\n".join(
+                    filter(
+                        None,
+                        [
+                            batch.coverage_notice,
+                            "待人工审稿："
+                            + "；".join(
+                                row["card_id"] + "（" + row["reason"] + "）" for row in checklist
+                            ),
+                        ],
+                    )
                 )
         manifest["review_status"] = "needs_review" if checklist else "awaiting_human_signoff"
         manifest["publication_ready"] = False
@@ -1663,6 +1665,11 @@ def run_daily_report(
             from sage_vllm_daily.daily_report.reader_delivery import reader_method_reference
 
             for card_id, record in responses.get("reader_delivery", {}).items():
+                if (
+                    record["receipt"].get("status") != "verified"
+                    or card_id not in reader_audit_sources
+                ):
+                    continue
                 reference = reader_method_reference(
                     record["receipt"], record["final"], reader_audit_sources[card_id]
                 )
@@ -1682,6 +1689,7 @@ def run_daily_report(
                 manifest.get("pending_cards", len(batch.pending_cards)),
                 manifest.get("pending_papers", 0),
                 manifest.get("provisional_locations", 0),
+                bool(checklist),
             )
         )
         manifest["summary_mode"] = "preview" if summary_preview else "publication"
@@ -1719,6 +1727,8 @@ def run_daily_report(
             manifest["checks"]["reader_overview_sources"] = (
                 "passed" if overview_review else "not_assessed"
             )
+            if direct_reader_writing and not overview_review:
+                manifest["semantic_quality"] = "reader_overview_needs_review"
             if overview_review:
                 manifest["checks"]["reader_overview_theme_sentences"] = (
                     "incomplete"
@@ -1750,37 +1760,39 @@ def run_daily_report(
                 }
             )
             manifest["review_status"] = "needs_review"
+            if direct_reader_writing:
+                checklist = review_checklist(checklist, titles=titles)
+                manifest["review_checklist"] = checklist
+                manifest["pending_review_items"] = len(checklist)
             write_json(output / "review-checklist.json", checklist)
         write_json(output / "report.json", report.model_dump(mode="json"))
         write_json(output / "responses.json", responses)
         validate_report(report, cards)
         if reader_writer is not None:
             from sage_vllm_daily.daily_report.reader import PLACEHOLDER
-            from sage_vllm_daily.daily_report.render import blocks
 
-            if any(PLACEHOLDER.search(block.visible_text) for block in blocks(report)):
+            # Diagnostics may honestly say "需要人工核查". Check only draft prose,
+            # not the coverage notice that records those unresolved findings.
+            prose = [report.summary, *(chapter.intro for chapter in report.chapters)]
+            prose.extend(
+                text
+                for chapter in report.chapters
+                for group in chapter.groups
+                for entry in group.entries
+                for text in (
+                    entry.card.content.body,
+                    entry.card.content.title_zh,
+                    entry.card.content.problem,
+                    entry.card.content.optimization,
+                    entry.card.content.effects_and_limits,
+                )
+                if text
+            )
+            if any(PLACEHOLDER.search(text) for text in prose):
                 raise ValueError("Reader report still contains a diagnostic placeholder")
             manifest["checks"]["reader_placeholders"] = "passed"
         manifest["checks"]["structure_coverage_originals_numbers_intros"] = "passed"
-        stage("diagram")
-        master = Path(__file__).parents[1] / "daily_report" / "master.svg"
-        write_json(output / "numbers.json", report.diagram_numbers)
-        fill(master, output / "numbers.json", output / "flow.svg")
-        verify_diagram(master, output / "flow.svg", report.diagram_numbers)
-        manifest["checks"]["diagram_structure_positions_numbers"] = "passed"
-        manifest["diagram_fonts"] = rasterize(
-            output / "flow.svg", output / "flow.png", font_files=font_files
-        )
-        stage("markdown")
-        (output / "report.md").write_text(markdown(report), encoding="utf-8")
-        stage("word")
-        word(report, output / "report.docx", output / "flow.png")
-        stage("export_checks")
-        verify_exports(report, output)
-        manifest["checks"]["markdown_word_text_sources_image"] = "passed"
-        manifest["checks"]["word_font_settings"] = "passed"
-        manifest["checks"]["word_figure_alignment"] = "passed"
-        manifest["checks"]["page_layout"] = "not_checked_by_runtime"
+        export_report(report, output, manifest, stage, font_files=font_files)
         manifest["status"] = (
             (
                 "partial_draft"

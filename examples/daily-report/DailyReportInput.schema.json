@@ -506,6 +506,24 @@
       "default": null,
       "description": "Optional publication projection; upstream Cards and candidate rows stay intact.",
       "title": "Reader Ready Ids"
+    },
+    "reader_draft_ids": {
+      "anyOf": [
+        {
+          "items": {
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Written preview entries, independent of publication permission.",
+      "title": "Reader Draft Ids"
     }
   },
   "required": [

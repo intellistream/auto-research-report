@@ -439,18 +439,29 @@ def test_real_selection_binding_projects_reader_without_editing_archive(
     )
     old_files = {path.name: path.read_bytes() for path in old.iterdir() if path.is_file()}
     generator = PaperGenerator()
-    result = run_daily_report(
-        cards,
-        tmp_path / "projected",
-        generator,
-        day=day,
-        source_collection_path=archive,
-        reader_checkpoint=old,
-        collection_complete=True,
-        direct_reader_writing=True,
-        paper_selection_checkpoint=selection_path,
-        paper_selection_sha256=hashlib.sha256(selection_path.read_bytes()).hexdigest(),
-    )
+
+    def run():
+        return run_daily_report(
+            cards,
+            tmp_path / "projected",
+            generator,
+            day=day,
+            source_collection_path=archive,
+            reader_checkpoint=old,
+            collection_complete=True,
+            direct_reader_writing=True,
+            paper_selection_checkpoint=selection_path,
+            paper_selection_sha256=hashlib.sha256(selection_path.read_bytes()).hexdigest(),
+        )
+
+    if retain:
+        result = run()
+    else:
+        from sage_vllm_daily.orchestration.daily_report import DailyReportFailed
+
+        with pytest.raises(DailyReportFailed):
+            run()
+        result = tmp_path / "projected"
     assert generator.order == []  # Existing true source/reader approvals are replayed.
     assert (result / "cards.jsonl").read_bytes() == cards.read_bytes()
     assert (result / "paper-selection.json").read_bytes() == selection_path.read_bytes()

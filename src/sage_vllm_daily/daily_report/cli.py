@@ -108,6 +108,17 @@ def run_validate_reader_once_command(args):
 
 def add_command(commands):
     add_validate_reader_once_command(commands)
+    checkpoint = commands.add_parser(
+        "assemble-from-checkpoint", help="Export a sealed reader checkpoint with zero model calls"
+    )
+    checkpoint.add_argument(
+        "--checkpoint", type=Path, required=True, help="Existing live run or daily-report directory"
+    )
+    checkpoint.add_argument(
+        "--output", type=Path, required=True, help="New daily-report directory outside the source"
+    )
+    checkpoint.add_argument("--date", type=date.fromisoformat, required=True)
+    checkpoint.add_argument("--font-file", action="append", type=Path)
     parser = commands.add_parser(
         "assemble-report", help="Group delivered Cards and assemble the eleven-chapter daily report"
     )
@@ -234,6 +245,21 @@ def add_command(commands):
 
 
 def run_command(args):
+    if args.command == "assemble-from-checkpoint":
+        from sage_vllm_daily.daily_report.checkpoint_assembly import assemble_from_checkpoint
+
+        try:
+            output = assemble_from_checkpoint(
+                args.checkpoint, args.output, day=args.date, font_files=args.font_file
+            )
+        except (OSError, ValueError, KeyError, TypeError, DailyReportFailed) as error:
+            print(
+                f"Checkpoint assembly failed ({type(error).__name__}); inspect the manifest.",
+                file=sys.stderr,
+            )
+            return 2
+        print(f"Draft ready for review: {output} (model_calls=0)")
+        return 0
     if args.command == "validate-reader-once":
         return run_validate_reader_once_command(args)
     try:

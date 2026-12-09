@@ -114,10 +114,12 @@ def adapt_cards(batch: DailyReportInput) -> list[DisplayCard]:
     if batch.reader_ready_ids is not None:
         # Release markers belong to the display projection, never the archived Card.
         result = [
-            card.model_copy(update={"needs_review": False})
+            card.model_copy(update={"needs_review": card.card_id not in batch.reader_ready_ids})
             for card in result
-            if card.card_id in batch.reader_ready_ids
+            if card.card_id in batch.reader_ready_ids or batch.reader_draft_ids is not None
         ]
+    if batch.reader_draft_ids is not None:
+        result = [card for card in result if card.card_id in batch.reader_draft_ids]
     return sorted(
         (
             c

@@ -1020,7 +1020,18 @@ def check_program_output(
     if any(
         manifest.get("checks", {}).get(key) != "passed"
         for key in REQUIRED_CHECKS
-        if not (draft and key in {"chinese_titles", "reader_overview_theme_sentences"})
+        if not (
+            draft
+            and (
+                key in {"chinese_titles", "reader_overview_theme_sentences"}
+                or (
+                    key == "reader_overview_sources"
+                    and any(
+                        row["card_id"] == "report-summary" for row in manifest["review_checklist"]
+                    )
+                )
+            )
+        )
     ):
         errors.append("A required program check did not pass")
     if errors:
@@ -1059,7 +1070,7 @@ def check_program_output(
     }
     delivery = read_json(directory / "reader-delivery.json")
     if (
-        not set(ids) <= set(delivery)
+        (not set(ids) <= set(delivery) and not draft)
         or (set(ids) != set(delivery) and not draft)
         or (manifest.get("reader_entries_completed") != len(ids) and not draft)
         or (
@@ -1070,12 +1081,30 @@ def check_program_output(
     ):
         raise GateError("Reader verification coverage mismatch")
     fields = ("title_zh", "problem", "optimization", "effects_and_limits")
+    drafts = (
+        read_json(directory / "reader-entries.json")
+        if draft and (directory / "reader-entries.json").is_file()
+        else {}
+    )
+    review_ids = {row["card_id"] for row in manifest.get("review_checklist", [])}
+    if (
+        draft
+        and manifest.get("automation_readiness", {}).get("basis") == "written_drafts"
+        and set(ids) != set(manifest["automation_readiness"]["written_item_ids"])
+    ):
+        raise GateError("Written draft inventory differs from the report")
     for entry in entries:
         card = entry["card"]
-        receipt = delivery[card["card_id"]]
-        if receipt.get("receipt", {}).get("status") != "verified" or any(
-            card["content"][key] != receipt.get("final", {}).get(key) for key in fields
-        ):
+        receipt = delivery.get(card["card_id"], {})
+        final = receipt.get("final", {})
+        if draft and card["card_id"] in review_ids:
+            if not all(final.get(key) for key in fields):
+                final = drafts.get(card["card_id"], {}).get("fields", {})
+            if not card.get("needs_review"):
+                raise GateError("Pending displayed draft lacks a review marker")
+        elif receipt.get("receipt", {}).get("status") != "verified":
+            raise GateError("Displayed entry lacks review permission")
+        if any(card["content"][key] != final.get(key) for key in fields):
             raise GateError("Displayed text differs from independently verified reader text")
     collection = verified_collection(day_root, day)
     if collection is None:

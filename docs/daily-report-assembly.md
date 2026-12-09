@@ -208,3 +208,18 @@ CLI 在**整批** publication 为 `ready` 时返回 **0**；`partial / blocked` 
 2026-11-08 同步到 main@e0a4054 后，按当前十一章契约完成离线验证。全量 pytest 2268 项通过、3 项跳过，保留两项既有序列化警告。Ruff 和 20 个算子示例通过。普通及待核查混合样例均导出十一章，旧日报输入 0.1 在 CLI 入口被拒绝。
 
 2026-11-08 待核查正文回归。固定使用相同的四张历史 PR 卡片重新组稿，#62647、Ascend #20857 和 #59383 的问题段均恢复具体描述，#59383 的淘汰方向与来源一致。四条保留原核查状态，原始 Card 文件逐字节一致。冻结重放恢复相同的报告、展示投影、编号和标题。全量 pytest 2272 项通过、3 项跳过，Ruff 和 20 个算子示例通过。此结果覆盖固定样本的组稿环节。
+# 从读者检查点离线续装
+
+`sage-daily assemble-from-checkpoint` 只读取已封存的 `live-*/daily-report` 检查点，在新目录导出四件套和复核清单，不创建模型客户端，也不重跑采集、初始分析或审读。
+
+```powershell
+sage-daily assemble-from-checkpoint --checkpoint <attempt-0003/generate/2026-12-08/live-bb5fce853f00> --date 2026-12-08 --output <new-live-directory/daily-report> --font-file <CJK-font-file>
+```
+
+部署后也可通过已有 `entrypoint.py assemble-from-checkpoint` 使用相同参数。输出目录必须尚不存在，且必须在源检查点目录之外。命令校验源 manifest 声明的全部文件哈希，保留原草稿和审读文件原字节，并写出 `source-checkpoint.json`；新 manifest 记录 `generation_mode=checkpoint_assembly`、`model_calls=0`。旧检查点没有 `projection-input.json` 时，使用封存的原生 Cards、合入清单和论文选稿记录重建显示位置。
+
+直接读者写作按“完整草稿数 / 应写条目数”判断交付门槛，默认 85%，由 `SAGE_DAILY_MIN_COMPLETION_RATIO` 调整；零草稿或低于门槛仍报 `report_completion_below_minimum`。分母包含选中论文、应写 PR 和初始分析失败项，已筛除论文和初筛 pending 独立留痕。`automation_readiness.basis=written_drafts` 及其身份列表使调度器能重核计数；自动审读通过比例不再阻断预览出稿。
+
+所有完整草稿均保留在正文，包括 `unverified`、`needs_revision`、缺收据以及发布决策 `expert_required`、`blocked` 的条目。原始收据和发布决定不升级，待审正文有 `needs_review` 标记。`review-checklist.json` 按条目合并筛选待核、分析失败、写作缺项、读者审读和发布告警，保留各原因、原状态、标题及人工核对提示。
+
+有待核项时正常返回 0，交付状态为 `complete_with_pending`、`review_status=needs_review`、`publication_ready=false`。四件套为 `report.md`、`flow.png`、`report.docx`、`report.json`，另有 `manifest.json` 和复核清单。离线续装优先沿用条目集合、栏目和四字段完全相同的既有成稿归纳与分组；未保存或覆盖范围不同则使用数量说明和固定导语，并要求人工编写、核对本日归纳。`checkpoint_synthesis=reused/inventory_only` 如实区分两种情况，不冒充新生成的研究结论。网站 `import-pipeline-report.py <output> --inspect --expected-day 2026-12-08` 可以只读验收，调度 `review_ready` 仍仅代表交付待人工审稿。
