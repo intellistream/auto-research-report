@@ -254,7 +254,7 @@ def _validate_journal(reference, fingerprint, base, bound=None, *, candidate=Non
     for call in journal["calls"]:
         records = call["trace"]
         reply_hashes = [r["reply_sha256"] for r in records if "reply_sha256" in r]
-        if reply_hashes or call.get("error_code") == "paper_selection_exclude_uncertain":
+        if reply_hashes:
             _require(
                 isinstance(call.get("reply"), str)
                 and reply_hashes == [sha(call["reply"].encode())],
@@ -362,6 +362,23 @@ def _validate_journal(reference, fingerprint, base, bound=None, *, candidate=Non
     )
     rebuilt_from_reply = False
     for call in journal["calls"]:
+        if call.get("error_code") == "paper_selection_exclude_uncertain":
+            # 0c15 sealed no reply hashes or reply_context; only the exact legacy
+            # fingerprint verified above can use that format's full reply replay.
+            _require(
+                isinstance(call.get("reply"), str)
+                and bool(call["reply"].strip())
+                and (
+                    any("reply_sha256" in record for record in call["trace"])
+                    or (
+                        journal_policy == LEGACY_KEEP_POLICY_SHA256
+                        and "reply_context" not in journal
+                        and bool(call["trace"])
+                        and call["usage"]["requests"] > 0
+                    )
+                ),
+                "journal_reply_trace",
+            )
         try:
             rebuilt = decision_from_reply(
                 call["reply"], journal["decision"]["card_id"], context, policy_sha256=journal_policy

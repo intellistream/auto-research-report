@@ -334,7 +334,9 @@ def _rewrite_journal(ref, journal):
     ref["sha256"] = contract.sha(raw)
 
 
-def _historical_exclude_journal(tmp_path, *, cid="arxiv:2612.05654@v1", policy=None):
+def _historical_exclude_journal(
+    tmp_path, *, cid="arxiv:2612.05654@v1", policy=None, reply_hash=True
+):
     policy = contract.LEGACY_KEEP_POLICY_SHA256 if policy is None else policy
     candidate = {
         "title": "Synthetic historical paper",
@@ -376,13 +378,29 @@ def _historical_exclude_journal(tmp_path, *, cid="arxiv:2612.05654@v1", policy=N
     for attempt in (1, 2):
         trace = [
             {
+                "args": {},
+                "billing_source": "synthetic-offline",
+                "card_id": cid,
+                "completion_tokens": 10 * attempt,
                 "kind": "llm",
+                "model": "synthetic-offline-model",
+                "prompt_tokens": 20 * attempt,
+                "reasoning_effort": "high",
+                "reasoning_tokens": 0,
+                "request_hash": contract.digest([cid, attempt]),
+                "role": "paper-screen",
+                "round": attempt,
+                "status": "ok",
+                "step": "paper-screen",
                 "tokens": 30 * attempt,
+                "tool": None,
+                "usage_estimated": False,
                 "elapsed_seconds": 0.25 * attempt,
                 "go_allowance_usd": 0.001 * attempt,
-                "reply_sha256": contract.sha(reply.encode()),
             }
         ]
+        if reply_hash:
+            trace[0]["reply_sha256"] = contract.sha(reply.encode())
         calls.append(
             {
                 "attempt": attempt,
@@ -515,10 +533,16 @@ def test_journal_context_allows_empty_sources(tmp_path, mode):
 
 @pytest.mark.parametrize("cid", ["arxiv:2612.05654@v1", "arxiv:2612.05830@v1"])
 @pytest.mark.parametrize("mode", ["candidate", "superseded"])
+@pytest.mark.parametrize("reply_hash", [True, False], ids=["hashed", "0c15"])
 def test_legacy_exclude_uncertain_replays_pending_with_full_ledger(
-    tmp_path, monkeypatch, cid, mode
+    tmp_path, monkeypatch, cid, mode, reply_hash
 ):
-    inputs, candidate, ref, journal = _historical_exclude_journal(tmp_path, cid=cid)
+    inputs, candidate, ref, journal = _historical_exclude_journal(
+        tmp_path, cid=cid, reply_hash=reply_hash
+    )
+    assert "reply_context" not in journal
+    assert all(bool(call["trace"]) for call in journal["calls"])
+    assert all(("reply_sha256" in call["trace"][0]) == reply_hash for call in journal["calls"])
     before = {path: path.read_bytes() for path in tmp_path.rglob("*.json")}
     candidate_before = copy.deepcopy(candidate)
     # Direct candidates still need the sealed inputs to prove the policy fingerprint.
@@ -568,6 +592,83 @@ def test_legacy_exclude_uncertain_replays_pending_with_full_ledger(
     assert {path: path.read_bytes() for path in before} == before
 
 
+@pytest.mark.parametrize("cid", ["arxiv:2612.05702@v1", "arxiv:2612.05168@v1"])
+@pytest.mark.parametrize("mode", ["candidate", "superseded"])
+def test_legacy_hashless_exclusion_then_success_replays_full_ledger(tmp_path, cid, mode):
+    _, candidate, ref, journal = _historical_exclude_journal(tmp_path, cid=cid, reply_hash=False)
+    last = journal["calls"][-1]
+    answer = json.loads(last["reply"])
+    answer["novelty"] = "independent"
+    last["reply"] = json.dumps(answer, ensure_ascii=False)
+    last["error_code"] = None
+    journal["decision"] = contract.decision_from_reply(
+        last["reply"], cid, candidate, policy_sha256=contract.LEGACY_KEEP_POLICY_SHA256
+    )
+    _rewrite_journal(ref, journal)
+    assert "reply_context" not in journal
+    assert all(
+        call["trace"] and "reply_sha256" not in call["trace"][0] for call in journal["calls"]
+    )
+    before = {path: path.read_bytes() for path in tmp_path.rglob("*.json")}
+    candidate_before = copy.deepcopy(candidate)
+    replay = contract._validate_journal(
+        ref,
+        journal["fingerprint"] if mode == "candidate" else None,
+        None,
+        candidate=candidate if mode == "candidate" else None,
+    )
+    assert replay == journal and replay["decision"]["status"] == "exclude"
+    assert replay["usage"] == {"tokens": 90, "requests": 2, "seconds": 0.75}
+    assert replay["billing"]["reported_go_allowance_usd"] == 0.003
+    assert replay["billing"]["reported_request_count"] == 2
+    assert candidate == candidate_before
+    assert {path: path.read_bytes() for path in before} == before
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        ("empty-trace", "journal_reply_trace"),
+        ("non-llm-trace", "journal_reply_trace"),
+        ("trace-tokens", "call_usage"),
+        ("trace-billing", "call_billing"),
+        ("negative-tokens", "usage_values"),
+        ("empty-reply", "journal_reply_trace"),
+        ("blank-reply", "journal_reply_trace"),
+        ("nonstring-reply", "journal_reply_trace"),
+    ],
+)
+def test_legacy_hashless_exclusion_requires_reply_and_valid_trace(tmp_path, change, expected):
+    _, _, ref, journal = _historical_exclude_journal(tmp_path, reply_hash=False)
+    call = journal["calls"][0]
+    if change in {"empty-trace", "non-llm-trace"}:
+        if change == "empty-trace":
+            call["trace"] = []
+        else:
+            call["trace"][0]["kind"] = "tool"
+        call["usage"] = {
+            "tokens": sum(record.get("tokens", 0) for record in call["trace"]),
+            "requests": 0,
+            "seconds": sum(record.get("elapsed_seconds", 0) for record in call["trace"]),
+        }
+        call["billing"] = contract.billing_from_trace(call["trace"])
+        journal["usage"] = contract._usage_sum([row["usage"] for row in journal["calls"]])
+        journal["billing"] = contract.billing_sum([row["billing"] for row in journal["calls"]])
+    elif change == "trace-tokens":
+        call["trace"][0]["tokens"] += 1
+    elif change == "trace-billing":
+        call["trace"][0]["go_allowance_usd"] += 0.01
+    elif change == "negative-tokens":
+        call["trace"][0]["tokens"] = -1
+    else:
+        call["reply"] = {"empty-reply": "", "blank-reply": " ", "nonstring-reply": None}[change]
+    _rewrite_journal(ref, journal)
+    before = {path: path.read_bytes() for path in tmp_path.rglob("*.json")}
+    with pytest.raises(ValueError, match=f"^paper_selection_{expected}$"):
+        contract._validate_journal(ref, None, None)
+    assert {path: path.read_bytes() for path in before} == before
+
+
 @pytest.mark.parametrize(
     ("impact", "novelty", "support", "current_error", "legacy_error"),
     [
@@ -604,6 +705,7 @@ def test_reply_validation_preserves_current_and_exact_legacy_rules(
 
 
 @pytest.mark.parametrize("supplied", [False, True], ids=["bound-inputs", "candidate"])
+@pytest.mark.parametrize("reply_hash", [True, False], ids=["hashed", "0c15"])
 @pytest.mark.parametrize(
     "change",
     [
@@ -616,7 +718,8 @@ def test_reply_validation_preserves_current_and_exact_legacy_rules(
         "duplicate-key",
         "reply-without-rehash",
         "trace-hash",
-        "missing-reply-hash",
+        "multiple-reply-hashes",
+        "context-missing-reply-hash",
         "journal-hash",
         "historical-input-hash",
         "source-order",
@@ -629,10 +732,14 @@ def test_reply_validation_preserves_current_and_exact_legacy_rules(
         "zero-request-exclude",
     ],
 )
-def test_legacy_exclude_uncertain_rejects_forged_replay(tmp_path, supplied, change):
+def test_legacy_exclude_uncertain_rejects_forged_replay(tmp_path, supplied, reply_hash, change):
     policy = contract.POLICY_SHA256 if change == "current-policy" else None
-    inputs, candidate, ref, journal = _historical_exclude_journal(tmp_path, policy=policy)
+    inputs, candidate, ref, journal = _historical_exclude_journal(
+        tmp_path, policy=policy, reply_hash=reply_hash
+    )
     expected = "journal_reply_invalid|journal_reply_decision"
+    if change in {"current-policy", "unbound-policy"} and not reply_hash:
+        expected = "journal_reply_trace"
     if change in {"legacy-valid-reply", "legacy-invalid-axis", "forged-quote", "forged-source"}:
         for call in journal["calls"]:
             reply = json.loads(call["reply"])
@@ -650,7 +757,8 @@ def test_legacy_exclude_uncertain_rejects_forged_replay(tmp_path, supplied, chan
         "duplicate-key",
         "reply-without-rehash",
         "trace-hash",
-        "missing-reply-hash",
+        "multiple-reply-hashes",
+        "context-missing-reply-hash",
     }:
         call = journal["calls"][0]
         if change == "malformed-json":
@@ -658,12 +766,26 @@ def test_legacy_exclude_uncertain_rejects_forged_replay(tmp_path, supplied, chan
         elif change == "duplicate-key":
             call["reply"] = '{"status":"keep",' + call["reply"][1:]
         elif change == "reply-without-rehash":
+            call["trace"][0]["reply_sha256"] = contract.sha(call["reply"].encode())
             call["reply"] += " "
         elif change == "trace-hash":
             call["trace"][0]["reply_sha256"] = "0" * 64
+        elif change == "multiple-reply-hashes":
+            call["trace"][0]["reply_sha256"] = contract.sha(call["reply"].encode())
+            call["trace"].append({"reply_sha256": call["trace"][0]["reply_sha256"]})
         else:
-            del call["trace"][0]["reply_sha256"]
-        if change in {"reply-without-rehash", "trace-hash", "missing-reply-hash"}:
+            call["trace"][0].pop("reply_sha256", None)
+            journal["reply_context"] = {
+                key: candidate[key]
+                for key in (
+                    "sources",
+                    "source_kinds",
+                    "source_order",
+                    "omitted_source_ids",
+                    "substantive_sources",
+                )
+            }
+        if change not in {"malformed-json", "duplicate-key"}:
             expected = "journal_reply_trace"
     elif change == "historical-input-hash":
         path = Path(ref["candidate_inputs_ref"]["path"])
@@ -720,9 +842,15 @@ def test_legacy_exclude_uncertain_rejects_forged_replay(tmp_path, supplied, chan
             billing=contract.billing_sum([]),
         )
         expected = "journal_reply_decision"
-    if change not in {"reply-without-rehash", "trace-hash", "missing-reply-hash"}:
+    if change not in {
+        "reply-without-rehash",
+        "trace-hash",
+        "multiple-reply-hashes",
+        "context-missing-reply-hash",
+    }:
         for call in journal["calls"]:
-            call["trace"][0]["reply_sha256"] = contract.sha(call["reply"].encode())
+            if "reply_sha256" in call["trace"][0]:
+                call["trace"][0]["reply_sha256"] = contract.sha(call["reply"].encode())
     _rewrite_journal(ref, journal)
     if change == "journal-hash":
         ref["sha256"] = "0" * 64
