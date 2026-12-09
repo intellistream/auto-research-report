@@ -158,17 +158,20 @@ def test_local_repair_keeps_all_valid_prose_and_marks_unresolved_claim(repair):
         assert actual["title"] == original["title"]
         assert actual["paragraphs"][0] == original["paragraphs"][0]
         assert actual["sourceIds"] == original["sourceIds"]
-    assert "80%" not in json.dumps(result, ensure_ascii=False)
+    assert "80%" not in json.dumps(
+        {k: v for k, v in result.items() if k != "needsReview"}, ensure_ascii=False
+    )
     if repair == "fixed":
         assert not result.get("needsReview")
     else:
         assert result["needsReview"][0]["path"] == "sections.1.paragraphs.1"
+        assert "80%" in result["needsReview"][0]["claim"]
         assert "待人工复核" in result["sections"][1]["paragraphs"][1]
     assert synthesis.validate_research_bindings(result, [reading(paper)], [paper])
 
 
 @pytest.mark.parametrize("fault", ["fake_source", "empty_section", "unread"])
-def test_structural_failures_never_use_local_salvage(fault):
+def test_bad_citation_is_isolated_but_empty_prose_or_no_read_evidence_still_fail(fault):
     paper, draft, plan = draft_fixture()
     draft["sections"][1]["paragraphs"].pop()
     readings = [reading(paper)]
@@ -189,8 +192,16 @@ def test_structural_failures_never_use_local_salvage(fault):
         api_key="fixture",
         transport=httpx.MockTransport(responder),
     ) as model:
-        with pytest.raises((CitationError, ValidationError, HarnessError)):
-            synthesis.synthesize_research(plan, readings, [paper], [], {}, model, Deadline(600))
+        if fault == "fake_source":
+            result = synthesis.synthesize_research(
+                plan, readings, [paper], [], {}, model, Deadline(600)
+            )
+            assert result["sections"][0]["sourceIds"] == []
+            assert result["abstract"] and len(result["sections"]) == 3
+            assert result["needsReview"][0]["sourceId"] == "forged"
+        else:
+            with pytest.raises((CitationError, ValidationError, HarnessError)):
+                synthesis.synthesize_research(plan, readings, [paper], [], {}, model, Deadline(600))
     assert len(calls) <= 2  # Schema repair is bounded; no citation salvage call.
 
 
@@ -399,7 +410,8 @@ def test_local_patch_consumes_remaining_synthesis_budget_and_preserves_draft():
         assert counted.attempts[-1]["status"] == "budget_exhausted"
         assert not counted.blocked
     assert len(calls) == 2 and len(result["sections"]) == 3
-    assert result["needsReview"] and "80%" not in json.dumps(result)
+    assert result["needsReview"] and "80%" not in json.dumps(result["sections"])
+    assert "80%" in result["needsReview"][0]["claim"]
 
 
 def test_full_query_keeps_valid_body_and_cannot_auto_approve_pending_claim(monkeypatch):
@@ -780,7 +792,7 @@ def test_fix2_local_patch_preserves_untouched_sentences_and_required_plan(patch)
     assert len(calls) == 2
     assert result["sections"][1]["paragraphs"][0].startswith(good)
     assert result["researchQuestions"] == [row["text"] for row in plan["questions"]]
-    assert "80%" not in json.dumps(result)
+    assert "80%" not in json.dumps({k: v for k, v in result.items() if k != "needsReview"})
     assert bool(result.get("needsReview")) is (patch != "faithful")
 
 

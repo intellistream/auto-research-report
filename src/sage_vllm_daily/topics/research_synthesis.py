@@ -29,7 +29,8 @@ sections 使用 title/paragraphs/sourceIds；按核心结论、瓶颈与技术�
 最小验证方案必须明确写「待执行验证计划」，包括固定条件、对照、指标、反证条件，不能写成已实测结果。
 性能或数值只可复述同一引用摘录中作者明示的结果及条件，不得创造收益、跨平台外推或把方案参数写成结果。
 摘录的 sentences.context 是原始完整句，必须保留其中的否定、模态、条件和比较基线；上下文不能充当额外摘录。
-只有摘要与 PR 作者描述，没有论文全文、图表、diff 核验或复现。说明这一边界及未知项。
+按每条 reading.readDepth 区分摘要、全文核心章节和 PR 作者描述；全文摘录可解释设计/方法/实验/局限，未选择的原文不能当作证据。
+没有 diff 核验或复现。相关或背景证据也要形成完整摘要与多章分析，明确「暂无直接工程 PR / 仍缺直接证据」；不能外推为平台实现已验证。
 taxonomy 形状为 problem/approach/tradeoff/sourceIds；gaps 为 title/observation/question/validation/sourceIds。
 无直接证据的领域创新和无人研究断言禁止出现；没有可证据支持的 taxonomy/gaps 时留空。
 每项 sourceIds 非空、不重复，只用 allowedSourceIds。修订时只用完全相同的 readings，按 review 纠正同一稿。
@@ -54,6 +55,11 @@ verdict=supported 必须有实质回答的 sectionIndexes（从零开始）和�
 验证方案只能标为待执行；检索缺失不能支持无人研究/首创断言。指出缺失和无证据支持的推断。
 issues 使用 kind/claim/reason/sourceIds；有任何问题或任何未覆盖项目时 approved=false。
 只有每项均有直接证据支持、引用合法、没有越界声明时才能 approved=true。"""
+REVIEW_PROMPT += """
+只返回紧凑的结构化 JSON，不输出推理过程、不复述整篇正文或摘录。
+每项 assessment.reason 至多100字，issue.claim至多100字、reason至多160字，相同问题合并，issues至多4条。
+相关/背景证据可以支持有边界的分析，但不能将缺少直接证据的项目标为 supported。
+"""
 
 
 class Section(StrictResult):
@@ -88,13 +94,37 @@ class ResearchBody(StrictResult):
 
 class LocalWarning(StrictResult):
     path: Text
-    reasonCode: Literal["numeric_binding_unverified"] = "numeric_binding_unverified"
-    sourceIds: SourceIds
+    reasonCode: Literal[
+        "numeric_binding_unverified", "citation_binding_unverified", "required_output_unverified"
+    ] = "numeric_binding_unverified"
+    sourceIds: list[Text] = Field(max_length=6)
+    sourceId: str = ""
+    section: str = ""
+    field: str = ""
+    claim: str = ""
+    reason: str = ""
+
+
+class RetainedSection(Section):
+    sourceIds: list[Text] = Field(max_length=6)
+
+
+class RetainedComparison(Comparison):
+    sourceIds: list[Text] = Field(max_length=6)
+
+
+class RetainedGap(Gap):
+    sourceIds: list[Text] = Field(max_length=6)
 
 
 class ResearchDraft(ResearchBody):
     # Added by local validation only; the model still produces ResearchBody.
-    needsReview: list[LocalWarning] = Field(default_factory=list, max_length=128)
+    abstractSourceIds: list[Text] = Field(max_length=6)
+    # A local evidence-boundary chapter can follow the model's eight chapters.
+    sections: list[RetainedSection] = Field(min_length=1, max_length=9)
+    taxonomy: list[RetainedComparison] = Field(default_factory=list, max_length=5)
+    gaps: list[RetainedGap] = Field(default_factory=list, max_length=5)
+    needsReview: list[LocalWarning] = Field(default_factory=list, max_length=1024)
 
 
 class TextRepair(StrictResult):
@@ -387,14 +417,15 @@ def _supported_claim(claim, context, sentence):
     return False
 
 
-def _research_bindings(candidate, readings, papers, pull_requests=()):
+def _research_bindings(candidate, readings, papers, pull_requests=(), *, allow_local=False):
     """Reject structural violations; collect local claim failures separately."""
     body = ResearchDraft.model_validate(candidate).model_dump()
     if not body["needsReview"]:
         body.pop("needsReview")
     sources = _read_sources(readings, papers, pull_requests)
     for warning in body.get("needsReview", []):
-        _binding(warning["sourceIds"], sources.keys())
+        if warning["sourceIds"]:
+            _binding(warning["sourceIds"], sources.keys())
     statements = [
         ("", {"abstract": body["abstract"], "sourceIds": body["abstractSourceIds"]}),
         *(
@@ -406,6 +437,17 @@ def _research_bindings(candidate, readings, papers, pull_requests=()):
     warnings = []
     for prefix, statement in statements:
         ids = statement["sourceIds"]
+        citation_path = prefix + "sourceIds" if prefix else "abstractSourceIds"
+        locally_unbound = (
+            allow_local
+            and not ids
+            and any(
+                row["path"] == citation_path and row["reasonCode"] == "citation_binding_unverified"
+                for row in body.get("needsReview", [])
+            )
+        )
+        if locally_unbound:
+            continue
         _binding(ids, sources.keys())
         excerpts = [
             sentence
@@ -438,15 +480,22 @@ def _research_bindings(candidate, readings, papers, pull_requests=()):
                             "sourceIds": ids,
                             "reasonCode": "numeric_binding_unverified",
                             "context": context,
+                            "sourceId": ids[0],
+                            "section": prefix.rstrip(".") or "abstract",
+                            "field": path,
+                            "claim": claim,
+                            "reason": "numeric_or_performance_claim_not_bound_to_read_excerpt",
                         }
                         if warning not in warnings:
                             warnings.append(warning)
     return body, warnings
 
 
-def validate_research_bindings(candidate, readings, papers, pull_requests=()):
+def validate_research_bindings(candidate, readings, papers, pull_requests=(), *, allow_local=False):
     """Strict public validator, including the numeric anti-fabrication boundary."""
-    body, warnings = _research_bindings(candidate, readings, papers, pull_requests)
+    body, warnings = _research_bindings(
+        candidate, readings, papers, pull_requests, allow_local=allow_local
+    )
     if warnings:
         raise CitationError(
             "Research numeric/performance claim lacks same-metric read-excerpt evidence"
@@ -518,6 +567,112 @@ def _retain_draft(body, warnings):
     return body
 
 
+def isolate_research_citations(candidate, allowed, known):
+    """Remove only bad citation links; retain prose with explicit local receipts.
+
+    Used for model prose and the older PR gap appendix, which may cite a
+    retrieved candidate that never entered the final evidence reading set.
+    """
+    body = deepcopy(candidate)
+    diagnostics = list(body.get("needsReview", []))
+    statements = [("abstract", body, "abstractSourceIds")]
+    statements.extend(
+        (f"{kind}.{index}", row, "sourceIds")
+        for kind in ("sections", "taxonomy", "gaps")
+        for index, row in enumerate(body.get(kind, []))
+    )
+    for section, row, field in statements:
+        path = field if section == "abstract" else section + "." + field
+        ids = row.get(field, [])
+        valid = list(dict.fromkeys(source_id for source_id in ids if source_id in allowed))
+        seen = set()
+        failures = []
+        for source_id in ids:
+            if source_id in seen or source_id not in allowed:
+                failures.append(
+                    (
+                        source_id,
+                        "duplicate_source"
+                        if source_id in seen
+                        else "source_not_read"
+                        if source_id in known
+                        else "unknown_source",
+                    )
+                )
+            seen.add(source_id)
+        if not ids and not any(
+            warning["path"] == path and warning["reasonCode"] == "citation_binding_unverified"
+            for warning in diagnostics
+        ):
+            failures.append(("", "missing_source"))
+        if not failures:
+            continue
+        claim = "\n".join(
+            value if isinstance(value, str) else "\n".join(value)
+            for key, value in row.items()
+            if key in {"abstract", "paragraphs", "observation", "approach", "question"}
+        )
+        for source_id, reason in failures:
+            diagnostic = {
+                "path": path,
+                "sourceId": source_id,
+                "sourceIds": valid,
+                "section": section,
+                "field": field,
+                "claim": claim,
+                "reasonCode": "citation_binding_unverified",
+                "reason": reason,
+            }
+            if diagnostic not in diagnostics:
+                diagnostics.append(diagnostic)
+        row[field] = valid
+        # The original text remains intact, including long validated drafts.
+        marker = "【本段部分引文待复核，未核实内容不能作为结论】"
+        key = (
+            "abstract"
+            if section == "abstract"
+            else "paragraphs"
+            if "paragraphs" in row
+            else "observation"
+            if "observation" in row
+            else "approach"
+        )
+        text = row.get(key)
+        if isinstance(text, list):
+            if marker not in text[0] and len(text[0]) + len(marker) <= MAX_TEXT_LENGTH:
+                text[0] = marker + text[0]
+        elif (
+            isinstance(text, str)
+            and marker not in text
+            and len(text) + len(marker) <= MAX_TEXT_LENGTH
+        ):
+            row[key] = marker + text
+    if diagnostics:
+        body["needsReview"] = diagnostics
+    return body
+
+
+def _isolate_required_outputs(body, query_plan):
+    try:
+        _validate_required_outputs(body, query_plan)
+    except CitationError as error:
+        body.setdefault("needsReview", []).append(
+            {
+                "path": "researchQuestions"
+                if body["researchQuestions"] != [q["text"] for q in query_plan["questions"]]
+                else "sections",
+                "reasonCode": "required_output_unverified",
+                "sourceIds": [],
+                "section": "research_contract",
+                "field": "requiredOutputs",
+                "claim": "研究问题或待执行验证计划未遵守研究计划。",
+                "reason": str(error),
+            }
+        )
+        body["researchQuestions"] = [q["text"] for q in query_plan["questions"]]
+    return body
+
+
 def synthesize_research(
     query_plan,
     readings,
@@ -544,6 +699,13 @@ def synthesize_research(
         "readings": list(bound.values()),
         "allowedSourceIds": sorted(bound),
         "prAnalysis": pr_analysis,
+        "evidenceBoundary": {
+            "directSources": sum(row["relevance"] == "direct" for row in bound.values()),
+            "directEngineeringPRs": sum(
+                row["relevance"] == "direct" and source_id in {pr["id"] for pr in pull_requests}
+                for source_id, row in bound.items()
+            ),
+        },
     }
     if previous is not None:
         payload.update(previousDraft=previous, review=review)
@@ -560,8 +722,20 @@ def synthesize_research(
         max_retries=1,
         retry_truncated=True,
     ).model_dump()
-    body, warnings = _research_bindings(result, readings, papers, pull_requests)
-    _validate_required_outputs(body, query_plan)
+    if not payload["evidenceBoundary"]["directSources"]:
+        boundary = "现有已读材料仅支持相关机制与背景分析，仍缺直接证据；暂无直接工程 PR，不能据此断言目标平台已实现或实测有效。"
+        result["sections"].append(
+            {
+                "title": "直接证据与工程边界",
+                "paragraphs": [boundary],
+                "sourceIds": sorted(bound)[:6],
+            }
+        )
+    result = isolate_research_citations(
+        result, bound.keys(), {row["id"] for row in [*papers, *pull_requests]}
+    )
+    result = _isolate_required_outputs(result, query_plan)
+    body, warnings = _research_bindings(result, readings, papers, pull_requests, allow_local=True)
     # Unparsed Chinese magnitudes go directly to manual review. The numeric
     # patcher must not guess a conversion and clear an ambiguous ratio.
     repairable = [row for row in warnings if not _CHINESE_QUANTITY.search(row["context"])]
@@ -592,7 +766,9 @@ def synthesize_research(
                 _check_repair_preserves_sentences(body, repair, repairable)
                 _set_text(patched, repair["path"], repair["text"])
             _validate_required_outputs(patched, query_plan)
-            patched, remaining = _research_bindings(patched, readings, papers, pull_requests)
+            patched, remaining = _research_bindings(
+                patched, readings, papers, pull_requests, allow_local=True
+            )
             body, warnings = patched, remaining
         except (HarnessError, ResearchDeadline, CitationError):
             pass
@@ -601,9 +777,11 @@ def synthesize_research(
     if previous and previous.get("needsReview"):
         # A full-draft rewrite is not proof that a pending local concern was
         # reviewed. Carry the warning through to independent/manual review.
-        body["needsReview"] = previous["needsReview"]
-    _validate_required_outputs(body, query_plan)
-    validate_research_bindings(body, readings, papers, pull_requests)
+        body["needsReview"] = [
+            *previous["needsReview"],
+            *(row for row in body.get("needsReview", []) if row not in previous["needsReview"]),
+        ]
+    validate_research_bindings(body, readings, papers, pull_requests, allow_local=True)
     return body
 
 
@@ -615,7 +793,7 @@ def review_research(
     deadline.check()
     if model is None:
         raise ValueError("Research review requires the caller's model")
-    validate_research_bindings(candidate, readings, papers, pull_requests)
+    validate_research_bindings(candidate, readings, papers, pull_requests, allow_local=True)
     bound = _read_sources(readings, papers, pull_requests)
     payload = {"queryPlan": query_plan, "candidate": candidate, "readings": list(bound.values())}
     result = run_structured(
@@ -626,6 +804,7 @@ def review_research(
         deadline.budget("topic-research-review", 180, 64000),
         client=model,
         max_retries=1,
+        retry_truncated=True,
     ).model_dump()
     all_supported = True
     for key, id_key, required in (

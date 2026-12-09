@@ -1,0 +1,87 @@
+"""Bounded same-version arXiv core sections for topic evidence reading."""
+
+import re
+import time
+
+from sage_vllm_daily.lookup.arxiv import (
+    ArxivError,
+    ArxivSourceIntegrityError,
+    fetch_fixed_version_sources,
+)
+
+FULLTEXT_SECONDS = 60
+PAPER_SECONDS = 10
+FULLTEXT_CHARS = 24000
+CORE_SECTION = re.compile(
+    r"method|design|architect|approach|implement|experiment|evaluat|result|limitation|discussion",
+    re.I,
+)
+
+
+def acquire_paper_fulltext(papers, client, deadline, *, progress=None):
+    """Read at most six selected papers; one failure cannot discard its peers.
+
+    The existing fixed-version reader supplies HTML with PDF fallback, identity
+    checks, byte caps and a killed/reaped PDF parser subprocess. Acquisition has
+    its own 12-request cap and leaves time for synthesis/review.
+    """
+    expires = min(time.monotonic() + FULLTEXT_SECONDS, deadline.expires - 30)
+    requests_left = 12
+    for paper in papers[:6]:
+        if paper.get("repository"):
+            continue
+        if progress:
+            progress()
+        if paper.get("fullText"):
+            continue
+        receipt = {"status": "abstract_only", "reasonCode": "fulltext_unavailable", "requests": []}
+        paper["fullTextAcquisition"] = receipt
+        identity = re.fullmatch(r"https://arxiv\.org/abs/(.+?)(v[1-9]\d*)", paper.get("url", ""))
+        if not identity:
+            receipt["reasonCode"] = "fulltext_version_unavailable"
+            continue
+        if time.monotonic() >= expires or requests_left <= 0:
+            receipt["reasonCode"] = "fulltext_budget_exhausted"
+            continue
+        acquired = {}
+        try:
+            acquired = fetch_fixed_version_sources(
+                identity[1],
+                identity[2],
+                paper["title"],
+                deadline=min(expires, time.monotonic() + PAPER_SECONDS),
+                max_requests=min(2, requests_left),
+                client=client,
+            )
+        except ArxivSourceIntegrityError as error:
+            acquired = getattr(error, "acquired", {})
+            receipt["reasonCode"] = str(error)
+        except (ArxivError, ValueError) as error:
+            receipt["reasonCode"] = type(error).__name__
+        receipt["requests"] = acquired.get("receipts", [])
+        requests_left -= acquired.get("http_requests", len(receipt["requests"]))
+        items = acquired.get("items", [])
+        # Keep the order of core sections, followed by other context. Whole
+        # section/page locators remain available even when text is capped.
+        ranked = sorted(
+            items, key=lambda item: bool(CORE_SECTION.search(item.text[:300])), reverse=True
+        )
+        pieces, sections, remaining = [], [], FULLTEXT_CHARS
+        for item in ranked:
+            if remaining <= 0:
+                break
+            text = item.text[: min(6000, remaining)]
+            if text.strip():
+                pieces.append(text)
+                sections.append({"url": item.locator, "characters": len(text)})
+                remaining -= len(text) + 2
+        if pieces:
+            paper.update(
+                fullText="\n\n".join(pieces),
+                fullTextSections=sections,
+                evidenceLevel="arXiv 预印本全文核心章节（有界提取，未复现）",
+            )
+            receipt.update(status="available", reasonCode="fulltext_sections_acquired")
+        elif receipt["reasonCode"] == "fulltext_unavailable" and receipt["requests"]:
+            last = receipt["requests"][-1]
+            receipt["reasonCode"] = last.get("error") or "no_usable_fulltext"

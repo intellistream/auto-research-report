@@ -58,7 +58,7 @@ def reader_quality_lines(report):
         "evidence_limits": "证据与适用边界",
         "minimal_validation": "最小验证方案",
         "papers": "论文证据",
-        "papers_read": "论文摘要原文阅读",
+        "papers_read": "论文原文阅读",
         "papers_cited_in_body": "已读论文的正文引用与独立审阅",
         "paper_reading_review": "论文阅读核查",
         "substantive_body": "实质研究正文",
@@ -81,6 +81,15 @@ def reader_quality_lines(report):
         yield "缺失项：" + "、".join(outputs.get(item, item) for item in missing)
     for code in quality.get("reasonCodes", []):
         yield _REASONS.get(code, str(code))
+    for warning in report.get("needsReview", []):
+        yield (
+            "待复核："
+            + warning.get("sourceId", "")
+            + " · "
+            + warning.get("path", "")
+            + " · "
+            + warning.get("reason", warning.get("reasonCode", ""))
+        )
 
 
 def reader_research_sections(report):
@@ -165,7 +174,7 @@ def _beijing_day(value):
 
 def query_evidence_groups(report):
     paper_items = [
-        (paper, f"首次提交于 {_beijing_day(paper['publishedAt'])} · arXiv 摘要")
+        (paper, f"首次提交于 {_beijing_day(paper['publishedAt'])} · {_paper_scope(paper)}")
         for paper in report.get("papers", [])
     ]
     yield "papers", "论文进展", paper_items, "本次检索范围内没有可展示的论文。"
@@ -342,12 +351,26 @@ def reader_metadata(report):
     coverage = report.get("coverage", {})
     start = coverage.get("startDate", report.get("asOf", ""))
     end = coverage.get("endDate", report.get("asOf", ""))
-    parts = [f"{start} 至 {end}", "论文摘要与 PR 作者说明", "有限检索"]
+    scope = (
+        "论文核心章节/摘要与 PR 作者说明"
+        if any(
+            row.get("readDepth") == "full_text_sections" and row.get("readStatus") == "read"
+            for row in report.get("evidenceReadings", [])
+        )
+        else "论文摘要与 PR 作者说明"
+    )
+    parts = [f"{start} 至 {end}", scope, "有限检索"]
     if any(source["status"] == "unavailable" for source in coverage.get("sources", [])):
         parts.append("部分来源暂不可用")
     if report.get("review", {}).get("status") in ("needs_review", "unavailable"):
         parts.append("综合结论待核查")
     return " · ".join(parts)
+
+
+def _paper_scope(paper):
+    if paper.get("readDepth") == "full_text_sections" and paper.get("readStatus") == "read":
+        return "预印本摘要 · 已读全文核心章节"
+    return "arXiv 摘要"
 
 
 def reader_pr_entries(report):
@@ -575,7 +598,10 @@ dd{margin:.15rem 0 .8rem}
             [
                 f'<section class="paper"{anchor}>',
                 f"<h3>{source_link(paper['url'], paper['title'])}</h3>",
-                p(f"首次提交于 {_beijing_day(paper['publishedAt'])} · 预印本摘要", "meta"),
+                p(
+                    f"首次提交于 {_beijing_day(paper['publishedAt'])} · {_paper_scope(paper)}",
+                    "meta",
+                ),
                 p(reader_excerpt(paper.get("summary", ""))),
                 "</section>",
             ]

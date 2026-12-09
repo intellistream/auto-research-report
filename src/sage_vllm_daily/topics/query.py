@@ -40,7 +40,8 @@ from .query_plan import (
     build_query_plan,
     build_zero_paper_fallback_queries,
     compile_arxiv_query,
-    compile_github_query,
+    compile_github_queries,
+    github_core_term,
     has_inference_system_intent,
     matches_mechanism,
     safe_term,
@@ -51,7 +52,7 @@ from .query_plan import (
 from .query_plan import PLAN_PROMPT as PLAN_PROMPT
 from .report_title import fallback_short_title, generate_short_title
 from .reports import digest
-from .research_synthesis import review_research, synthesize_research
+from .research_synthesis import isolate_research_citations, review_research, synthesize_research
 from .verification import (
     MAX_SUPPLEMENT_ROUNDS,
     PROSE_FIELDS,
@@ -387,6 +388,30 @@ def _paper_relevance(row, plan):
     question = plan.originalQuery + " " + " ".join(term for group in concepts for term in group)
     system_question = has_inference_system_intent(plan)
     topic = short_topic_term(plan).casefold()
+    domain_conflict = re.search(
+        r"\b(?:kinematic\w*|retarget\w*|robot\w*|grasp\w*|dexterous|motion[ -]capture|"
+        r"mobile\s+gui|gui\s+control|touchscreen|biomedical|clinical|medical|"
+        r"biolog\w*|genomic\w*|protein|drug|molecular|crystal\w*|materials?|traffic|transportation|"
+        r"financial|portfolio|stock\s+market|trading)\b",
+        text,
+        re.I,
+    )
+    explicit_system = _matches(
+        text,
+        [
+            *CROSS_DOMAIN_PHRASES,
+            "LLM inference scheduler",
+            "LLM serving scheduler",
+            "NPU compiler",
+            "GPU compiler",
+            "tensor compiler",
+            "kernel launch",
+            "operator fusion",
+            "graph compilation",
+        ],
+    )
+    if system_question and domain_conflict and not explicit_system:
+        return 0
     # Include portable mechanisms even when the planner supplied only platform
     # synonyms. These are also used by the zero-paper searches.
     for pattern, terms in (
@@ -544,7 +569,26 @@ def _request(
             "GET", url, params=params, headers=headers, timeout=clock.remaining()
         ) as response:
             clock.remaining()
-            response.raise_for_status()
+            if response.is_error:
+                # Retain the public provider's exact diagnostic, bounded by the
+                # same byte/time limits as successful responses.
+                if not bounded and not response.is_stream_consumed:
+                    response.raise_for_status()
+                error_body = bytearray()
+                for chunk in response.iter_bytes():
+                    clock.remaining()
+                    error_body.extend(chunk[: max(0, 4096 - len(error_body))])
+                    if len(error_body) >= 4096:
+                        break
+                try:
+                    response.raise_for_status()
+                except httpx.HTTPStatusError as error:
+                    try:
+                        data = json.loads(error_body)
+                        error.upstream_message = str(data.get("message", ""))[:500]
+                    except (ValueError, AttributeError):
+                        error.upstream_message = ""
+                    raise
             # In-memory mock responses are safe. An injected blocking stream
             # without a cancellable/timed network backend cannot enforce this
             # contract, so reject it before calling its potentially blocking iterator.
@@ -650,6 +694,13 @@ def _finish_search_receipt(receipt, selected, *, incomplete=False):
 
 
 def _search_failure(receipt, error):
+    if isinstance(error, httpx.HTTPStatusError):
+        receipt.update(
+            httpStatus=error.response.status_code,
+            errorType=type(error).__name__,
+            upstreamMessage=getattr(error, "upstream_message", ""),
+            limited=True,
+        )
     if isinstance(error, RetrievalLimit):
         receipt.update(status="budget_exhausted", limited=True, reasonCode=str(error))
     elif isinstance(error, ResearchDeadline):
@@ -906,16 +957,31 @@ def _search_prs(
     candidates = {}
     queries = []
     origins = {}
-    for spec in specs:
+    # Every generated query is independently budgeted. Precision alternatives
+    # precede word-group variants, and all results share the PR identity pool.
+    pending = sorted(
+        [
+            (priority, spec, expression)
+            for spec in specs
+            for priority, expression in enumerate(
+                compile_github_queries(repository, spec.terms, start, end)
+            )
+        ],
+        key=lambda row: row[0],
+    )
+    for index, (priority, spec, expression) in enumerate(pending, 1):
         if progress:
             progress()
-        expression = compile_github_query(repository, spec.terms, start, end)
         receipt = _search_receipt(
-            f"{repository.rsplit('/', 1)[1]}-{spec.id}", "engineering", expression, start, end
+            f"{repository.rsplit('/', 1)[1]}-{spec.id}-{index}",
+            "engineering",
+            expression,
+            start,
+            end,
         )
         queries.append(receipt)
 
-        def fetch_pages(spec=spec, receipt=receipt, expression=expression):
+        def fetch_pages(spec=spec, receipt=receipt, expression=expression, fallback_for=None):
             matched = set()
             try:
                 if budget:
@@ -972,6 +1038,27 @@ def _search_prs(
                         yield True
             except SOURCE_ERRORS as error:
                 _search_failure(receipt, error)
+                if (
+                    isinstance(error, httpx.HTTPStatusError)
+                    and error.response.status_code == 422
+                    and fallback_for is None
+                ):
+                    core = github_core_term(spec.terms)
+                    shorter = compile_github_queries(repository, [core], start, end)[0]
+                    if len(shorter) >= len(expression):
+                        core = core.split()[0]
+                        shorter = compile_github_queries(repository, [core], start, end)[0]
+                    if len(shorter) < len(expression):
+                        fallback = EngineeringQuery(
+                            id=spec.id, conceptIds=spec.conceptIds, terms=[core]
+                        )
+                        retry = _search_receipt(
+                            receipt["queryId"] + "-core", "engineering", shorter, start, end
+                        )
+                        retry["fallbackFor"] = receipt["queryId"]
+                        receipt["fallbackQueryId"] = retry["queryId"]
+                        queries.append(retry)
+                        yield from fetch_pages(fallback, retry, shorter, receipt)
                 if not receipt["pageFetched"]:
                     return
                 incomplete = True
@@ -980,6 +1067,15 @@ def _search_prs(
         if deferred_pages is None:
             for _ in pages:
                 pass
+        elif priority:
+            # Let both repositories and academic tracks receive their first
+            # precision queries before spending the shared budget on variants.
+            def resume(pages=pages):
+                for _ in pages:
+                    pass
+                return result()
+
+            deferred_pages.append((receipt, resume))
         elif next(pages, False):
 
             def resume(pages=pages):
@@ -1940,6 +2036,7 @@ class _ResearchWorkflow:
             self.deadline,
             pr_decisions=self.pr_decisions,
             progress=self._checkpoint,
+            client=self.client,
         )
         self._save_stage("evidence_reading", published)
         if self.model.blocked or not self.deadline.remaining:
@@ -1955,12 +2052,7 @@ class _ResearchWorkflow:
                 self.research_synthesis["reasonCodes"].append("evidence_binding_failed")
             return published
         if not any(row["relevance"] == "direct" for row in read):
-            self.research_review = {
-                "status": "insufficient_evidence",
-                "approved": False,
-                "issues": [],
-            }
-            return published
+            self.research_synthesis["reasonCodes"] = ["no_direct_evidence"]
         prior_body = None
         for attempt in range(2):
             if attempt:
@@ -1993,6 +2085,11 @@ class _ResearchWorkflow:
                 # PR gaps have their own independent receipt and remain useful
                 # even when a later body/revision has no additional gaps.
                 published["gaps"] = [*deepcopy(pr_gaps), *published["gaps"]]
+                published = isolate_research_citations(
+                    published,
+                    {row["sourceId"] for row in read},
+                    {row["id"] for row in [*self.papers, *self.pull_requests]},
+                )
                 for index, section in enumerate(published["sections"], 1):
                     section["id"] = f"finding-{index}"
                 for index, gap in enumerate(published["gaps"], 1):
@@ -2001,7 +2098,11 @@ class _ResearchWorkflow:
                 used = set(body["abstractSourceIds"])
                 for key in ("sections", "taxonomy", "gaps"):
                     used.update(source_id for row in body[key] for source_id in row["sourceIds"])
-                references = {row["id"]: row for row in published.get("references", [])}
+                references = {
+                    row["id"]: row
+                    for row in published.get("references", [])
+                    if row["id"] in {reading["sourceId"] for reading in read}
+                }
                 for source in [*self.papers, *self.pull_requests]:
                     if source["id"] in used:
                         references[source["id"]] = {
@@ -2115,22 +2216,34 @@ class _ResearchWorkflow:
             "paperReview": {
                 "status": "complete"
                 if any(
-                    row["readStatus"] == "read" and row["readDepth"] == "abstract_only"
+                    row["readStatus"] == "read"
+                    and row["readDepth"] in {"abstract_only", "full_text_sections"}
                     for row in self.evidence_readings
                 )
                 else "unavailable",
-                "readDepth": "abstract_only",
+                "readDepth": "full_text_sections"
+                if any(
+                    row["readStatus"] == "read" and row["readDepth"] == "full_text_sections"
+                    for row in self.evidence_readings
+                )
+                else "abstract_only",
                 "excerptBindingsValidated": bool(
                     any(
-                        row["readStatus"] == "read" and row["readDepth"] == "abstract_only"
+                        row["readStatus"] == "read"
+                        and row["readDepth"] in {"abstract_only", "full_text_sections"}
                         for row in self.evidence_readings
                     )
                 ),
                 "papersRead": sum(
-                    row["readStatus"] == "read" and row["readDepth"] == "abstract_only"
+                    row["readStatus"] == "read"
+                    and row["readDepth"] in {"abstract_only", "full_text_sections"}
                     for row in self.evidence_readings
                 ),
-                "notice": "只核查摘要阅读与原文切片绑定，不代表全文或科学结论审稿通过。",
+                "fullTextPapersRead": sum(
+                    row["readStatus"] == "read" and row["readDepth"] == "full_text_sections"
+                    for row in self.evidence_readings
+                ),
+                "notice": "只核查实际阅读范围与原文切片绑定；全文核心章节是有界提取，不代表整篇图表或科学结论审稿通过。",
             },
             "researchSynthesis": self.research_synthesis,
             "review": {
@@ -2350,8 +2463,17 @@ def _assemble_report(
     query, days, coverage, papers, pull_requests, synthesis, *, pr_decisions=None, receipts=None
 ):
     as_of = coverage["endDate"]
+    fulltext_read = any(
+        row.get("readStatus") == "read" and row.get("readDepth") == "full_text_sections"
+        for row in (receipts or {}).get("evidenceReadings", [])
+    )
     limitations = [
-        "论文限于 arXiv 摘要；近期轨道按请求日期检索，背景轨道检索早于该窗口的文献，不能视作近期新增。",
+        (
+            "论文阅读包含有界全文核心章节与摘要，具体范围见各篇阅读记录；"
+            if fulltext_read
+            else "论文限于 arXiv 摘要；"
+        )
+        + "近期轨道按请求日期检索，背景轨道检索早于该窗口的文献，不能视作近期新增。",
         "PR 时间线按最近活动筛选，限于公开的标题、描述和状态；未逐条复核提交或复现实验。",
         "命中结果是有限样本；未检索到材料的情形不能支撑领域范围的 Research Gap。",
     ]
@@ -2377,8 +2499,13 @@ def _assemble_report(
     else:
         status = "generated"
         limitations.append(
-            f"核心来源取至多{SYNTHESIS_LIMIT}条摘要或作者描述作有限阅读，全部已检索PR逐批筛选；"
-            "未读论文全文或复现实验。Research Gap仍为待验证假设。"
+            f"核心来源取至多{SYNTHESIS_LIMIT}条作有限阅读，全部已检索PR逐批筛选；"
+            + (
+                "全文核心章节是有界提取，未核查整篇图表或复现实验。"
+                if fulltext_read
+                else "未读论文全文或复现实验。"
+            )
+            + "Research Gap仍为待验证假设。"
         )
 
     report = {
