@@ -57,6 +57,19 @@ alone is not a missing real result. not_in_display cannot clear a condition_miss
 numeric/factual conflict that still affects current prose, even if its old wording changed.
 Such real gaps/conflicts must stay still_applicable or unresolved and must block the stop too.
 
+For condition_missing, distinguish a missing disclosure in the source from an omission in
+the displayed prose. Only when the named experimental condition is absent from the entire
+frozen source AND the already verified effects_and_limits explicitly and honestly states
+that it was not disclosed or limits the applicable scope, the alert can be resolved with
+status="resolved_by_reader_evidence", basis="reader_evidence", and
+claim_check_ids=["field:effects_and_limits"] for a performance/limitations alert.
+Respect the affected-field coverage contract above if the alert requires additional fields.
+Explain the specific missing condition and the exact disclosure in the current prose.
+Do not invent a model, batch size, baseline, commit or concurrency, or overstate the result.
+If the frozen source DOES contain the condition but the prose omits it, keep the alert
+still_applicable and block publication; changed wording or not_in_display cannot clear it.
+If source absence or the honest disclosure cannot be established, keep unresolved.
+
 JSON shape (replace every placeholder with input values; verdicts are your own):
 {"source_hash":"INPUT_SOURCE_HASH","fields_hash":"INPUT_FIELDS_HASH",
  "upstream_history_hash":"INPUT_HISTORY_HASH","upstream_resolutions":[

@@ -493,8 +493,9 @@ def _bound_headline_reviews(clauses, decisions, method, catalog, groups):
 def _unanchored_fact_numbers(fact, excerpts):
     fact, excerpts = _display_quantity_text(fact), _display_quantity_text(excerpts)
     missing = _numbers(fact) - _numbers(excerpts)
+    missing_bytes = _byte_quantities(fact) - _byte_quantities(excerpts)
     if not missing:
-        return missing
+        return missing_bytes
     declines = {
         number.value
         for number in extract_numbers(excerpts)
@@ -505,11 +506,27 @@ def _unanchored_fact_numbers(fact, excerpts):
         amount = match["amount"]
         if Decimal(amount.replace(",", "")).copy_negate() in declines:
             missing.difference_update(_numbers(amount))
-    return missing
+    # Keep existing numeric-gap diagnostics stable. Once values bind, byte
+    # dimensions must still agree; neither kind of mismatch can pass the binder.
+    return missing or missing_bytes
 
 
 def _fact_numbers_anchored(fact, excerpts):
     return not _unanchored_fact_numbers(fact, excerpts)
+
+
+def _byte_quantities(text):
+    """Retain byte dimensions as well as values after count-scale normalization."""
+    result = set()
+    for match in re.finditer(
+        rf"(?<![A-Za-z\d_.])([+-]?{_PAIR_VALUE})\s*"
+        r"(?:(?P<prefix>[kKmMgGtT])(?P<binary>i)?B|B|bytes?|字节)(?![A-Za-z\d_])",
+        text,
+    ):
+        power = "kmgt".index(match["prefix"].lower()) + 1 if match["prefix"] else 0
+        value = Decimal(match[1].replace(",", "")) * (1024 if match["binary"] else 1000) ** power
+        result.update("bytes:" + token for token in _numbers(format(value, "f")))
+    return result
 
 
 def _display_quantity_text(text):
@@ -528,6 +545,16 @@ def _display_quantity_text(text):
     }
 
     def scaled(match):
+        if match[2] == "B":
+            suffix = text[match.end() :]
+            byte_rate = re.match(r"\s*(?:/|per\b|bytes?\b|字节)", suffix)
+            separated = bool(text[match.end(1) : match.start(2)])
+            explicit_count = re.match(
+                r"\s*(?:tokens?|parameters?|params?|samples?)\b", suffix, re.I
+            )
+            money = re.search(r"[$€£￥]\s*$", text[: match.start(1)])
+            if byte_rate or (separated and not explicit_count and not money):
+                return match[0]
         return format(Decimal(match[1].replace(",", "")) * scales[match[2]], "f")
 
     # Chinese nouns may directly follow a count, unlike Latin identifier suffixes.
@@ -539,7 +566,7 @@ def _display_quantity_text(text):
         text,
     )
     return re.sub(
-        rf"(?<![A-Za-z\d_.])([+-]?{_PAIR_VALUE})\s*([千kKMB])(?![A-Za-z\d_.])",
+        rf"(?<![A-Za-z\d_.])([+-]?{_PAIR_VALUE})\s*([千kKMB])(?![A-Za-z\d_]|\.[A-Za-z\d_])",
         scaled,
         text,
     )
@@ -547,6 +574,8 @@ def _display_quantity_text(text):
 
 def _display_numbers_anchored(text, excerpts):
     text, excerpts = _display_quantity_text(text), _display_quantity_text(excerpts)
+    if _byte_quantities(text) - _byte_quantities(excerpts):
+        return False
     readings = extract_numbers(text)
     # Digits in identifiers (PP1, Qwen3, FP8) and conceptual prose counts
     # (两次提交) are not measured quantities. Hardware is checked separately.
@@ -647,7 +676,8 @@ def _citation_repair_hints(missing, fact, catalog, *, limit=5):
     tokens = set(re.findall(r"[a-z][a-z0-9_-]*", fact.lower()))
     candidates = []
     for index, (ref, locator) in enumerate(catalog.items()):
-        covered = missing.intersection(_numbers(_display_quantity_text(locator["quote"])))
+        quote = _display_quantity_text(locator["quote"])
+        covered = missing.intersection(_numbers(quote) | _byte_quantities(quote))
         if covered:
             words = set(re.findall(r"[a-z][a-z0-9_-]*", locator["quote"].lower()))
             candidates.append((ref, covered, len(tokens & words), index))

@@ -173,7 +173,7 @@ def billing_sum(rows):
     }
 
 
-def decision_from_reply(raw, cid, candidate):
+def decision_from_reply(raw, cid, candidate, *, policy_sha256=POLICY_SHA256):
     """Replay the strict /1 output schema and the original, literal source mapping."""
 
     def unique_object(pairs):
@@ -214,7 +214,7 @@ def decision_from_reply(raw, cid, candidate):
                 "sha256": sha(quote.encode()),
             }
         )
-    return validate_decision(row, candidate)
+    return validate_decision(row, candidate, policy_sha256=policy_sha256)
 
 
 def pending_decision(cid, *, no_material=False):
@@ -300,33 +300,105 @@ def _validate_journal(reference, fingerprint, base, bound=None, *, candidate=Non
         historical = json.loads(historical_raw)
         cid = journal["decision"]["card_id"]
         candidate = historical["candidates"][cid]
+    context_types = {
+        "sources": dict,
+        "source_order": list,
+        "source_kinds": dict,
+        "substantive_sources": bool,
+        "omitted_source_ids": list,
+    }
+    context = journal.get("reply_context", candidate)
+    _require(
+        isinstance(context, dict)
+        and (
+            context.keys() == context_types.keys()
+            if "reply_context" in journal
+            else context_types.keys() <= context.keys()
+        )
+        and all(type(context[key]) is kind for key, kind in context_types.items()),
+        "journal_reply_context",
+    )
+    _require(
+        all(
+            type(key) is str and type(value) is str
+            for field in ("sources", "source_kinds")
+            for key, value in context[field].items()
+        )
+        and all(
+            type(value) is str
+            for field in ("source_order", "omitted_source_ids")
+            for value in context[field]
+        ),
+        "journal_reply_context",
+    )
+    if candidate is not None and "reply_context" in journal:
+        _require(
+            isinstance(candidate, dict)
+            and all(key in candidate and context[key] == candidate[key] for key in context_types),
+            "journal_reply_context",
+        )
+    journal_policy = POLICY_SHA256
+    if historical_ref is not None:
+        journal_policy = reference.get("candidate_policy_sha256", POLICY_SHA256)
+        _require(
+            isinstance(journal_policy, str)
+            and journal_policy in {POLICY_SHA256, LEGACY_KEEP_POLICY_SHA256},
+            "decision_policy",
+        )
         _require(
             candidate_fingerprint(
                 cid,
                 candidate,
                 historical["history_sha256"],
                 historical["model_fingerprint"],
-                policy_sha256=reference.get("candidate_policy_sha256", POLICY_SHA256),
+                policy_sha256=journal_policy,
             )
             == journal["fingerprint"],
             "journal_candidate_fingerprint",
         )
-    context = journal.get("reply_context", candidate)
-    _require(isinstance(context, dict), "journal_reply_context")
-    if candidate is not None and "reply_context" in journal:
-        _require(all(context[key] == candidate[key] for key in context), "journal_reply_context")
     expected_decision = pending_decision(
         journal["decision"]["card_id"],
         no_material=not context["substantive_sources"] and not journal["calls"],
     )
     rebuilt_from_reply = False
     for call in journal["calls"]:
+        if call.get("error_code") == "paper_selection_exclude_uncertain":
+            # 0c15 sealed no reply hashes or reply_context; only the exact legacy
+            # fingerprint verified above can use that format's full reply replay.
+            _require(
+                isinstance(call.get("reply"), str)
+                and bool(call["reply"].strip())
+                and (
+                    any("reply_sha256" in record for record in call["trace"])
+                    or (
+                        journal_policy == LEGACY_KEEP_POLICY_SHA256
+                        and "reply_context" not in journal
+                        and bool(call["trace"])
+                        and call["usage"]["requests"] > 0
+                    )
+                ),
+                "journal_reply_trace",
+            )
         try:
-            rebuilt = decision_from_reply(call["reply"], journal["decision"]["card_id"], context)
-        except (ValueError, TypeError, KeyError):
-            if call.get("error_code") is None:
+            rebuilt = decision_from_reply(
+                call["reply"], journal["decision"]["card_id"], context, policy_sha256=journal_policy
+            )
+        except (ValueError, TypeError, KeyError) as error:
+            code = call.get("error_code")
+            if "paper_selection_exclude_uncertain" in (code, str(error)):
+                # This historical failure is valid only after full reply/source replay
+                # and a matching, sealed legacy candidate fingerprint above.
+                _require(
+                    journal_policy == LEGACY_KEEP_POLICY_SHA256 and code == str(error),
+                    "journal_reply_invalid",
+                )
+            elif code is None:
                 raise ValueError("paper_selection_journal_reply_invalid") from None
         else:
+            _require(
+                call.get("error_code") != "paper_selection_exclude_uncertain",
+                "journal_reply_invalid",
+            )
             expected_decision = rebuilt
             rebuilt_from_reply = True
     recorded = journal["decision"]
@@ -597,13 +669,23 @@ def supplement_omissions(snapshot):
     return omitted
 
 
-def validate_decision(decision, candidate):
+def validate_decision(decision, candidate, *, policy_sha256=POLICY_SHA256):
+    _require(
+        isinstance(policy_sha256, str)
+        and policy_sha256 in {POLICY_SHA256, LEGACY_KEEP_POLICY_SHA256},
+        "decision_policy",
+    )
     _require(isinstance(decision, dict), "decision_shape")
     status = decision.get("status")
     _require(status in {"keep", "exclude", "pending"}, "decision_status")
     for field, allowed in (
         ("impact", {"material", "local", "unclear"}),
-        ("support", {"direct", "partial", "insufficient"}),
+        (
+            "support",
+            {"direct", "partial"}
+            if policy_sha256 == LEGACY_KEEP_POLICY_SHA256
+            else {"direct", "partial", "insufficient"},
+        ),
         ("novelty", {"independent", "repeated", "unclear"}),
     ):
         _require(decision.get(field) in allowed, "decision_axes")
@@ -644,12 +726,18 @@ def validate_decision(decision, candidate):
             "final_chinese_reason_and_boundary",
         )
     if status == "exclude":
-        _require(
-            decision["impact"] == "local"
-            or decision["novelty"] == "repeated"
-            or decision["support"] == "insufficient",
-            "exclude_axes",
-        )
+        if policy_sha256 == LEGACY_KEEP_POLICY_SHA256:
+            _require(
+                decision["impact"] != "unclear" and decision["novelty"] != "unclear",
+                "exclude_uncertain",
+            )
+        else:
+            _require(
+                decision["impact"] == "local"
+                or decision["novelty"] == "repeated"
+                or decision["support"] == "insufficient",
+                "exclude_axes",
+            )
     if decision["support"] == "insufficient":
         _require(status == "exclude", "insufficient_status")
         _require(

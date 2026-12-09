@@ -110,3 +110,7 @@ Schema：[当前分类 v2](../../schemas/report-section-v2.schema.json)。Card v
 `report.json` 保存十一章、最终中文标题、原题及完成状态、正文与来源、编号和八位置编号表。原 Card 完整保留在 cards.jsonl / input.json，展示投影在 normalized-cards.json。responses.json 可选 entry_prose、entry_titles 和 pending_prose，分别保存正文润色、独立标题及待核查字段的最终替换。分组与归纳保存复核后结果，全部绑定规范化输入哈希；输入变化时拒绝重放。冻结响应使用当前 daily-report-responses/0.3；只允许与本批输入哈希和当前章节一致的重放。
 
 最终输出 Markdown、原生可编辑 Word、flow.svg/png；程序核对文本、链接、字体声明、图图片字节及编号。页面排版由开发验证另外渲染检查，运行时记为 not_checked_by_runtime。成功状态 completed_program_checks 仅表示程序检查完成，始终记录 semantic_quality=not_assessed；待处理、正文失败和标题失败分别记录。未包含自动发布或周期任务。
+
+2026-12-09 核对：摘要前已知存在 `pending_cards`、`pending_papers` 或 `provisional_locations` 时，清单记 `summary_mode=preview`，Flash/Kimi 混合生成器用 Flash 生成同样经过原证据核验的预览摘要，不计 Kimi `summary_calls/deep_calls`。无上述待核项时记 `summary_mode=publication` 并保持原 Kimi 摘要路由及两次预留额度；该标记不构成发布凭据，也不修改历史账本。
+
+字节数量校验区分 `43 B`、`46 B`、`B/token`、`B per token` 与紧贴的十亿规模 `7B`、`70B` 及明确计数/金额。字节与“字节”中文写法可对齐，数值或字节倍率不同仍拒绝，部署 coverage 镜像与原生规则一致。旧 `condition_missing` 仅在冻结来源确实未披露该条件、已核对的效果与边界诚实披露其缺失时才允许以该字段证据核销；来源含有条件而正文漏写时保持阻塞。原受影响字段覆盖要求继续生效。

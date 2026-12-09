@@ -9,7 +9,7 @@
 | 恢复入口 | `assemble-report --paper-screen-only`，已有版本化 Card → 同一算子 → 独立选择记录；审核选稿后显式续跑组稿 |
 | 源码 | `operators/search/paper_high_value.py`、`orchestration/paper_screening.py` |
 | 契约 | [论文选择记录](../../contracts/paper-screening.md)，`contracts/paper_screening.py` |
-| 核对日期 | 2026-12-07；输出协议与补充材料恢复，图连接保持 |
+| 核对日期 | 2026-12-09；旧 v1 日志按完整指纹绑定历史用量，图连接保持 |
 | 责任交接 | 搜索与取材阶段提供，首次分析和组稿阶段接收，见[负责人表](../../contributing/ownership.md) |
 
 ## 职责与判断依据
@@ -34,6 +34,8 @@ execute(batch)
 `day` 是固定报告日；`collection_path` 指向完整版本化归档；`output_dir` 是本轮独立筛选目录；`state_dir` 提供同日持久缓存和新增筛选用量。可选历史和补充证据都参与指纹绑定。模型配置沿用正式 Flash 角色，原 Kimi 日限额、优先条目和概览缓存继续由原机制管理。
 
 v2只兼容固定v1策略下、当前来源/模型/历史未变且仍满足原保留标准的真实 `keep`。先查当前缓存；没有时才校验原v1指纹、final、日志和费用，审计行另记真实 `decision_policy_sha256`，不改写旧指纹或模型记录。旧待核/排除和任何来源漂移均不走该兼容，原失败费用仍累计。
+
+旧 v1 日志缺少 `reply_context` 时，仅在固定 v1 策略重算的完整候选指纹一致后，才给其历史用量引用绑定当前封存的 inputs；新 v2 判断仍写入自己的指纹目录。不同指纹且有上下文的历史日志按自身上下文重放。旧文件原地保留，费用不清零，同指纹上下文漂移继续报 `paper_selection_journal_reply_context`。跨日期和失败边界见 `tests/test_cross_day_closeout.py`。
 
 构图层注入原同版本补充来源读取器和标题比较函数，沿用 `orchestration → operators` 的依赖方向。缺少依赖时遇到相应取材需求显式拒绝或待核，不能跳过原来源或标题检查。
 

@@ -985,6 +985,8 @@ def check_program_output(
         or manifest.get("synthetic") is not False
     ):
         errors.append("Program checks have not completed for a real report")
+    if manifest.get("summary_mode") is not None and manifest["summary_mode"] != "publication":
+        errors.append("Invalid summary_mode: publication required")
     # Earlier analysis/writing failures remain in the diagnostic ledger after a
     # source-bound reader independently completes every displayed entry.
     for key in ("analysis_failures", "writing_failures"):
