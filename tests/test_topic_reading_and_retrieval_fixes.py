@@ -112,7 +112,11 @@ def test_empty_batch_marks_only_selected_sources_missing_and_keeps_requested_sch
     items = schema["properties"]["readings"]
     assert items["minItems"] == 1 and items["maxItems"] == 6
     assert items["items"] == {"$ref": "#/$defs/EvidenceReading"}
-    assert schema["$defs"]["Excerpt"]["properties"]["field"]["enum"] == ["summary", "abstract"]
+    assert schema["$defs"]["Excerpt"]["properties"]["field"]["enum"] == [
+        "summary",
+        "abstract",
+        "fullText",
+    ]
     papers = sources()
     with LLMClient(
         ModelConfig(base_url="https://model.example/v1", model="fixture-model"),

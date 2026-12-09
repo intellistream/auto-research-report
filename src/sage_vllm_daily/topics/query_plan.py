@@ -293,7 +293,12 @@ def _dates(start: datetime, end: datetime):
         raise ValueError("Expected ordered timezone-aware search dates")
 
 
-def compile_github_query(repository, terms, start, end):
+GITHUB_QUERY_CHARS = 240
+GITHUB_QUERY_OPERATORS = 4
+
+
+def compile_github_queries(repository, terms, start, end):
+    """Pack prioritized alternatives into provider-legal, complete queries."""
     if repository not in REPOSITORIES:
         raise ValueError("Unsupported public repository")
     _dates(start, end)
@@ -305,10 +310,42 @@ def compile_github_query(repository, terms, start, end):
         for term in terms
         if len(term.split()) >= 3
     )
-    text = " OR ".join(alternatives)
-    if len(alternatives) > 1:
-        text = f"({text})"
-    return f"{text} in:title,body is:public {build_query(repository, 'updated', start, end, exclusive=False)}"
+    suffix = f" in:title,body is:public {build_query(repository, 'updated', start, end, exclusive=False)}"
+
+    def expression(group):
+        text = " OR ".join(group)
+        return (f"({text})" if len(group) > 1 else text) + suffix
+
+    def fits(group):
+        query = expression(group)
+        return (
+            len(query) <= GITHUB_QUERY_CHARS
+            and len(re.findall(r"\b(?:AND|OR|NOT)\b", query)) <= GITHUB_QUERY_OPERATORS
+        )
+
+    queries, group = [], []
+    for alternative in dict.fromkeys(alternatives):
+        if not fits([alternative]):
+            raise ValueError("GitHub search alternative exceeds its hard query budget")
+        if group and not fits([*group, alternative]):
+            queries.append(expression(group))
+            group = []
+        group.append(alternative)
+    if group:
+        queries.append(expression(group))
+    return queries
+
+
+def compile_github_query(repository, terms, start, end):
+    """Compatibility API for callers needing only the first legal query."""
+    return compile_github_queries(repository, terms, start, end)[0]
+
+
+def github_core_term(terms):
+    """One short mechanism phrase for a single bounded 422 fallback."""
+    words = safe_term(terms[0]).split()
+    core = [word for word in words if word.casefold() not in {"vllm", "ascend", "implementation"}]
+    return " ".join((core or words)[:2])
 
 
 def has_inference_system_intent(plan: QueryPlanV1) -> bool:

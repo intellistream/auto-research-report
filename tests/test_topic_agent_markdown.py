@@ -184,21 +184,21 @@ def test_full_stage_a_preserves_prose_quality_coverage_and_fixed_order(stage_a):
     assert report == before
 
 
-def test_zero_papers_related_only_empty_body_stays_insufficient(monkeypatch):
+def test_zero_papers_related_only_keeps_limited_body_and_missing_evidence(monkeypatch):
     monkeypatch.setattr(query, "MINIMUM_INTERVAL_SECONDS", 0)
     monkeypatch.setattr(query, "_last_arxiv_request", 0)
     report, _ = replay(monkeypatch, no_papers=True, related_only=True)
-    assert not report["papers"] and not report["sections"]
-    assert report["quality"]["status"] == "insufficient"
+    assert not report["papers"] and report["sections"]
+    assert report["quality"]["status"] == "limited"
     assert report["quality"]["evidence"]["relatedSources"] == 1
     before = deepcopy(report)
     document = render_agent_markdown(report, **METADATA, embed_canonical_json=True)
     front, _ = split_document(document)
     text = visible_text(document)
-    assert front["quality"]["status"] == "insufficient"
-    assert front["quality"]["bodyProduced"] is False
+    assert front["quality"]["status"] == "limited"
+    assert front["quality"]["bodyProduced"] is True
     assert '"papersRetrieved": 0' in text and '"relatedSources": 1' in text
-    assert "研究证据不足" in text and "未提供研究正文" in text
+    assert "研究质量受限" in text and "仍缺直接证据" in text
     assert canonical_payload(document)[2] == build_agent_report_json(before, **METADATA)
     assert report == before
 

@@ -30,7 +30,7 @@ _REASONS = {
     "model_unavailable": "综合或审阅未完成，尚不能确认研究结论。",
     "evidence_binding_failed": "模型返回的证据未通过本地原文绑定校验，不能用于研究结论。",
     "synthesis_skipped_no_verified_evidence": "没有可验证的已读证据，正文综合未发起。",
-    "local_claims_need_review": "局部结果未充分绑定，已撤回相关句子，其余正文保留供人工复核。",
+    "local_claims_need_review": "局部结果或引文待复核；失效引用已隔离，正文保留供审阅，未核实内容不能作为结论。",
 }
 # Consumers retain only the first eight issues. Keep causes ahead of symptoms.
 _REASON_PRIORITY = (
@@ -184,7 +184,8 @@ def evaluate_research_quality(report: dict, *, requires_papers: bool = True) -> 
     read_papers = {
         row["sourceId"]
         for row in readings
-        if row["sourceId"] in paper_ids and row["readDepth"] == "abstract_only"
+        if row["sourceId"] in paper_ids
+        and row["readDepth"] in {"abstract_only", "full_text_sections"}
     }
     sources = {
         row["id"]: row
@@ -232,6 +233,11 @@ def evaluate_research_quality(report: dict, *, requires_papers: bool = True) -> 
         {"sourceIds": report.get("abstractSourceIds", [])}, allowed
     )
     body = bool(abstract_bound or any(_prose(row) and _bound(row, allowed) for row in sections))
+    # Body presence and evidentiary approval are separate. Explicitly retained
+    # prose stays visible even when one section has no valid citation left.
+    body |= bool(report.get("needsReview")) and bool(
+        _text(abstract) or any(_prose(row) for row in sections)
+    )
     review = _review(report)
     review_status = _review_status(review)
     outer_review = report.get("review", {})
@@ -404,7 +410,9 @@ def evaluate_research_quality(report: dict, *, requires_papers: bool = True) -> 
         fail("research_synthesis", "model_unavailable")
 
     hard_failure = not body or not direct or (requires_papers and not papers)
-    if (hard_failure or not reviewed_answer) and (
+    if body and missing:
+        status = "limited"
+    elif (hard_failure or not reviewed_answer) and (
         source_failed or model_failed or budget_exhausted or local_failure
     ):
         status = "unavailable"
@@ -443,6 +451,7 @@ def evaluate_research_quality(report: dict, *, requires_papers: bool = True) -> 
         + [code for code in dict.fromkeys(reasons) if code not in _REASON_PRIORITY],
         "nextActions": actions,
         "coverageWarnings": coverage_warnings,
+        "local_claims_need_review": report.get("needsReview", []),
     }
 
 

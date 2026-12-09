@@ -58,6 +58,8 @@ def response(output):
 
 
 def frozen_sources(request, *, no_papers=False, many_prs=False):
+    if request.url.host == "arxiv.org":
+        return httpx.Response(404, text="Frozen fixture has no full text.")
     if request.url.host == "export.arxiv.org":
         background = "199101010000" in request.url.params["search_query"]
         identity = "1706.00001" if background else "2611.00001"
@@ -571,16 +573,24 @@ def test_invalid_reading_is_isolated_and_cannot_be_cited_by_research(monkeypatch
     assert all(row["readStatus"] == "read" for row in report["evidenceReadings"][1:])
     assert report["review"]["status"] != "approved"
     assert any(kind == "synthesis" for kind, _ in calls)
-    assert not any(kind == "research_review" for kind, _ in calls)
+    assert any(kind == "research_review" for kind, _ in calls)
+    assert report["quality"]["bodyProduced"] and report["needsReview"]
+    assert all(row["sourceId"] == PAPER_ID for row in report["needsReview"])
+    assert all(PAPER_ID not in row["sourceIds"] for row in report["sections"])
     assert len(report["papers"]) == 2 and report["pullRequests"]
 
 
-def test_classic_related_pr_without_papers_remains_insufficient(monkeypatch):
+def test_related_pr_without_papers_keeps_body_with_limited_quality(monkeypatch):
     report, _ = replay(monkeypatch, no_papers=True, related_only=True)
-    assert report["quality"]["status"] == "insufficient"
-    assert report["synthesisStatus"] == report["review"]["status"] == "insufficient_evidence"
+    assert report["quality"]["status"] == "limited"
+    assert (
+        report["synthesisStatus"] == "generated" and report["review"]["status"] == "needs_revision"
+    )
     assert report["papers"] == [] and len(report["pullRequests"]) == 1
-    assert report["quality"]["bodyProduced"] is False
+    assert report["quality"]["bodyProduced"] is True
+    assert {"no_papers", "related_only_pr", "local_claims_need_review"} <= set(
+        report["quality"]["reasonCodes"]
+    )
 
 
 @pytest.mark.parametrize("limit", [2, 4, 6])

@@ -1,0 +1,582 @@
+{
+  "q1": {
+    "query": "在连续批处理的混合 prefill/decode 场景中，有哪些方法能降低 decode 等待或混合批次执行开销？哪些已有 vLLM 实现并适用于 Ascend？",
+    "plan": {
+      "version": 1,
+      "originalQuery": "在连续批处理的混合 prefill/decode 场景中，有哪些方法能降低 decode 等待或混合批次执行开销？哪些已有 vLLM 实现并适用于 Ascend？",
+      "concepts": [
+        {
+          "id": "continuous_batching",
+          "label": "Continuous batching",
+          "terms": [
+            "continuous batching",
+            "iteration level scheduling",
+            "in flight batching",
+            "dynamic batching",
+            "chunked prefill"
+          ]
+        },
+        {
+          "id": "mixed_prefill_decode",
+          "label": "Mixed prefill/decode execution",
+          "terms": [
+            "mixed prefill decode",
+            "prefill decode mixing",
+            "hybrid batch",
+            "unified batch",
+            "mixed batch scheduling"
+          ]
+        },
+        {
+          "id": "decode_latency",
+          "label": "Decode waiting and latency",
+          "terms": [
+            "decode latency",
+            "decode waiting time",
+            "inter token latency",
+            "prefill interference",
+            "tail latency"
+          ]
+        },
+        {
+          "id": "overhead_reduction",
+          "label": "Batch overhead reduction",
+          "terms": [
+            "batch overhead",
+            "scheduling overhead",
+            "prefill decode disaggregation",
+            "batching efficiency",
+            "execution overhead"
+          ]
+        },
+        {
+          "id": "vllm",
+          "label": "vLLM serving engine",
+          "terms": [
+            "vLLM",
+            "PagedAttention",
+            "vLLM scheduler",
+            "vLLM Ascend",
+            "vllm ascend"
+          ]
+        },
+        {
+          "id": "ascend_backend",
+          "label": "Ascend NPU backend",
+          "terms": [
+            "Ascend NPU",
+            "Ascend 910",
+            "CANN",
+            "Ascend inference",
+            "NPU serving"
+          ]
+        }
+      ],
+      "questions": [
+        {
+          "id": "q1",
+          "text": "Which scheduling or batching methods reduce decode waiting and mixed-batch overhead under continuous batching with concurrent prefill and decode?",
+          "required": true
+        },
+        {
+          "id": "q2",
+          "text": "What mechanisms (chunked prefill, prefill/decode disaggregation, priority scheduling) trade off decode latency against prefill throughput?",
+          "required": true
+        },
+        {
+          "id": "q3",
+          "text": "Which of these methods are implemented in vLLM, and what evidence exists for Ascend/NPU applicability?",
+          "required": true
+        },
+        {
+          "id": "q4",
+          "text": "What are the limitations of current evidence, and what minimal validation would confirm gains on Ascend?",
+          "required": true
+        }
+      ],
+      "requestedOutputs": [
+        "mechanism_comparison",
+        "evidence_limits",
+        "minimal_validation",
+        "implementation_status"
+      ],
+      "recentPaperQueries": [
+        {
+          "id": "r1",
+          "conceptIds": [
+            "mixed_prefill_decode",
+            "decode_latency",
+            "overhead_reduction"
+          ],
+          "groups": [
+            [
+              "mixed prefill decode",
+              "prefill decode mixing",
+              "hybrid batch"
+            ],
+            [
+              "decode latency",
+              "inter token latency",
+              "prefill interference"
+            ],
+            [
+              "scheduling",
+              "chunked prefill",
+              "disaggregation"
+            ]
+          ]
+        },
+        {
+          "id": "r2",
+          "conceptIds": [
+            "continuous_batching",
+            "vllm",
+            "ascend_backend"
+          ],
+          "groups": [
+            [
+              "continuous batching",
+              "iteration level scheduling"
+            ],
+            [
+              "vLLM",
+              "PagedAttention"
+            ],
+            [
+              "Ascend",
+              "NPU"
+            ]
+          ]
+        }
+      ],
+      "backgroundPaperQueries": [
+        {
+          "id": "b1",
+          "conceptIds": [
+            "continuous_batching",
+            "mixed_prefill_decode",
+            "decode_latency"
+          ],
+          "groups": [
+            [
+              "continuous batching",
+              "dynamic batching"
+            ],
+            [
+              "prefill decode",
+              "mixed batch"
+            ],
+            [
+              "latency",
+              "throughput",
+              "scheduling"
+            ]
+          ]
+        },
+        {
+          "id": "b2",
+          "conceptIds": [
+            "overhead_reduction",
+            "vllm",
+            "ascend_backend"
+          ],
+          "groups": [
+            [
+              "prefill decode disaggregation",
+              "chunked prefill"
+            ],
+            [
+              "vLLM",
+              "serving engine"
+            ],
+            [
+              "Ascend",
+              "NPU",
+              "accelerator"
+            ]
+          ]
+        }
+      ],
+      "engineeringQueries": [
+        {
+          "id": "e1",
+          "conceptIds": [
+            "vllm",
+            "ascend_backend",
+            "mixed_prefill_decode"
+          ],
+          "terms": [
+            "vllm ascend mixed batch",
+            "vLLM Ascend chunked prefill",
+            "vLLM NPU scheduler"
+          ]
+        },
+        {
+          "id": "e2",
+          "conceptIds": [
+            "continuous_batching",
+            "overhead_reduction"
+          ],
+          "terms": [
+            "vLLM scheduler config",
+            "prefill decode disaggregation vLLM"
+          ]
+        }
+      ],
+      "requiresPapers": true,
+      "planningStatus": "generated"
+    }
+  },
+  "q3": {
+    "query": "vLLM-Ascend 中 ACL Graph（昇腾静态图）捕获与执行优化的关键技术、主要约束与最新进展",
+    "plan": {
+      "version": 1,
+      "originalQuery": "vLLM-Ascend 中 ACL Graph（昇腾静态图）捕获与执行优化的关键技术、主要约束与最新进展",
+      "concepts": [
+        {
+          "id": "acl-graph",
+          "label": "ACL Graph (Ascend static graph)",
+          "terms": [
+            "ACL Graph",
+            "Ascend graph capture",
+            "aclgraph",
+            "Ascend static graph",
+            "graph capture replay"
+          ]
+        },
+        {
+          "id": "vllm-ascend",
+          "label": "vLLM-Ascend integration",
+          "terms": [
+            "vLLM Ascend",
+            "vLLM Ascend plugin",
+            "vllm ascend",
+            "Ascend vLLM backend"
+          ]
+        },
+        {
+          "id": "graph-capture",
+          "label": "Graph capture and replay",
+          "terms": [
+            "graph capture",
+            "graph replay",
+            "CUDA graph capture",
+            "static graph execution",
+            "capture replay"
+          ]
+        },
+        {
+          "id": "execution-opt",
+          "label": "Execution optimization",
+          "terms": [
+            "execution optimization",
+            "kernel launch overhead",
+            "graph mode inference",
+            "decode optimization",
+            "throughput latency optimization"
+          ]
+        },
+        {
+          "id": "constraints",
+          "label": "Constraints and limitations",
+          "terms": [
+            "memory pool constraint",
+            "dynamic shape limitation",
+            "capture constraints",
+            "graph replay correctness",
+            "unsupported operators"
+          ]
+        },
+        {
+          "id": "ascend-npu",
+          "label": "Ascend NPU runtime",
+          "terms": [
+            "Ascend NPU",
+            "CANN runtime",
+            "Ascend stream",
+            "torch npu",
+            "HCCL"
+          ]
+        }
+      ],
+      "questions": [
+        {
+          "id": "q1",
+          "text": "How does vLLM-Ascend capture and replay ACL Graphs, and which mechanisms reduce launch overhead during decode?",
+          "required": true
+        },
+        {
+          "id": "q2",
+          "text": "What constraints (dynamic shapes, memory pools, stream/capture rules, unsupported ops) limit ACL Graph use in vLLM-Ascend?",
+          "required": true
+        },
+        {
+          "id": "q3",
+          "text": "What evidence exists on correctness and performance gains of ACL Graph execution versus eager mode?",
+          "required": true
+        },
+        {
+          "id": "q4",
+          "text": "What are the latest developments in ACL Graph support within vLLM-Ascend?",
+          "required": true
+        }
+      ],
+      "requestedOutputs": [
+        "mechanism_comparison",
+        "evidence_limits",
+        "minimal_validation",
+        "constraint_analysis",
+        "recent_progress"
+      ],
+      "recentPaperQueries": [
+        {
+          "id": "r1",
+          "conceptIds": [
+            "acl-graph",
+            "vllm-ascend",
+            "graph-capture"
+          ],
+          "groups": [
+            [
+              "ACL Graph",
+              "Ascend graph capture",
+              "aclgraph"
+            ],
+            [
+              "vLLM Ascend",
+              "vllm ascend"
+            ],
+            [
+              "capture replay",
+              "static graph execution"
+            ]
+          ]
+        },
+        {
+          "id": "r2",
+          "conceptIds": [
+            "execution-opt",
+            "constraints",
+            "ascend-npu"
+          ],
+          "groups": [
+            [
+              "graph mode inference",
+              "decode optimization"
+            ],
+            [
+              "dynamic shape limitation",
+              "capture constraints"
+            ],
+            [
+              "Ascend NPU",
+              "CANN"
+            ]
+          ]
+        }
+      ],
+      "backgroundPaperQueries": [
+        {
+          "id": "b1",
+          "conceptIds": [
+            "graph-capture",
+            "execution-opt"
+          ],
+          "groups": [
+            [
+              "CUDA graph capture",
+              "graph replay"
+            ],
+            [
+              "kernel launch overhead",
+              "LLM serving optimization"
+            ]
+          ]
+        },
+        {
+          "id": "b2",
+          "conceptIds": [
+            "ascend-npu",
+            "constraints"
+          ],
+          "groups": [
+            [
+              "Ascend NPU",
+              "torch npu"
+            ],
+            [
+              "graph capture constraints",
+              "memory pool constraint"
+            ]
+          ]
+        }
+      ],
+      "engineeringQueries": [
+        {
+          "id": "e1",
+          "conceptIds": [
+            "vllm-ascend",
+            "acl-graph",
+            "graph-capture"
+          ],
+          "terms": [
+            "vllm ascend ACL Graph capture",
+            "vllm ascend graph replay",
+            "aclgraph capture implementation"
+          ]
+        },
+        {
+          "id": "e2",
+          "conceptIds": [
+            "constraints",
+            "execution-opt",
+            "ascend-npu"
+          ],
+          "terms": [
+            "vllm ascend graph constraints",
+            "graph mode decode optimization",
+            "torch npu graph capture"
+          ]
+        }
+      ],
+      "requiresPapers": true,
+      "planningStatus": "generated"
+    },
+    "papers": [
+      {
+        "id": "arxiv-2611.23339",
+        "title": "Optimize the Cob, Then the Kernel: Optimizing Beam Search for Generative Recommendation Inference",
+        "publishedAt": "2026-11-17T07:14:52Z",
+        "abstract": "Generative recommendation (GR) inference differs substantially from conventional LLM serving, featuring long input sequences, wide beam search, and only a few fixed output tokens. Existing LLM serving engines such as vLLM process beams as batched independent sequences, causing redundant KV cache accesses over the shared prompt prefix. Furthermore, vLLM executes each beam search generation step as a separate engine invocation, incurring host-side beam processing overhead between decoding steps and substantial runtime KV block management in PagedAttention. Using Tree Attention, we concatenate beams along the sequence dimension to eliminate redundant KV accesses, and further optimize execution through pre-generated partial-attention masks, static KV cache allocation, loop-unrolled generation dispatch, TorchAir graph compilation, automatic operator fusion, and vocabulary-constrained decoding. Without the use of custom kernels, our approach reduces end-to-end latency by up to 25x over vLLM on Ascend NPUs, and achieves generation latency comparable to a SOTA solution using custom kernels, showing that the generation pipeline should be optimized holistically before resorting to custom kernel development.",
+        "categories": [
+          "cs.LG",
+          "cs.AI"
+        ],
+        "primary_category": "cs.LG"
+      },
+      {
+        "id": "arxiv-2604.23467",
+        "title": "Hybrid JIT-CUDA Graph Optimization for Low-Latency Large Language Model Inference",
+        "publishedAt": "2026-04-25T23:19:53Z",
+        "abstract": "Large Language Models (LLMs) have achieved strong performance across natural language and multimodal tasks, yet their practical deployment remains constrained by inference latency and kernel launch overhead, particularly in interactive, short-sequence settings. This paper presents a hybrid runtime framework that combines Just-In-Time (JIT) compilation with CUDA Graph execution to reduce launch overhead while preserving runtime flexibility during autoregressive decoding. The framework partitions transformer inference into static components executed via CUDA Graph replay and dynamic components handled through JIT-compiled kernels, enabling asynchronous graph capture and reuse across decoding steps. We evaluate the proposed approach on LLaMA-2 7B using single-GPU, batch-size-one inference across prompt lengths from 10 to 500 tokens. Experimental results show that the hybrid runtime reduces Time-to-First-Token (TTFT) by up to 66.0% and achieves lower P99 latency compared with TensorRT-LLM in this regime. These results indicate that hybrid JIT-CUDA Graph execution can effectively reduce inference latency and variance for short-sequence LLM workloads, making it a practical optimization strategy for latency-sensitive AI applications.",
+        "categories": [
+          "cs.LG",
+          "cs.AI",
+          "cs.AR"
+        ],
+        "primary_category": "cs.LG"
+      },
+      {
+        "id": "arxiv-2606.07665",
+        "title": "AgentCompile: An LLM-Guided Compiler for Direct CUDA Inference",
+        "publishedAt": "2026-06-04T03:49:56Z",
+        "abstract": "Transformer inference increasingly relies on specialized compiler and runtime support, while recent LLMs can generate nontrivial CUDA kernels. However, unconstrained generation guarantees neither correctness nor performance. We present \\textsc{AgentCompile}, an LLM-guided CUDA inference compiler that combines two complementary uses of LLMs. First, the LLM provides advisory metadata for compiler-derived region summaries and bounded candidate spaces. The compiler then instantiates template-based CUDA candidates, validates correctness, selects implementations by measured latency, and falls back when specialization is unsupported or unprofitable. Second, under compiler-defined contracts, the LLM directly generates five classes of decode-critical kernels to accelerate inference, prompted by distilled optimization principles. \\textsc{AgentCompile} integrates these kernels into a serving runtime with paged KV cache, continuous batching, preemption, chunked prefill, and bucketed full-step CUDA Graph replay. Across six evaluated model families, \\textsc{AgentCompile} achieves speedups of \\textbf{2.23--6.98$\\times$} over PyTorch eager for single-request generation, and \\textbf{1.04--1.16$\\times$} over vLLM for both single-request generation and multi-request serving. Our code is publicly available at https://github.com/veneno1213822/AgentCompile.",
+        "categories": [
+          "cs.PL",
+          "cs.AI"
+        ],
+        "primary_category": "cs.PL"
+      },
+      {
+        "id": "arxiv-2501.09398",
+        "title": "Boosting Performance of Iterative Applications on GPUs: Kernel Batching with CUDA Graphs",
+        "publishedAt": "2025-01-16T09:11:34Z",
+        "abstract": "Graphics Processing Units (GPUs) have become the standard in accelerating scientific applications on heterogeneous systems. However, as GPUs are getting faster, one potential performance bottleneck with GPU-accelerated applications is the overhead from launching several fine-grained kernels. CUDA Graph addresses these performance challenges by enabling a graph-based execution model that captures operations as nodes and dependence as edges in a static graph. Thereby consolidating several kernel launches into one graph launch. We propose a performance optimization strategy for iteratively launched kernels. By grouping kernel launches into iteration batches and then unrolling these batches into a CUDA Graph, iterative applications can benefit from CUDA Graph for performance boosting. We analyze the performance gain and overhead from this approach by designing a skeleton application. The skeleton application also serves as a generalized example of converting an iterative solver to CUDA Graph, and for deriving a performance model. Using the skeleton application, we show that when unrolling iteration batches for a given platform, there is an optimal size of the iteration batch, which is independent of workload, balancing the extra overhead from graph creation with the performance gain of the graph execution. Depending on workload, we show that the optimal iteration batch size gives more than 1.4x speed-up in the skeleton application. Furthermore, we show that similar speed-up can be gained in Hotspot and Hotspot3D from the Rodinia benchmark suite and a Finite-Difference Time-Domain (FDTD) Maxwell solver.",
+        "categories": [
+          "cs.DC"
+        ],
+        "primary_category": "cs.DC"
+      },
+      {
+        "id": "arxiv-2612.13627",
+        "title": "Blaze: Portable ML Compilation From Plain Loops for Humans and Agents",
+        "publishedAt": "2026-12-08T18:14:05Z",
+        "abstract": "Machine learning operators are simple mathematical loops, yet fast execution depends on hardware-specific memory hierarchies, matrix instructions, and thread synchronization. Existing kernel languages mix these hardware details directly into operator source code: changing a tile size forces coordinated edits across pointer math, shared-memory swizzles, and barriers, leaving memory safety and backward passes unverified and locked to a single vendor. We present Blaze, a typed loop language (.blz), declarative schedule language (Lum, .lum), and MLIR compiler targeting six native backends: NVIDIA CUDA/PTX, AMD ROCm/HSACO, Apple Metal, Arm SME, x86-64/NEON CPUs, and the Apple Neural Engine (ANE). Blaze lowers plain scalar loops over typed views and a 23-format quantization registry into one hardware-neutral tile program (blaze_tile.program), differentiating loops ahead of fusion (--autodiff) and scheduling execution pipelines (blaze_tile.pipeline) from probed hardware tables. Four verification stages guard compilation and execution (checkpoint header checks via verify-spec, 22 hash-anchored Lean 4 compiler theorems, per-compile Z3 and IR checks via --verify, and dual-emitted float64 shadow runs), producing standalone C-ABI shared libraries with @graph capture and replay. Across NVIDIA Blackwell and Ada GPUs, AMD Instinct MI350X, Apple Silicon, and x86-64 CPUs with zero vendor math libraries linked, Blaze matches or outperforms specialized inference engines, torch.compile (TorchInductor), and on-device training frameworks, while enabling live C++17 online speculative draft training and compact, safe schedule search for coding agents.",
+        "categories": [
+          "cs.PL",
+          "cs.AR",
+          "cs.DC",
+          "cs.LG"
+        ],
+        "primary_category": "cs.PL"
+      },
+      {
+        "id": "arxiv-2612.03021",
+        "title": "Multi-Signal Internal-State Online Quality Monitoring for LLM Serving",
+        "publishedAt": "2026-12-02T02:39:49Z",
+        "abstract": "Internal-state probes can flag hallucinations, unsafe outputs, and prompt injections while an LLM is still generating, at a fraction of the cost of text judges. Production deployments need many such probes at once, chosen per request and reading different layers and tokens. Yet serving engines replay CUDA graphs over continuously batched requests, leaving no clean way to reach activations: host hooks give up graph replay, in-graph probe kernels slow every decoding step, and data-collection layers copy fixed layers whether or not any monitor needs them. We present MISO (\\emph{Multi-Signal Internal-State Online} monitoring), a system for LLM serving built on one idea: integrate monitoring per \\emph{observation}, one request's activation at one layer and step, rather than per probe. Because probe demand is sparse and overlapping, MISO compiles all active monitors into a per-step capture plan, captures each planned observation once inside an unchanged CUDA graph, and shares it across monitors outside the graph. On vLLM, MISO adds at most 0.4\\% median TPOT by default and 1.4--3.8\\% under 16-monitor stress, versus 8.6--13.4\\% for in-graph kernels that support only 9 of the 16 monitors. It exports $67\\times$ fewer bytes than static capture and powers a multi-agent guard that cuts hijacking propagation in AutoGen from 52\\% to 8\\%.",
+        "categories": [
+          "cs.LG",
+          "cs.DC"
+        ],
+        "primary_category": "cs.LG"
+      },
+      {
+        "id": "arxiv-2610.31712",
+        "title": "Reuse, Rewrite, or Reject: Evidence-Constrained Trace Reuse for Repeated Mobile GUI Control",
+        "publishedAt": "2026-10-22T03:09:20Z",
+        "abstract": "Mobile GUI agents frequently perform repetitive tasks with similar interaction procedures. Reusing previous executions can reduce redundant LLM inference and execution overhead, but variations in user instructions and execution environments may invalidate previously successful actions. We systematically characterize these variations into six representative categories and observe that such changes do not necessarily invalidate entire procedures: individual transitions can remain reusable when validated against the current task context and interface state. Based on this insight, we propose graph-text templates for selective execution-trace reuse. The graph captures UI states and action transitions, while the text encodes task intent, procedural structure, and typed slots for variable content. A record-template-replay framework constructs templates from verified executions and leverages the current instruction and live UI state to reuse, adapt, or discard individual transitions. Given an execution trace, our framework reduces LLM inference token consumption by approximately 80% on average across five base agents on AndroidWorld, with most agents achieving at least 1.5-fold execution speedup over LLM-only execution. In real-device evaluations on Android and HarmonyOS, our framework achieves action reuse ratios of 70.7-79.8% while maintaining over 2-fold execution speedup in most evaluated configurations.",
+        "categories": [
+          "cs.SE",
+          "cs.AI",
+          "cs.LG"
+        ],
+        "primary_category": "cs.SE"
+      },
+      {
+        "id": "arxiv-2610.26762",
+        "title": "DexOAK: Object-Aware Kinematic Retargeting",
+        "publishedAt": "2026-10-19T17:20:10Z",
+        "abstract": "We introduce DexOAK, a learning-based object-aware kinematic retargeting framework for generating contact-consistent robot hand references from human motion-capture data. DexOAK first minimizes an interaction-graph Laplacian objective over a joint hand-object graph, so the robot reproduces the demonstrated object-relative interaction geometry rather than the human hand pose alone. These per-frame solutions form seed retargeted references, from which a feed-forward network conditioned on human keypoints and object point clouds learns the retargeting function. Object-aware finetuning then refines the network under contact, non-penetration, and self-collision losses that position the fingers on the demonstrated contacts and reduce artifacts destabilizing physics-based refinement. Once trained, the network transfers to unseen data by inference alone, without per-frame optimization. DexOAK references improve dynamic retargeting over the state-of-the-art across bimanual tasks with rigid and articulated objects. On the Inspire hand, success rises from 39.5% to 48.4% on OakInk-v2, and ADD-AUC rises from 62.7% to 77.9% on ARCTIC. Ablations trace the gains to object-aware kinematic retargeting and the amortized network refined with contact losses. Trained on OakInk-v2, it transfers to ARCTIC zero-shot and nears in-domain performance after fine-tuning. On hardware, 46/56 open-loop replays succeed across five tasks, enabling dexterous robot data generation from human data. Visualizations and interactive results are at: https://fspinola.github.io/dexoak/.",
+        "categories": [
+          "cs.RO"
+        ],
+        "primary_category": "cs.RO"
+      },
+      {
+        "id": "arxiv-2605.21312",
+        "title": "Frontier: Towards Comprehensive and Accurate LLM Inference Simulation",
+        "publishedAt": "2026-05-20T15:40:18Z",
+        "abstract": "Modern LLM serving is no longer homogeneous or monolithic. Production systems now combine disaggregated execution, complex parallelism, runtime optimizations, and stateful workloads such as reasoning, agents, and RL rollouts. Simulation is attractive for exploring this growing design space, yet existing simulators lack the architectural completeness and decision-grade fidelity it demands. Their monolithic-replica abstractions are ill-suited to disaggregated serving, while average-case analytical proxies can distort SLA predictions and even reverse optimization conclusions. We present Frontier, a discrete-event simulator for modern LLM inference serving. Frontier features a disaggregated abstraction. It captures the structure and dynamics of modern serving systems by modeling co-location, Prefill-Decode Disaggregation (PDD), and Attention-FFN Disaggregation (AFD) with role-specific cluster workers, incorporating key runtime optimizations (e.g., CUDA Graphs, speculative decoding) within the scheduler-batch-engine loop, and supporting stateful requests for emerging workloads. It further provides accurate and generalizable predictions of computation, communication, and memory costs across diverse serving scenarios with complex workload compositions. On 16-H800 GPU testbed, Frontier achieves an average throughput error below 4%. Compared with state-of-the-art simulators, it reduces end-to-end latency error from 44.9% to 6.4% under co-location and from 51.7% to 2.6% under disaggregation. It scales to over 1K GPUs on commodity CPUs and enables new use cases such as SLA-dependent Pareto frontier exploration, heterogeneous disaggregated allocation, agentic reasoning scheduling validation, and RL post-training reconfiguration. We release Frontier at https://github.com/NetX-lab/Frontier.",
+        "categories": [
+          "cs.DC",
+          "cs.AI",
+          "cs.LG"
+        ],
+        "primary_category": "cs.DC"
+      },
+      {
+        "id": "arxiv-2604.26889",
+        "title": "Revealing NVIDIA Closed-Source Driver Command Streams for CPU-GPU Runtime Behavior Insight",
+        "publishedAt": "2026-04-29T16:59:46Z",
+        "abstract": "For NVIDIA GPUs, CUDA is the primary interface through which applications orchestrate GPU execution, yet much of the logic that realizes CUDA operations resides in NVIDIA's closed-source userspace driver. As a result, the translation from high-level CUDA APIs to low-level hardware commands remains opaque, limiting both software understanding and performance attribution. This paper makes that command path visible. We recover the hardware command streams emitted by NVIDIA's closed-source userspace driver with full integrity by leveraging the recently open-sourced kernel driver, instrumenting the memory-mapping path, and installing a hardware watchpoint on the userspace mapping of the GPU doorbell register. This lets us capture complete command submissions at the moment they are committed. Using this methodology, we present two case studies. For CUDA data movement, we identify the DMA submission modes selected by the driver and characterize their raw hardware performance independently of driver overhead through CUDA-bypassing controlled command issuance. For CUDA Graphs, we show that the reduced launch overhead in newer CUDA releases is associated with a smaller command footprint and a more efficient submission pattern. Together, these results show that command-level visibility provides a practical basis for understanding and optimizing GPU middleware behavior, improving performance interpretation, and informing future hardware--software co-design for CUDA and related accelerator stacks.",
+        "categories": [
+          "cs.PF"
+        ],
+        "primary_category": "cs.PF"
+      },
+      {
+        "id": "arxiv-2512.22219",
+        "title": "MPK: A Compiler and Runtime for Mega-Kernelizing Tensor Programs",
+        "publishedAt": "2025-12-22T14:18:20Z",
+        "abstract": "We introduce Mirage Persistent Kernel (MPK), the first compiler and runtime system that automatically transforms multi-GPU model inference into a single high-performance mega-kernel. MPK introduces an SM-level graph representation that captures data dependencies at the granularity of individual streaming multiprocessors (SMs), enabling cross-operator software pipelining, \\rev{fine-grained overlap of computation and communication, and other optimizations that are infeasible under the conventional kernel-per-operator execution model}. The MPK compiler lowers tensor programs into optimized SM-level task graphs and generates fast CUDA implementations for each task, while the MPK in-kernel parallel runtime executes these tasks within a single persistent mega-kernel using decentralized scheduling across SMs. Together, these components provide end-to-end kernel fusion with minimal developer effort, while preserving the flexibility of existing programming models. Our evaluation shows that MPK significantly outperforms existing kernel-per-operator LLM serving systems, achieving up to 1.7$\\times$ lower end-to-end inference latency and pushing LLM inference performance close to the limits of the underlying hardware. MPK is publicly available at https://github.com/mirage-project/mirage.",
+        "categories": [
+          "cs.DC",
+          "cs.LG",
+          "cs.PL"
+        ],
+        "primary_category": "cs.DC"
+      },
+      {
+        "id": "arxiv-2611.07542",
+        "title": "FlashOffloading: Low-Latency KV Cache Offloading for Long-Context LLM Serving",
+        "publishedAt": "2026-11-05T06:50:05Z",
+        "abstract": "In large language model (LLM) serving systems, the key-value (KV) cache grows linearly with sequence length and concurrency, so long-context inference easily hits the high-bandwidth memory (HBM) capacity wall and results in low concurrency. Offloading the KV cache to host dynamic random-access memory (DRAM) frees HBM space and raises concurrency, but the additional cache management and host-to-device (H2D) load overhead inflates inference latency, higher concurrency fails to translate into effective throughput. We present FlashOffloading, a host-DRAM-centric inference architecture that fully offloads the KV cache in both the prefill and decode phases. FlashOffloading builds rolling HBM cache for prefill, a hot cache for decode, a reverse sparse index with zero extra miss-lookup overhead, and a compute--load overlapped kernel, optimizing KV offloading latency across the entire pipeline and delivering throughput gains under a time-per-output-token (TPOT) service-level objective (SLO). In experiments deploying GLM-5.2 with multi-token prediction (MTP3) speculative decoding on an Ascend910C prefill--decode (PD)-disaggregated platform, FlashOffloading improves prefill throughput by up to 1.38\\(\\times\\) and decode throughput by up to 1.91\\(\\times\\) under a 30 ms TPOT constraint. FlashOffloading is integrated into an open-source serving framework: https://github.com/vllm-project/vllm-ascend/tree/releases/v0.30.0.",
+        "categories": [
+          "cs.AI"
+        ],
+        "primary_category": "cs.AI"
+      }
+    ]
+  }
+}

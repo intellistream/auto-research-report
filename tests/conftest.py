@@ -101,3 +101,14 @@ def deny_real_network(monkeypatch, request):
         raise AssertionError(f"real network access is disabled in tests: {transport_request.url}")
 
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", blocked)
+
+
+@pytest.fixture(autouse=True)
+def offline_topic_fulltext_pacing(monkeypatch, request):
+    """Topic mocks replay local bytes; do not wait between fixed-version reads."""
+    if request.node.get_closest_marker("live") is None and request.module.__name__.startswith(
+        "test_topic_"
+    ):
+        from sage_vllm_daily.lookup import arxiv
+
+        monkeypatch.setattr(arxiv._PACER, "wait", lambda *args, **kwargs: None)
