@@ -566,7 +566,7 @@ def test_strict_document_validator_keeps_real_comparison_coordinates_and_plan():
         f"原文偏移 {len(prefix)}–{len(paper['fullText'])}，可回查作者说明。",
     ]
     draft["sections"][2]["paragraphs"] = [
-        "待执行验证计划：batch size 32，对照 MTP-2 与 EAGLE-3，检验吞吐能否提升 20%。"
+        "待执行验证计划：batch size 32，对照 MTP-2 与 EAGLE-3，记录吞吐与单步验证延迟。"
     ]
     assert synthesis.validate_research_bindings(draft, [reading], [paper])
     draft["abstract"] = "相对 EAGLE-3 基线提升 13–56%。"
@@ -579,7 +579,7 @@ def test_model_version_source_offsets_plans_and_mechanisms_are_not_measured_resu
     for text, path in [
         ("原文偏移 9111–9241，说明来自作者报告。", "sections.0.paragraphs.0"),
         (
-            "待执行验证计划：batch size 32，对照 MTP-2 与 EAGLE-3，检验吞吐能否提升 20%。",
+            "待执行验证计划：batch size 32，对照 MTP-2 与 EAGLE-3，记录吞吐与单步验证延迟。",
             "sections.0.paragraphs.0",
         ),
         ("拟在并发 64 下验证是否减少等待。", "gaps.0.validation"),

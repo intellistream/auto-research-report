@@ -221,6 +221,36 @@ _CONFIG_ANCHORS = {
 _MODEL_VERSION = re.compile(
     r"\b(?:[A-Z][A-Z0-9]{1,}(?:-[A-Za-z]+)*|(?i:EAGLE|MTP|GPT|Llama|Qwen|DeepSeek))-\d+(?:\.\d+)*\b"
 )
+_PLAN_VALUE = r"\d+(?:\.\d+)?[km]?"
+_PLAN_VALUES = (
+    rf"{_PLAN_VALUE}(?:\s*(?:/|、|[–—-])\s*{_PLAN_VALUE})*"
+    r"(?![\w.%％×]|\s*(?:tokens?\s*/\s*s|toks?\s*/\s*s|[munμµ]?s\b|%|倍))"
+)
+_PLAN_INPUTS = re.compile(
+    rf"\b(?:batch(?:\s+size)?|concurrency|(?:context|sequence|prompt|input)\s+length)"
+    rf"\s*(?:is|of|to|=)?\s*{_PLAN_VALUES}|"
+    rf"(?:批(?:次)?(?:大小|量)|并发(?:数)?|上下文(?:长度)?|(?:序列|提示词|输入)长度)"
+    rf"\s*(?:为|是|=)?\s*{_PLAN_VALUES}|"
+    r"(?<![\w])(?:\d+\s*[x×]\s*)?(?:H100|H200|A100|910[abc]?)\b"
+    r"(?:\s*(?:with\s+)?\d+\s*(?:GB|GiB)\b(?!\s*/))?",
+    re.I,
+)
+_PLAN_PREFIX = re.compile(
+    r"^\s*(?:待执行验证计划|待验证实验计划|拟(?:在|将|通过)|计划(?:在|将|通过)|"
+    r"(?:validation plan|proposed experiment|experimental design|we will)\b)",
+    re.I,
+)
+_PLAN_OPERATION = re.compile(
+    r"对照|对比|验证|检验|测试|固定|记录|扫描|设置|"
+    r"\b(?:compare|test|vary|fix|set|sweep|record|evaluate)\b",
+    re.I,
+)
+_RESULT_ASSERTION = re.compile(
+    r"实测|测得|已实现|已达到|结果表明|为|达到|达|"
+    r"\b(?:is|are|was|were|reaches?|achieves?|delivers?|attains?|hits?|yields?|equals?|"
+    r"measured|observed|reported|results?\s+show)\b",
+    re.I,
+)
 
 
 def _configuration_matches(text):
@@ -456,22 +486,7 @@ def _supported_claim(claim, context, sentence):
 
 
 def _requires_measurement_binding(claim, context, *, path):
-    """Plans and source coordinates are not completed experimental results."""
-    measured = re.search(
-        r"实测|测得|已实现|已达到|结果表明|\b(?:measured|observed|achieved|attains?|improved|increased|decreased|reduced|reported|results?\s+show)\b",
-        context,
-        re.I,
-    )
-    planned = re.search(
-        r"待执行|待验证|计划|拟(?:在|将|通过)|假设|\b(?:proposed experiment|validation plan|we will|hypothesis)\b",
-        context,
-        re.I,
-    )
-    design = path.endswith("validation") and re.search(
-        r"对照|验证|检验|测试|固定|\b(?:compare|test|vary|fix)\b", context, re.I
-    )
-    if (design or planned) and not measured:
-        return False
+    """Exempt only recognized future inputs, never an entire labelled sentence."""
     coordinates = re.search(
         r"(?:偏移|定位|字符|offset|fullText|excerpt|span|原文位置)\s*[:：=]?\s*\d+\s*[–—-]\s*\d+",
         claim,
@@ -479,6 +494,20 @@ def _requires_measurement_binding(claim, context, *, path):
     )
     if coordinates:
         claim = claim[: coordinates.start()] + claim[coordinates.end() :]
+    plan_path = re.fullmatch(r"sections\.\d+\.paragraphs\.\d+|gaps\.\d+\.validation", path)
+    controlled_plan = _PLAN_PREFIX.search(context) or (
+        path.endswith(".validation") and _PLAN_OPERATION.search(context)
+    )
+    if plan_path and controlled_plan:
+        # Strip only input assignments/hardware specs from THIS clause. A later
+        # result clause cannot inherit an exemption from a plan prefix or a
+        # different clause's batch size. Unknown values remain strictly bound.
+        remaining = _PLAN_INPUTS.sub(" ", claim)
+        if _numbers(remaining) or _CHINESE_QUANTITY.search(remaining):
+            return True
+        if _metrics(remaining) and _RESULT_ASSERTION.search(remaining):
+            return True
+        return bool(_GAIN.search(remaining) and not _PLAN_OPERATION.search(remaining))
     return bool(_numbers(claim) or _CHINESE_QUANTITY.search(claim) or _GAIN.search(claim))
 
 

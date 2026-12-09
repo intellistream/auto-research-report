@@ -439,10 +439,26 @@ def _paper_relevance(row, plan):
             text,
             re.I,
         )
+        # A comparator in a robotics/GUI title is not the paper's subject.
+        # Bare vLLM/KV/CUDA names cannot establish language-system focus here.
+        subject_title = re.split(
+            r"\b(?:against|versus|vs|compared|baselines?)\b|"
+            r"\b(?:with|using|via)\b(?=.*\bbaselines?\b)|对照|基线",
+            title,
+            maxsplit=1,
+            flags=re.I,
+        )[0]
+        language_subject = re.search(
+            r"\b(?:LLM|VLM|language[ -]models?|large[ -]language[ -]models?|vLLM(?:[ -]Ascend)?)\s+"
+            r"(?:inference|serving|systems?|scheduler|decoding|compiler)\b|"
+            r"\bKV[ -]cache\s+(?:compression|offload|management)\b",
+            subject_title,
+            re.I,
+        )
         if (
             not explicit_system
             or not language_system.search(text)
-            or ((conflicting_subject or strong_conflict) and not language_system.search(title))
+            or ((conflicting_subject or strong_conflict) and not language_subject)
         ):
             return 0
     # Include portable mechanisms even when the planner supplied only platform
