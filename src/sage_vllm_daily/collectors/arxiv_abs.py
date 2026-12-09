@@ -16,7 +16,8 @@ def display_text(text):
     # citation metadata keeps the TeX. Compare only these exact presentation
     # equivalents; retain every other character and the original metadata.
     text = re.sub(r"\\mu(?![A-Za-z])", "μ", text)
-    return text.replace(r"\"{o}", "ö")
+    text = re.sub(r"\{\\AA\}|\\AA(?![A-Za-z])", "Å", text)
+    return text.replace(r"\"{o}", "ö").replace("Å", "Å")
 
 
 class AbstractPage(HTMLParser):
