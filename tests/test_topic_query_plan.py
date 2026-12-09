@@ -287,7 +287,7 @@ def test_global_expression_and_http_caps_include_both_repositories_and_fallback(
     )
     budget = report["researchProcess"]["retrievalBudget"]
     assert budget["expressions"] == budget["httpRequests"] == len(requests) == 10
-    assert budget["maxExpressions"] == 10 and budget["maxHttpRequests"] == 12
+    assert budget["maxExpressions"] == 16 and budget["maxHttpRequests"] == 20
     assert len(report["researchProcess"]["searchReceipts"]) == 10
     assert {request.url.host for request in requests} == {"export.arxiv.org", "api.github.com"}
 

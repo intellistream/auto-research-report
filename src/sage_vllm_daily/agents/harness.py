@@ -102,6 +102,7 @@ class Budget:
     tokens: int = field(default=0, init=False)
     tool_calls: int = field(default=0, init=False)
     timing: Literal["wall", "active"] = "wall"
+    preserve_completed: bool = False
     _elapsed: float = field(default=0.0, init=False, repr=False)
     _depth: int = field(default=0, init=False, repr=False)
     _started: float = field(init=False, repr=False)
@@ -177,7 +178,15 @@ class Budget:
         if type(count) is not int or count < 0:
             raise ValueError("Token usage must be a nonnegative integer")
         self.tokens += count
-        self.check()
+        if not self.preserve_completed:
+            self.check()
+
+    def check_completed(self) -> None:
+        """Topic responses already paid for may finish validation before the next gate."""
+        if not self.preserve_completed:
+            self.check()
+        elif self.used["seconds"] >= self.max_seconds:
+            raise BudgetExceeded("seconds", self.used)
 
     def before_tool(self) -> None:
         self.check()
@@ -493,6 +502,7 @@ class LLMClient:
             headers["x-opencode-session"] = self._opencode_session
         invalid_json_error = None
         reply_sha256 = None
+        protocol_stage = "request_build"
         try:
             request = self._client.build_request(
                 "POST",
@@ -501,6 +511,7 @@ class LLMClient:
                 json=payload,
                 timeout=min(config.timeout_seconds, budget.remaining_seconds),
             )
+            protocol_stage = "transport"
             if deadline is None:
                 response = self._client.send(request, follow_redirects=False)
             else:
@@ -546,7 +557,9 @@ class LLMClient:
                     status = "tools_unsupported"
                     raise _ToolsUnsupported("Service does not support function calling")
                 raise HarnessError(f"Model request failed with HTTP {response.status_code}")
+            protocol_stage = "response_json"
             data = response.json()
+            protocol_stage = "usage"
             usage = data.get("usage") or {}
             raw_prompt = usage.get("prompt_tokens", 0)
             raw_completion = usage.get("completion_tokens", 0)
@@ -565,6 +578,7 @@ class LLMClient:
             budget.add_tokens(tokens)
             if self.trace.contains_secret(data):
                 raise HarnessError("Model response contains a credential; output was discarded")
+            protocol_stage = "billing"
             if self._opencode_session and isinstance(billing := usage.get("opencode"), dict):
                 source = billing.get("billing_source")
                 if source in ("free", "balance", "byok", "go", "go-plus", "go-teams"):
@@ -578,15 +592,19 @@ class LLMClient:
                     reasoning = details.get("reasoning")
                     if type(reasoning) is int and reasoning >= 0:
                         opencode_usage["reasoning_tokens"] = reasoning
+            protocol_stage = "model_identifier"
             reported_model = data.get("model")
             if reported_model is not None and not isinstance(reported_model, str):
                 raise ValueError("Invalid model identifier")
             model = reported_model or model
+            protocol_stage = "message"
             choice = data["choices"][0]
             message = choice["message"]
+            protocol_stage = "reasoning"
             reasoning_content = message.get("reasoning_content") if kimi_reasoning else None
             if reasoning_content is not None and not isinstance(reasoning_content, str):
                 raise ValueError("Invalid reasoning content")
+            protocol_stage = "tool_calls"
             calls = message.get("tool_calls")
             if calls:
                 if not tools or choice.get("finish_reason") != "tool_calls":
@@ -613,6 +631,7 @@ class LLMClient:
                     ids.add(call["id"])
                 message = {"role": "assistant", "content": None, "tool_calls": calls}
             else:
+                protocol_stage = "final_text"
                 if choice.get("finish_reason") == "length":
                     status = "output_truncated"
                     raise _OutputTruncated(
@@ -651,7 +670,7 @@ class LLMClient:
                 message = {"role": "assistant", "content": content}
             if reasoning_content is not None:
                 message["reasoning_content"] = reasoning_content
-            budget.check()
+            budget.check_completed()
             if isinstance(message.get("content"), str):
                 reply_sha256 = hashlib.sha256(message["content"].encode()).hexdigest()
             status = "ok"
@@ -670,8 +689,8 @@ class LLMClient:
                 "Model transport failed; retry the run after checking connectivity"
             ) from None
         except (KeyError, IndexError, TypeError, ValueError, AttributeError) as error:
-            if self._opencode_session:
-                opencode_usage["protocol_error"] = type(error).__name__
+            opencode_usage["protocol_error"] = type(error).__name__
+            opencode_usage["protocol_stage"] = protocol_stage
             raise HarnessError("Model output failed JSON or protocol validation") from None
         finally:
             index = self.trace.record(
@@ -780,7 +799,7 @@ class AgentHarness:
                 continue
             result = self._validate(response, schema, messages, attempt)
             if result is not None:
-                budget.check()
+                budget.check_completed()
                 return result
         raise AssertionError("Unreachable")
 
@@ -923,7 +942,7 @@ class AgentHarness:
                 response.message["content"] = json.dumps(content["final"])
             result = self._validate(response, schema, messages, retries)
             if result is not None:
-                budget.check()
+                budget.check_completed()
                 return result
             retries += 1
         self.trace.record(

@@ -21,6 +21,52 @@ GENERIC_PAPER_WORDS = frozenset(
 )
 SYSTEM_ANCHORS = ("LLM", "language model", "inference", "KV cache", "serving")
 CROSS_DOMAIN_PHRASES = ("vLLM", "KV cache", "CUDA graph", "ACL Graph", "aclgraph", "Ascend graph")
+MECHANISM_SYNONYMS = (
+    (
+        "continuous batching",
+        "iteration level scheduling",
+        "in flight batching",
+        "dynamic batching",
+        "chunked prefill",
+    ),
+    (
+        "mixed prefill decode",
+        "prefill decode mixing",
+        "hybrid batch",
+        "mixed batch",
+        "chunked prefill",
+    ),
+    (
+        "prefill decode disaggregation",
+        "disaggregated inference",
+        "PD disaggregation",
+        "KV transfer",
+        "KV cache transfer",
+    ),
+    ("graph capture", "graph replay", "graph execution", "CUDA graph", "ACL Graph"),
+)
+
+
+def paper_group_matches(text, group):
+    if matches_mechanism(text, group):
+        return True
+    return any(
+        any(term.casefold() in {value.casefold() for value in synonyms} for term in group)
+        and matches_mechanism(text, list(synonyms))
+        for synonyms in MECHANISM_SYNONYMS
+    )
+
+
+def relaxed_paper_match(text, groups):
+    """Drop secondary AND restrictions only for a known mechanism in LLM systems."""
+    return matches_mechanism(text, ["LLM", "language model", "VLM", "vLLM", "KV cache"]) and any(
+        any(term.casefold() in {value.casefold() for value in synonyms} for term in group)
+        and matches_mechanism(text, list(synonyms))
+        for group in groups
+        for synonyms in MECHANISM_SYNONYMS
+    )
+
+
 Term = Annotated[str, StringConstraints(min_length=1, max_length=80)]
 Identifier = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_-]{0,39}$")]
 TECHNICAL_WORD = r"[a-zA-Z0-9]+(?:\+\+|#)?"

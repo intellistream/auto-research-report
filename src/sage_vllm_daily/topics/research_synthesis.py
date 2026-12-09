@@ -218,6 +218,9 @@ _CONFIG_ANCHORS = {
     "prompt_length": r"prompt\s+length|提示词长度",
     "input_length": r"input\s+length|输入长度",
 }
+_MODEL_VERSION = re.compile(
+    r"\b(?:[A-Z][A-Z0-9]{1,}(?:-[A-Za-z]+)*|(?i:EAGLE|MTP|GPT|Llama|Qwen|DeepSeek))-\d+(?:\.\d+)*\b"
+)
 
 
 def _configuration_matches(text):
@@ -227,7 +230,17 @@ def _configuration_matches(text):
 
 
 def _numbers(text, *, measurements=False):
-    hardware = list(_HARDWARE.finditer(text))
+    hardware = [
+        *_HARDWARE.finditer(text),
+        *(
+            match
+            for match in _MODEL_VERSION.finditer(text)
+            if not any(
+                re.search(pattern, match[0].rsplit("-", 1)[0], re.I)
+                for pattern in _METRICS.values()
+            )
+        ),
+    ]
     settings = [match.span(1) for _, match in _configuration_matches(text)] if measurements else []
     return [
         number
@@ -266,6 +279,22 @@ def _conditions(text):
     conditions.update(_configuration_anchors(text))
     if re.search(r"workload|负载", text, re.I):
         conditions.add("workload")
+    # Baseline names translate; their exact identity still constrains the result.
+    text = re.sub(r"\bin every\s*\([^)]*\)\s*cell", "", text, flags=re.I)
+    for match in re.finditer(
+        r"\b(?:over|compared\s+to|relative\s+to)\s+(?:the\s+)?([\w.-]+)\s+baseline|"
+        r"(?:相对|相比|对比)\s*([\w.-]+)\s*基线",
+        text,
+        re.I,
+    ):
+        conditions.add("baseline:" + (match[1] or match[2]).casefold())
+    text = re.sub(
+        r"\b(?:over|compared\s+to|relative\s+to)\s+(?:the\s+)?[\w.-]+\s+baseline|"
+        r"(?:相对|相比|对比)\s*[\w.-]+\s*基线",
+        "",
+        text,
+        flags=re.I,
+    )
     # Remove only recognized hardware/configuration phrases, leaving adjoining
     # qualifiers (e.g. "with caching enabled") for the conservative check below.
     hardware = _HARDWARE.pattern
@@ -301,7 +330,7 @@ def _conditions(text):
             conditions.add(condition)
     for name, pattern in (
         ("maximum", r"\b(?:up to|at most)\b|最多|至多|不超过|[<≤]"),
-        ("minimum", r"\b(?:at least|more than|over)\b|至少|超过|[>≥]"),
+        ("minimum", r"\b(?:at least|more than)\b|\bover\s+(?=\d)|至少|超过|[>≥]"),
         ("approximate", r"\b(?:approximately|about|around)\b|约|[~≈]"),
         ("exclusive", r"\bonly\b|仅当|仅在|只有"),
     ):
@@ -334,6 +363,8 @@ def _negated(text, metrics):
 
 def _supported_claim(claim, context, sentence):
     metrics = _metrics(claim)
+    if not metrics and _GAIN.search(claim) and re.search(r"baseline|基线", claim, re.I):
+        metrics = {"speedup"}
     numbers = [
         (number.value, number.unit) for number in _numbers(claim, measurements=bool(metrics))
     ]
@@ -363,7 +394,14 @@ def _supported_claim(claim, context, sentence):
         return True
     direction = _direction(claim, metrics)
     # Never combine sentences/excerpts to manufacture a number/metric binding.
-    for source, _ in _claims(sentence["text"]):
+    source_claims = [part for part, _ in _claims(sentence["text"])]
+    # A trailing comparison belongs to the preceding speedup in this same
+    # selected sentence. Never join different sentences or table excerpts.
+    if re.search(
+        r",\s*improving\s+over\b.+?\bbaseline\s+by\s+\d", sentence["text"], re.I
+    ) and _metrics(sentence["text"]) == {"speedup"}:
+        source_claims.append(sentence["text"].strip().rstrip("."))
+    for source in source_claims:
         exact = " ".join(claim.casefold().split()) == " ".join(source.casefold().split())
         if not metrics:
             if quantities and exact:
@@ -417,6 +455,33 @@ def _supported_claim(claim, context, sentence):
     return False
 
 
+def _requires_measurement_binding(claim, context, *, path):
+    """Plans and source coordinates are not completed experimental results."""
+    measured = re.search(
+        r"实测|测得|已实现|已达到|结果表明|\b(?:measured|observed|achieved|attains?|improved|increased|decreased|reduced|reported|results?\s+show)\b",
+        context,
+        re.I,
+    )
+    planned = re.search(
+        r"待执行|待验证|计划|拟(?:在|将|通过)|假设|\b(?:proposed experiment|validation plan|we will|hypothesis)\b",
+        context,
+        re.I,
+    )
+    design = path.endswith("validation") and re.search(
+        r"对照|验证|检验|测试|固定|\b(?:compare|test|vary|fix)\b", context, re.I
+    )
+    if (design or planned) and not measured:
+        return False
+    coordinates = re.search(
+        r"(?:偏移|定位|字符|offset|fullText|excerpt|span|原文位置)\s*[:：=]?\s*\d+\s*[–—-]\s*\d+",
+        claim,
+        re.I,
+    )
+    if coordinates:
+        claim = claim[: coordinates.start()] + claim[coordinates.end() :]
+    return bool(_numbers(claim) or _CHINESE_QUANTITY.search(claim) or _GAIN.search(claim))
+
+
 def _research_bindings(candidate, readings, papers, pull_requests=(), *, allow_local=False):
     """Reject structural violations; collect local claim failures separately."""
     body = ResearchDraft.model_validate(candidate).model_dump()
@@ -461,18 +526,7 @@ def _research_bindings(candidate, readings, papers, pull_requests=(), *, allow_l
             for index, text in enumerate([value] if isinstance(value, str) else value):
                 path = prefix + key + ("" if isinstance(value, str) else f".{index}")
                 for claim, context in _claims(text):
-                    if (
-                        context.lstrip().startswith("待执行验证计划")
-                        and _CONFIGURATION.search(claim)
-                        and not _GAIN.search(claim)
-                        and not re.search(
-                            r"已|实测|\b(?:measured|observed|achieved)\b", claim, re.I
-                        )
-                    ):
-                        continue
-                    if (
-                        _numbers(claim) or _CHINESE_QUANTITY.search(claim) or _GAIN.search(claim)
-                    ) and not any(
+                    if (_requires_measurement_binding(claim, context, path=path)) and not any(
                         _supported_claim(claim, context, excerpt) for excerpt in excerpts
                     ):
                         warning = {
@@ -546,20 +600,26 @@ def _check_repair_preserves_sentences(body, repair, warnings):
 
 
 def _retain_draft(body, warnings):
-    notice = "待人工复核：本句缺少充分的原文绑定，已暂缓展示，不能据此得出结果。"
+    notice = "待人工复核"
     diagnostics = list(body.get("needsReview", []))
+    marked_paths = set()
     for warning in warnings:
         path = warning["path"]
-        text, context = _get_text(body, path), warning["context"]
-        count = text.count(context)
+        text, claim = _get_text(body, path), warning.get("claim") or warning["context"]
+        count = text.count(claim)
         if count:
-            available = (MAX_TEXT_LENGTH - len(text.replace(context, ""))) // count
+            available = (MAX_TEXT_LENGTH - len(text.replace(claim, ""))) // count
             # A notice must not overflow a previously valid paragraph and lose
             # the whole retained draft. The structured diagnostic always remains.
-            marker = next(
-                item for item in (notice, "待人工复核", "待核", "") if len(item) <= available
+            marker = (
+                ""
+                if path in marked_paths
+                else next(
+                    item for item in (notice, "待人工复核", "待核", "") if len(item) <= available
+                )
             )
-            _set_text(body, path, text.replace(context, marker))
+            _set_text(body, path, text.replace(claim, marker, 1).replace(claim, ""))
+            marked_paths.add(path)
         diagnostic = {key: value for key, value in warning.items() if key != "context"}
         if diagnostic not in diagnostics:
             diagnostics.append(diagnostic)

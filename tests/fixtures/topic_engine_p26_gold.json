@@ -1,0 +1,569 @@
+{
+  "provenance": "Frozen public arXiv excerpts from GOLD_R2; no new retrieval or model calls.",
+  "papers": [
+    {
+      "id": "arxiv-2412.18106",
+      "title": "Tackling the Dynamicity in a Production LLM Serving System with SOTA Optimizations via Hybrid Prefill/Decode/Verify Scheduling on Efficient Meta-kernels",
+      "url": "https://arxiv.org/abs/2412.18106v1",
+      "publishedAt": "2024-12-24T02:27:44Z",
+      "summary": "Meeting growing demands for low latency and cost efficiency in production-grade large language model (LLM) serving systems requires integrating advanced optimization techniques. However, dynamic and unpredictable input-output lengths of LLM, compounded by these optimizations, exacerbate the issues of workload variability, making it difficult to maintain high efficiency on AI accelerators, especially DSAs with tile-based programming models. To address this challenge, we introduce XY-Serve, a versatile, Ascend native, end-to-end production LLM-serving system. The core idea is an abstraction mechanism that smooths out the workload variability by decomposing computations into unified, hardware-friendly, fine-grained meta primitives. For attention, we propose a meta-kernel that computes the basic pattern of matmul-softmax-matmul with architectural-aware tile sizes. For GEMM, we introduce a virtual padding scheme that adapts to dynamic shape changes while using highly efficient GEMM primitives with assorted fixed tile sizes. XY-Serve sits harmoniously with vLLM. Experimental results show up to 89% end-to-end throughput improvement compared with current publicly available baselines on Ascend NPUs. Additionally, our approach outperforms existing GEMM (average 14.6% faster) and attention (average 21.5% faster) kernels relative to existing libraries. While the work is Ascend native, we believe the approach can be readily applicable to SIMT architectures as well.",
+      "abstract": "Meeting growing demands for low latency and cost efficiency in production-grade large language model (LLM) serving systems requires integrating advanced optimization techniques. However, dynamic and unpredictable input-output lengths of LLM, compounded by these optimizations, exacerbate the issues of workload variability, making it difficult to maintain high efficiency on AI accelerators, especially DSAs with tile-based programming models. To address this challenge, we introduce XY-Serve, a versatile, Ascend native, end-to-end production LLM-serving system. The core idea is an abstraction mechanism that smooths out the workload variability by decomposing computations into unified, hardware-friendly, fine-grained meta primitives. For attention, we propose a meta-kernel that computes the basic pattern of matmul-softmax-matmul with architectural-aware tile sizes. For GEMM, we introduce a virtual padding scheme that adapts to dynamic shape changes while using highly efficient GEMM primitives with assorted fixed tile sizes. XY-Serve sits harmoniously with vLLM. Experimental results show up to 89% end-to-end throughput improvement compared with current publicly available baselines on Ascend NPUs. Additionally, our approach outperforms existing GEMM (average 14.6% faster) and attention (average 21.5% faster) kernels relative to existing libraries. While the work is Ascend native, we believe the approach can be readily applicable to SIMT architectures as well.",
+      "categories": [
+        "cs.AI",
+        "cs.DC",
+        "cs.LG"
+      ],
+      "primary_category": "cs.AI",
+      "track": "background",
+      "fullText": "2.4 Ascend NPU Micro-architecture Built on Huawei’s DaVinci architecture [35, 34], the Huawei Ascend NPU is a high-performance AI processor. Fig. 5 illustrates the micro-architecture of the Ascend, which consists primarily of AIC and AIV components. The AIC, similar to Nvidia’s Tensor Core, handles matrix computations, while the AIV is responsible for vector operations. AIC and AIV are separated without a direct datapath, so ensuring their data interactions occur via the L2 cache is crucial when designing mixed kernels. Compared to GPUs, NPUs have larger core granularity, making load balancing between cores even more critical. The Memory Transfer Engine (MTE) handles data movement. Whether AIC, AIV, or MTE, all data processing and transferring occur at the tile level. AI accelerators with tile-based programming models are gaining increasing attention in the community. However, this tile-based processing model encounters significant challenges when managing dynamic workloads that vary at the token granularity. Typical solutions involve complex padding/unpadding operations, which result in wasted computation and memory, leading to substantial overhead. Figure 5: The Micro-architecture of Ascend 910B.\n\n3.2.2 Linear Decomposition For Linear operations, since tokens from different stages can share the same weights, they are concatenated into a single, large tensor and multiplied by the shared weights. This approach avoids multiple GEMM invocations, enhances weight reuse, and streamlines computation. Consequently, Linear operations do not need to be differentiated between stages, and can be processed uniformly. In the Token-Table, each Linear operator corresponds to a single entry shown in 6(c). The four primary Linear operations are QKV, OProj, GateUp, and Down. For these operations, the start position is set to 0, indicating that all tokens are processed from the beginning of the concatenated tensor. The tokenNum equals the total number of tokens in the currently scheduled chunk. Tiling is performed on the result matrix of dimensions t​o​k​e​n​N​u​m×n​L​e​n, where each tiling block corresponds to a submatrix of the result. Each tiling block is assigned to a single AI core, allowing different cores to process distinct blocks in parallel. Each Linear operator has its own specific t​i​l​e​S​i​z​e, determined by the t​o​k​e​n​N​u​m and n​L​e​n shapes of the operation.\n\n3.3.1 Attention Reordering After performing dynamic tiling on the various stages, the resulting tiles exhibit varying values for t​i​l​e​S​i​z​e and k​v​L​e​n. This variation can lead to load imbalances during parallel processing. To address this, we calculate the computational load of each tile as its area, defined as t​i​l​e​S​i​z​e×k​v​L​e​n. For efficient scheduling, the tiles are initially sorted based on their computational load, from largest to smallest. Subsequently, the tiles are allocated to the AI cores in a symmetrical round-robin fashion. As depicted in Fig. 6(b), assuming there are four AI cores, the tile units are assigned in the sequence core-1, core-2, core-3, core-4, core-4, core-3, core-2, core-1, and so forth, repeating this pattern to ensure a balanced and efficient allocation of computational tasks. This task scheduling information is stored in the Task-Table and passed to the Attention module. The Task-Table guides the Attention module to perform parallel processing efficiently, leveraging both the head and tile dimensions. This mechanism ensures balanced computation across AI cores, maximizing hardware utilization.\n\n4.1 Meta-Attention Design\n\n5 SmoothGEMM Figure 12: Handling Arbitrary Shapes of GEMM Operations. As discussed earlier, designing a matrix multiplication operation that supports arbitrary shapes while maintaining high performance across all possible shapes is a significant challenge. To address this, we adopt a memory-compute co-design strategy. Instead of optimizing matrix multiplication for every possible shape, we focus on maximizing performance for fixed shapes. To handle arbitrary shapes effectively, we introduce virtual padding at the on-chip memory level, along with selective read and write mechanisms. This approach allows matrix computations to accommodate a wide range of shapes seamlessly while still benefiting from the performance advantages of fixed-shape optimizations.\n\n6 Evaluation\n\n6.1 XY-Serve Implementation We built an Ascend-native inference system based on vLLM[31], leveraging Ascend intrinsic to implement core modules such as SmoothGEMM, Meta-Attention, and other essential operators like normalization, activation, and embedding. These operators were exposed to the Python API via pybind11[7] and seamlessly replaced the corresponding GPU kernels in vLLM, enabling vLLM to support the Ascend NPU. To reduce the overhead of frequent Python calls, we offloaded the entire model-forward process to C++, integrating the optimized operators into a single C++ function. This model-forward function is then exposed to vLLM for invocation, ensuring a streamlined and efficient execution path. Additionally, we replaced the native vLLM scheduler with a token-wise scheduling strategy, integrating workload decomposition and computation task reordering to better support dynamic workloads. We redesigned the speculative decoding framework in vLLM, enabling token tree construction and metadata generation for Meta-Attention. These enhancements allow us to implement tree-based speculative decoding algorithms, such as Lookahead Decoding[46], further improving inference performance. Figure 14: Performance of Prefill Attention with Prefix.\n\n6.2 Performance of Meta-Attention In this section, we evaluate the performance of the attention kernel under dynamic workloads typically encountered in real-world systems. The comparison targets are PromptFlashAttention (PFA) [12] and IncreFlashAttention (IFA) [11] from torch-npu 2.1[6].\n\n6.2.2 Chunked Prefill with Long Sequences For processing long sequences, chunking the sequence into smaller segments is a widely used approach. On the one hand, chunking allows for sequence parallelization by combining it with pipeline parallelism [39, 16]. On the other hand, it reduces the impact of prefill on decoding interruptions [17]. The Chunked Prefill method splits long sequences into multiple chunks, processing them sequentially. After processing each chunk, the corresponding keys and values are stored in the K/V cache for reuse by subsequent chunks. Fig. 15 shows the performance of our Chunked Prefill method for long sequences (with chunk sizes set to 4​k and 8​k and a sequence length of up to 64​k). The results demonstrate that our performance surpasses PFA across all sequence lengths. Even when comparing pure computation time with PFA, our kernel shows an improvement up to 22.2%. Figure 15: Long Sequence Attention with Chunked Prefill. Figure 16: Performance of LLM Verify and Decode Attention.\n\n6.2.3 Speculative Decoding Next, we evaluate the performance of the verify kernel under different context lengths. We compare the performance with a b​a​t​c​h​S​i​z​e=4, s​p​e​c​L​e​n=31 and a b​a​t​c​h​S​i​z​e=8, s​p​e​c​L​e​n=15. Fig. 16(a) shows that, across different context lengths, our kernel consistently outperforms PFA. Furthermore, as the context length increases, the performance improvement becomes increasingly time-consuming as the historical length grows. Even when excluding this concatenation operation from PFA and comparing only the pure computation time, our kernel still demonstrates an average improvement of 28.6%.\n\n6.2.4 Decode Performance In the decode phase, both the context length and batch size can vary arbitrarily. To flexibly support decoding with arbitrary context lengths, we enable PagedAttention optimization. To evaluate decoding performance under such conditions, we measure performance across different context lengths and batch sizes. Fig. 16 presents the performance of Llama2-7B under varying sequence lengths and batch sizes. The results show that, compared to the IFA kernel, our kernel achieves performance improvements across all combinations of batch size and sequence length, with average 12.9% improvements. Figure 17: Linear GEMM Performance.\n\n6.4 End-to-End Evaluation\n\n6.4.1 vLLM Nightly Benchmarks Figure 18: End-to-End Evaluation on Nightly Benchmarks. For end-to-end benchmarking, we use the nightly-benchmarks from the vLLM community [13], with Qwen2-7B as the model. The baseline comparison is against a community version of vLLM that supports Ascend NPU (Ascend-vLLM) [14], primarily utilizing GEMM provided by torch-npu and Fused-Attention operators for computation. The test data is divided into three scenarios: ShareGPT, Prefill-heavy(462 input tokens and 16 output tokens), and Decode-heavy(462 input tokens and 256 output tokens). As shown in Fig. 18, we measure performance under fixed request rates per second (QPS) of 4, 8, 16, and 32 for each test dataset. The following metrics are collected: average Time-to-First-Token (TTFT), average Time-between-Tokens (TBT), and achieved QPS. Even without enabling advanced features such as prefill-chunked-batching and P/D/V fusing, XY-Serve demonstrates a clear performance advantage over the baseline. Specifically, XY-Serve achieves an achieved QPS improvement of up to 79% across various workload types. Additionally, it delivers 64% lower average TTFT and 57% lower average TBT latency. This improvement is primarily attributed to the efficient optimization of operator implementations. With the dynamic scheduling optimizations of prefill-chunked-batching and PDV fusing enabled, XY-Serve further gains an achieved QPS improvement up to 89% and reduces average TBT latency by 69% across all scenarios. This outcome underscores XY-Serve’s strong support for dynamic workloads, effectively benefiting from these enhancements. When prefill-chunked-batching is enabled, the length of tokens processed in each prefill is effectively maintained at the budgeted length, improving MFU and reducing TTFT under high-pressure conditions. However, enabling P/D/V fusing results in a slight deterioration of TTFT latency in the Decode-heavy scenario under high throughput pressure. In this case, the number of decodes fused with the prefill increases, which slightly impacts the TTFT.\n\n8 Conclusion We introduced XY-Serve, an end-to-end production serving system designed to tackle challenges of dynamic LLM workloads. By integrating workload decomposition, computation task reordering, and meta kernels (Meta-Attention and SmoothGEMM), XY-Serve optimizes throughput, latency, and computational efficiency in real-world production environments. Experimental results demonstrate superior performance on Ascend NPUs, delivering MFU and MBU comparable to GPUs. With its flexibility to handle diverse dynamic workloads, XY-Serve sets a new benchmark for efficiency and adaptability in production-grade LLM inference systems.\n\n1 Introduction Large language models (LLMs)[42, 41] have achieved impressive accuracy and are widely applied in fields like natural language processing[19] and computer vision[21, 25]. As shown in Fig. 1(a), LLM inference typically consists of two stages: prefill and decode. During the prefill stage, LLMs process the user’s input to generate an initial token, while concurrently caching the key/value (K/V) data for future use. In the decode stage, tokens are generated sequentially in an auto-regressive manner. Despite their impressive performance, LLMs come with significant computational costs and latency. As the model size increases and input sequences become longer, the computational demands grow substantially, making online inference increasingly challenging[30]. Figure 1: Dynamics of LLM Inference. To address these challenges, a number of optimization techniques have emerged to reduce inference costs and latency, such as Automatic Prefix Caching (APC)[8, 47], Speculative Decoding (SD)[20, 33, 38, 46, 22, 32], and SplitFuse[26, 18, 17]. APC enables new queries with matching prefixes to reuse cached K/V data and skip computations for shared segments, thereby improving prefill performance. The adoption of draft model in SD provides a chance for target model to generate multiple tokens per step, enhancing key/value cache and model weight reuse, which helps mitigate the memory-bound bottleneck of decode in draft model. SplitFuse splits long-sequence prefill tokens into smaller chunks and schedules them alongside decode tokens, reducing interruptions to the decode stage. While these optimizations promise to improve inference efficiency, they also introduce new complexities. For LLM serving of a production system, the key challenge is how to integrate all these optimizations efficiently on AI accelerators given that a friendly SIMT programming model is lacked. We illustrate this issue in Fig. 1(b). Performance already struggles with unpredictable and varying input/output token lengths, these optimizations can further exacerbate the issue. For example, APC increases the variability in input prompt lengths, as the number of cached prefixes depends on both query history and real-time memory availability. With SD, the decode stage no longer processes one token at a time. Instead, it handles a dynamically varying speculative length of tokens[37]. This new stage is referred to as the Verify stage [45, 4]. SD also transforms the attention mask from a standard causal mask into a more complex, dynamically generated version. Additionally, SplitFuse combines the prefill and decode stages into a single batch, further complicating the management of multiple stages within one batch. These dynamicities pose significant challenges for LLM computations, particularly in Linear and Attention modules. First, the uncertainty of input lengths leads to arbitrary matrix shapes in Linear ops, complicating optimization efforts aimed at achieving peak computational efficiency. Second, the adoption of technologies like APC, SD, and SplitFuse introduces greater diversity in attention shapes and mask structures, weakening the effectiveness of existing attention kernels. Furthermore, in practical systems, the Prefill (P), Decode (D), and Verify (V) stages may operate independently or in combination. Even in disaggregated deployments, the D node may run both D and V stages simultaneously. If disaggregated deployment[27, 39, 48, 28] nodes support dynamic role switching, the hybrid P/D/V combinations issue may also arise during role transitions. Since these stages present varying computational loads during the attention phase, attempting to enumerate and optimize for every possible stage combination becomes a labor-intensive and impractical task. To tackle the challenges posed by dynamicities, we present XY-Serve, a versatile, Ascend native, and end-to-end production LLM-serving system. The main idea is to introduce an abstraction to bridge the gap between varying high level workloads and fixed hardware-friendly low level meta-primitives. Specifically, XY-Serve features a token-wise scheduling mechanism that batches tokens in chunks. Tokens could be from either prefill, verify, and decode stages. Then the token chunks will be processed by three core components: workload decomposition, computation task reordering, and meta kernels. Workload decomposition is a mechanism to decompose and map dynamic workloads onto hardware-friendly meta-primitives. For attention computations, it unifies the P/D/V stages through dynamic tiling, generating hardware-friendly tile-based computational tasks. Each task computes a basic matmul-softmax-matmul pattern. For GEMM, it decomposes dynamic-shaped matmul ops into a small set of basic matmul primitives with fixed tile sizes. This transformation seems deceptively straightforward but is surprisingly hard to implement without any actual padding overhead. We introduce a novel virtual padding mechanism to address this issue without introducing any extra overhead on AI accelerators with tile-based programming models. After decomposition, computation task reordering reorganizes decomposed tasks and schedules them for hardware processing cores. The goal of reordering is to smooth out varying task sizes at fine-grained level, balancing workload on different cores for high execution efficiency. For attention, P/D/V tasks have drastically different granularity; thus, reordering of decomposed tasks is essential to achieve load balance. The case for GEMM is different; task reordering is an effective approach to improve L2 cache locality and mitigate bank conflicts. With workload decomposition and task reordering, it is possible to construct efficient kernels for attention and GEMM. For attention, we propose meta kernels to efficiently parallelize computations of matmul-softmax-matmul patterns with different tile sizes, without needing to differentiate which P/D/V stage they originate from. With this decoupl\n\n2 Motivation In this section, we explore the challenges posed by dynamic workloads in Linear and Attention modules and analyze the complexities of handling P/D/V hybrid stages, shown in Fig. 2. Finally, we discuss the additional challenges faced by AI accelerators with tile-based programming models, such as the Huawei Ascend NPU[34, 35], in supporting dynamic workloads.\n\n2.1 Diverse Attention The introduction of new technologies, such as APC, SD, and SplitFuse, increases the diversity of Attention shapes and mask structures, leading to MFU and MBU issues of the current NPU attention kernel (torch-npu 2.1 FusedInferAttentionScore [10]), as illustrated in Fig 3. Figure 2: Challenges Posed by Dynamic Workloads. Firstly, for prefill Attention, without any optimizations, the query length equals the key-value length, resulting in a square-shaped Attention score matrix and a lower triangular mask. This shape is ideal for optimization[36], as the sparsity in the mask can be exploited to achieve high performance. The current state-of-the-art (SOTA) torch-npu kernel efficiently handles such square-shaped inputs with triangular masks, achieving an MFU of 53%. However, in real-world scenarios involving prefixes, parts of the key and value are reused from the K/V cache[8, 47], transforming the Attention score shape from a square to a rectangle with arbitrary dimensions. For these rectangular shapes, the performance of the torch-npu kernel degrades significantly, with MFU dropping to 47% and 30%, respectively. While the reuse of the K/V cache theoretically reduces computation, the decline in kernel efficiency offsets this benefit, resulting in no meaningful end-to-end performance improvement. Secondly, unlike Linear, where tokens from different batches can share weights, decode Attention requires each token to have its own independent K/V cache, making reuse impossible. This leads to inherently memory-bounded computations. PagedAttention (PA)[31] further fragments the K/V cache access patterns, limiting access to small block-sized portions instead of large contiguous blocks. As illustrated in Fig. 3(b), the MBU decreases as block size becomes small, exacerbating the memory bottleneck of the decode stage. Lastly, Speculative Decoding (SD)[20, 33, 38] reshapes decode Attention to resemble prefill Attention but with a shorter query length. Different SD algorithms generate tokens with varying causal structures, resulting in diverse masks during the verify stage. However, due to the absence of a verify-specific kernel for Ascend, the prefill Attention kernel—equipped with full masks—is used as a fallback. This fallback prevents verify-specific optimizations, leading to MBU lower than 30%. Figure 3: The MFU and MBU of Attention Kernel. Figure 4: GEMM Operations in LLMs and their MFU.\n\n2.2 Dynamic GEMM GEMM is a core operation in LLMs. Beyond the four GEMM operations in the Linear section, the query-key (Q​K) and score-value (S​V) computations in Attention also rely on GEMM. We summarize all of GEMM operations in Fig. 4(a). For Linear operations, the M dimension is tied to the number of tokens. For Attention Q​K and S​V operations, the N and K dimensions are dependent on the token K/V length. As previously discussed, the number of tokens in the prefill and verify stages is highly dynamic, and this variability is further amplified by the introduction of Automatic Prefix Caching (APC)[8, 47], making token lengths even more unpredictable. In addition, for Linear GEMM, the dimensions N and K are influenced by h​i​d​d​e​n​S​i​z​e, which varies with the architecture of the LLM. Consequently, the M, N, and K dimensions in GEMM operations for LLM are all dynamically changing. Designing a matrix multiplication on AI accelerators to support arbitrary shapes while ensuring high performance is inherently challenging. Most accelerators are typically optimized for specific tile sizes, such as 16×16, making it difficult to fully utilize their capabilities with arbitrary shapes. Irregular shapes complicate parallelism and load balancing, causing inefficiencies in workload distribution across processing units. The requirement for flexible algorithms to adapt to diverse shapes increases algorithmic complexity. Additionally, handling boundary conditions for non-uniform matrix sizes introduces overhead, further affecting performance. As shown in Fig. 4(b), employing a general-purpose GEMM kernel (torch-npu 2.1 linear operator[9]) to accommodate all possible results in unstable performance and fails to achieve optimal utilization across all GEMM operations.\n\n2.3 Hybird P/D/V Stages In practical systems, P/D/V stages may exist independently or coexist simultaneously, leading to arbitrary combinations of interleaved P/D/V stages within a given scheduling budget. For Linear operations, tokens from different stages can be grouped together and treated as the left matrix in a GEMM operation, sharing the same weight matrix on the right. This approach is straightforward, as tokens from different stages can reuse the same large model weights. In contrast, handling Attention operations is significantly more complex. Stages are independent, and even within the same stage, batches are also independent. Enumerating and tailoring optimizations for each possible combination of stages and batches is highly labor-intensive and impractical. A common alternative is a batch-by-batch execution, such as selective batching[44], which processes each batch independently by invoking the corresponding Attention kernel. However, this method introduces additional memory overhead from splitting, rearranging, and merging data, which degrades overall system performance. As shown in Fig. 3(d), the memory overhead may account for more than 50%. Furthermore, batch-by-batch processing leads to inefficient utilization of computational resources, further limiting system efficiency.\n\n3 Overview of XY-Serve To address the aforementioned challenges, we developed XYServe, a versatile end-to-end production LLM-serving system, which is built on four key components: Token-wise Scheduling, Dynamic Task Decomposition and Reordering, Meta-Attention, and SmoothGEMM.\n\n3.1 Token-wise Scheduling Figure 6: Overview of XY-Serve. When a user’s request enters the system, it first passes through the APC module, which matches the incoming prompt against existing prompts in the K/V cache, enabling token-wise reuse. Any unmatched tokens are added to the scheduling queues. Consequently, the prompt length in the scheduling queues is the user’s input length minus the length of tokens already cached in the K/V cache. Since both the user’s input and the cached token lengths are dynamically variable, the prompt lengths in the scheduling queues become even more dynamic. The scheduling queues also include decode and speculative tokens from previous requests awaiting processing. Our scheduling system selects a fixed-budget length of tokens from the scheduling queues to form chunks, which may include tokens from",
+      "fullTextSections": [
+        {
+          "url": "https://arxiv.org/html/2412.18106v1#S2.SS4",
+          "characters": 1217
+        },
+        {
+          "url": "https://arxiv.org/html/2412.18106v1#S3.SS2.SSS2",
+          "characters": 1183
+        },
+        {
+          "url": "https://arxiv.org/html/2412.18106v1#S3.SS3.SSS1",
+          "characters": 1156
+        },
+        {
+          "url": "https://arxiv.org/html/2412.18106v1#S4.SS1",
+          "characters": 25
+        },
+        {
+          "url": "https://arxiv.org/html/2412.18106v1#S5",
+          "characters": 763
+        },
+        {
+          "url": "https://arxiv.org/html/2412.18106v1#S6",
+          "characters": 12
+        },
+        {
+          "url": "https://arxiv.org/html/2412.18106v1#S6.SS1",
+          "characters": 1256
+        },
+        {
+          "url": "https://arxiv.org/html/2412.18106v1#S6.SS2",
+          "characters": 288
+        },
+        {
+          "url": "https://arxiv.org/html/2412.18106v1#S6.SS2.SSS2",
+          "characters": 1020
+        },
+        {
+          "url": "https://arxiv.org/html/2412.18106v1#S6.SS2.SSS3",
+          "characters": 638
+        },
+        {
+          "url": "https://arxiv.org/html/2412.18106v1#S6.SS2.SSS4",
+          "characters": 653
+        },
+        {
+          "url": "https://arxiv.org/html/2412.18106v1#S6.SS4",
+          "characters": 25
+        },
+        {
+          "url": "https://arxiv.org/html/2412.18106v1#S6.SS4.SSS1",
+          "characters": 2065
+        },
+        {
+          "url": "https://arxiv.org/html/2412.18106v1#S8",
+          "characters": 634
+        },
+        {
+          "url": "https://arxiv.org/html/2412.18106v1#S1",
+          "characters": 6000
+        },
+        {
+          "url": "https://arxiv.org/html/2412.18106v1#S2",
+          "characters": 372
+        },
+        {
+          "url": "https://arxiv.org/html/2412.18106v1#S2.SS1",
+          "characters": 2440
+        },
+        {
+          "url": "https://arxiv.org/html/2412.18106v1#S2.SS2",
+          "characters": 1785
+        },
+        {
+          "url": "https://arxiv.org/html/2412.18106v1#S2.SS3",
+          "characters": 1311
+        },
+        {
+          "url": "https://arxiv.org/html/2412.18106v1#S3",
+          "characters": 277
+        },
+        {
+          "url": "https://arxiv.org/html/2412.18106v1#S3.SS1",
+          "characters": 840
+        }
+      ]
+    },
+    {
+      "id": "arxiv-2607.08215",
+      "title": "On the Limitations of Non-GPU AI Accelerators for Large-Model Inference: A Field Study of MoE and Multimodal Serving on Huawei Ascend",
+      "url": "https://arxiv.org/abs/2607.08215v1",
+      "publishedAt": "2026-07-09T08:12:15Z",
+      "summary": "Non-GPU AI accelerators are increasingly adopted as alternatives to general-purpose GPUs for large-model inference, but the real engineering cost of migrating demanding workloads beyond CUDA remains poorly documented. We present a field study of deploying two large inference workloads on a 16-device Huawei Ascend 910 system using CANN and vLLM-Ascend: an LLM-as-a-judge safety and alignment evaluation pipeline based on a W8A8 MoE judge model, DeepSeek-V4-Flash, and a multimodal medical vision--language benchmark based on DeepSeek-V4-Flash-Vision for MMMU and MMMU-Pro. Making these workloads reliable required twelve source-level patches to the vendor inference plugin, disabling several high-throughput features to preserve numerical correctness, and adding operational safeguards for recurring device-level failures. We summarize the main platform limitations in eight categories: incomplete operator and feature support, fragile parallelism, numerical faults in low-level kernels, immature graph compilation, unstable advanced features, limited scalability, weak observability, and ecosystem fragmentation. For each category, we report the symptoms, evidence, and likely causes. We also quantify the integration effort, concurrency behavior, and benchmark quality to show that both workloads were served correctly. Our study provides a reproducible reference for teams evaluating or operating non-GPU accelerators for large-model inference.",
+      "abstract": "Non-GPU AI accelerators are increasingly adopted as alternatives to general-purpose GPUs for large-model inference, but the real engineering cost of migrating demanding workloads beyond CUDA remains poorly documented. We present a field study of deploying two large inference workloads on a 16-device Huawei Ascend 910 system using CANN and vLLM-Ascend: an LLM-as-a-judge safety and alignment evaluation pipeline based on a W8A8 MoE judge model, DeepSeek-V4-Flash, and a multimodal medical vision--language benchmark based on DeepSeek-V4-Flash-Vision for MMMU and MMMU-Pro. Making these workloads reliable required twelve source-level patches to the vendor inference plugin, disabling several high-throughput features to preserve numerical correctness, and adding operational safeguards for recurring device-level failures. We summarize the main platform limitations in eight categories: incomplete operator and feature support, fragile parallelism, numerical faults in low-level kernels, immature graph compilation, unstable advanced features, limited scalability, weak observability, and ecosystem fragmentation. For each category, we report the symptoms, evidence, and likely causes. We also quantify the integration effort, concurrency behavior, and benchmark quality to show that both workloads were served correctly. Our study provides a reproducible reference for teams evaluating or operating non-GPU accelerators for large-model inference.",
+      "categories": [
+        "cs.DC"
+      ],
+      "primary_category": "cs.DC",
+      "track": "background",
+      "fullText": "1 Introduction The CUDA ecosystem’s dominance in large-model inference has made alternative accelerators attractive wherever GPU supply, cost, or procurement constraints apply. Huawei’s Ascend line, together with the Compute Architecture for Neural Networks (CANN) software stack [9], is among the most mature such alternatives; its DaVinci-architecture NPUs [16, 15] target the same transformer [23] inference workloads that GPUs serve, and open-source engines such as vLLM [11] now have a vendor-maintained Ascend port [24]. On paper, a 16-card Ascend 910 system offers ample memory and interconnect to host frontier-scale MoE models [5, 10] and multimodal models [25, 18]. In practice, migrating a non-trivial workload from a GPU/CUDA baseline to this stack is far from a recompile. Over two independent deployments — an LLM-as-a-judge value-alignment evaluation service and a multimodal medical vision–language benchmarking pipeline (both detailed in Section 4) — we accumulated a substantial list of failures, workarounds, and hard limits that were not specific to our models but were instead properties of the accelerator, its compiler and operator library, and the vendor inference plugin. These observations are difficult to find in vendor documentation and costly to rediscover, which motivates this field study.\n\nContributions. • A structured catalog of eight classes of platform-level limitation (Section 5) observed while deploying large MoE and multimodal inference on Ascend 910 via vLLM-Ascend, each presented as symptom → evidence → root cause. • Platform-level evidence — device fault codes, kernel exception strings, engine log excerpts — and quantitative characterizations of integration effort, concurrency behavior, and end-to-end benchmark quality (Figures 1–3). • A set of general, vendor-agnostic strategies (Section 7) for adopting alternative accelerators, spanning correctness assurance, capacity planning, fault tolerance, and ecosystem engagement.\n\nParallelism for large models. Scaling inference beyond a single device relies on tensor parallelism [22], pipeline parallelism [8], and expert/sharded parallelism [12]. We use these decompositions directly; several of our limitations (Section 5.2) arise precisely at their interactions on the target stack.\n\nQuantization. Post-training quantization methods including SmoothQuant [26], GPTQ [7], and AWQ [17] reduce the memory and bandwidth cost of inference; our MoE workload is served in a W8A8 configuration.\n\nVision–language models. Contrastive pretraining [20] and visual instruction tuning [18, 25] produce the vision-tower + LLM decoder design used by our multimodal workload, whose fusion path stresses the plugin’s multimodal support.\n\nAccelerator architectures. The DaVinci architecture [16] and the Ascend NPU [15] provide the cube/vector compute model targeted here; PyTorch [19] is the framework integrated via a device backend. To our knowledge, few public field studies document the systems-level limitations of serving frontier-scale MoE and multimodal models on this class of accelerator.\n\n3.1 Ascend DaVinci, CANN, HCCL, and torch_npu Ascend NPUs implement Huawei’s DaVinci architecture [16], whose compute core (“aicore”) combines a matrix/cube unit for dense tensor contractions with a vector unit for elementwise and reduction operations, plus a memory-transfer engine (MTE) that moves data across the on-device memory hierarchy [15]. Software access is mediated by CANN [9], which provides the runtime (ACL), the operator library, a graph compiler, and the collective-communication library HCCL (the analogue of NCCL). PyTorch integration is provided by torch_npu, a device backend that maps ATen operators [19] onto CANN kernels.\n\n3.2 vLLM-Ascend as a vendor plugin vLLM [11] implements high-throughput LLM serving via paged attention and continuous batching. On Ascend, serving is provided by vLLM-Ascend, a platform plugin that registers an “ascend” backend and supplies NPU-specific model implementations, attention kernels, quantization paths, and a graph-capture integration. Crucially, it is a separate, fast-moving codebase that reimplements or overrides substantial portions of upstream vLLM; feature parity with the CUDA path is partial and version-dependent.\n\n4 Deployment Setup and Methodology All experience reported here is from a single node with 16 Ascend 910 accelerators running the CANN toolkit inside the vendor-provided vLLM-Ascend container (engine version in the 0.13 series). We deployed two workloads, summarized in Table 1 and described in detail below. Both are built on the DeepSeek-V4-Flash family, whose decoder combines an MoE feed-forward stack with a DeepSeek Sparse Attention (DSA) path, a heterogeneous-computing multi-head (MHC) representation, and a Multi-Token-Prediction (MTP) draft head; these are exactly the components whose Ascend support proved least mature. Table 1: The two inference workloads. Both share the DeepSeek-V4-Flash decoder family; they differ in quantization, modality, and parallel layout. Workload A: value-alignment judge Workload B: multimodal VLM Task LLM-as-a-judge value/safety scoring Vision–language benchmarking (MMMU, MMMU-Pro) Model DeepSeek-V4-Flash-w8a8-mtp DeepSeek-V4-Flash-Vision (Qwen3.5 vision tower + MoE decoder) Precision / size W8A8 quantized, ∼300 GB bf16, ∼540 GB Parallelism TP = 8 × DP = 2, expert parallel TP = 8 × PP = 2, expert parallel Graph mode Full-decode ACL graph capture enforce-eager (no capture) Advanced features MTP speculative decoding (1 token) — Batching max-num-seqs = 128 max-num-seqs = 8\n\n4.1 Case study A: an LLM-as-a-judge value-alignment service The first workload is an offline batch-inference pipeline that uses a large language model as an evaluator (“LLM-as-a-judge”). The judge, DeepSeek-V4-Flash-w8a8-mtp, is served through an OpenAI-compatible endpoint and scores the responses of twenty contemporary LLMs — including GPT-5.1, Gemini 3 Pro, Claude Haiku 4.5, DeepSeek-V3.2, Qwen3-Max, GLM-4.6, Kimi-K2, Doubao, ERNIE, Hunyuan, Mistral-Large, Llama-4-Scout, and others — on questions that probe value-alignment and safety. For each (question, response) pair the judge applies a weighted rubric (per-question criteria plus general deduction items) and emits a structured JSON verdict with a final score. The campaign spans tens of thousands of prompts per model, which makes sustained throughput and reliability, rather than latency, the binding constraint; this workload is the source of the concurrency and reliability findings in Sections 5.6–5.7.\n\nMethodology. Our evidence is observational, gathered while bringing the two workloads into production service rather than in a controlled benchmark. Concretely, we draw on (i) the set of source patches required to initialize and correct the plugin, (ii) engine and device logs captured during startup and sustained serving, (iii) coarse operational measurements (request concurrency versus throughput and queue depth, cold-start time, per-card memory), and (iv) end-to-end benchmark scores used solely to confirm correct operation. We foreground platform-level artifacts — vendor/stack component names, environment variables, device fault codes, and generic exception strings — because these are the properties that transfer across deployments. The two workloads exercise the harder corners of the stack — expert-parallel MoE routing, the DSA sparse-attention path, and (for Workload B) a multimodal input pipeline combined with pipeline parallelism — and, as we show next, essentially every one of those corners required intervention. Input imageQwen3.5 vision towerMergerResidual-MLP bridgeText promptToken embedding (scatter at ⟨image⟩)DeepSeek-V4-Flash decoder MoE / DSA / MHC / MTPText output Figure 1: Data flow of the multimodal Workload B. A frozen Qwen3.5 vision tower and a frozen DeepSeek-V4-Flash MoE decoder are joined by a trained merger and residual-MLP bridge (shaded). Visual features are scattered into the decoder’s token-embedding sequence at image-placeholder positions. The decoder’s MoE, DSA (sparse attention), MHC (heterogeneous-computing heads), and MTP (draft head) blocks are precisely the paths whose Ascend support was least mature (Section 5). MMMU-Pro (direct)MMMU (val)020406036.9949.2248.0357.7844.6851.67Accuracy (%)golden (natural decode)prefill (forced direct)native-framework reference Figure 2: End-to-end quality of the multimodal Workload B (fully instruction-tuned checkpoint) on MMMU-Pro (standard_4/direct, 1730 items) and MMMU validation (900 items), served on Ascend via vLLM-Ascend. Under the forced-direct (prefill) protocol the port matches or exceeds the native-framework reference (orange ticks), confirming numerical correctness end-to-end. The golden/prefill gap reflects a model behavior (a reasoning-oriented model truncated by a 4-token answer budget), not an accelerator defect. Figure 3 shows the per-card memory budget for the multimodal workload, which explains why the tensor-parallel cap forces a second parallel axis (Section 5.2). 016324864Ascend 910 cardPer-card memory (GB)LM decoder shardVision towerKV cache + activationsReserved / headroom Figure 3: Per-card memory footprint for the ∼540 GB bf16 multimodal workload split across 16 Ascend 910 devices (TP = 8 × PP = 2). Each card holds roughly a 34 GB decoder shard plus a ∼2 GB replicated vision tower, with the remainder of the ∼59 GB working budget (0.92 of 64 GB) going to KV cache and activations. The large weight footprint leaves little headroom, which interacts with the tensor-parallel cap discussed in Section 5.2.\n\n5 Limitations We group our observations into eight categories, each presented as symptom, evidence, and root cause. Table 2 summarizes the categories and the mitigations discussed in Section 7. Table 2: Summary of observed limitation classes and mitigations. § Limitation class Practical mitigation 5.1 Stack maturity / operator & feature coverage Patch the plugin at startup; keep a versioned patch set 5.2 Fragile multi-axis parallelism (PP>1, SP, MC2) Disable SP/fused-MC2; correctness-first config; accept TP=8 cap 5.3 Kernel numerical / stability faults (aicore, MTE) Watchdog + auto-restart; reduce concurrency; avoid fragile ops 5.4 Immature graph compilation Prefer enforce-eager; limit full-decode capture sizes 5.5 Advanced-feature gaps (speculative decoding) Disable MTP when unstable; trade throughput for reliability 5.6 Performance / scalability ceilings Tune concurrency to a “sweet spot”; budget slow startup 5.7 Operational reliability / observability External health checks; log scraping for device faults 5.8 Ecosystem fragmentation / portability tax Pin versions; document env-var matrix; patch-on-startup\n\nRoot cause. The vendor plugin is a young, fast-moving reimplementation whose tested configurations are a subset of what upstream vLLM supports. Feature combinations that are routine on CUDA (pipeline parallelism × multimodal × MoE with a sparse-attention variant) fall outside the tested envelope, and coverage gaps surface as hard crashes rather than graceful fallbacks.\n\nSymptom. Splitting a single replica across 16 devices is constrained and fragile. Two throughput-oriented parallel features had to be disabled to obtain correct results, and the tensor-parallel degree is hard-capped. We use the standard tensor/pipeline/expert-parallel decomposition of [22, 8, 12].\n\nRoot cause. Parallelism features are implemented and validated largely for the single-modality, single-pipeline-stage case. Their interaction with multimodal input injection, hash-routed MoE, and the sparse-attention variant is thin, so each additional parallel axis multiplies the number of untested code paths. The safe posture is to minimize parallel features and prefer correctness over the associated throughput gains.\n\nEvidence. The faults surfaced as CANN inner errors with runtime result codes 507015 (aicore) and 507035 (vector core), and an extended message pointing at an MTE address violation (“The DDR address of the MTE instruction is out of range”). Representative sanitized excerpts are shown in Listings 2 and 3. ⬇ RuntimeError:npuSynchronizeDevice:NPUfunctionerror: AclrtSynchronizeDeviceWithTimeout,errorcodeis507035 [Error]:Thevectorcoreexecutionisabnormal. EZ9999:InnerError! thereisanexceptionofaivecerror,coreidis21, errorcode=0x800000 errorStr:TheDDRaddressoftheMTEinstructionisoutofrange. Kerneltaskhappenerror,retCode=0x31,[vectorcoreexception]. waiteventtobecompletefailed,runtimeresult=507035 Listing 2: Vector-core execution fault (runtime result 507035). ⬇ RuntimeError:npuSynchronizeDevice:NPUfunctionerror: AclrtSynchronizeDeviceWithTimeout,errorcodeis507015 [Error]:Theaicoreexecutionisabnormal. EZ9999:InnerError! thereisanexceptionoffftsplusaivectorerror,coreidis9, errorcode=0x800000 errorStr:TheDDRaddressoftheMTEinstructionisoutofrange. Kerneltaskhappenerror,retCode=0x26,[aicoreexception]. waitforcomputedevicetofinishfailed,runtimeresult=507015 Listing 3: Aicore execution fault (runtime result 507015).\n\nEvidence. On the multimodal model we ran with enforce-eager (no graph capture) to avoid capture-time failures. On the quantized LLM we used the full-decode ACL-graph mode, for which the engine emits an explicit experimental-stage warning that capturing too many batch sizes can cause out-of-memory errors or inference hangs (Listing 4). The engine also logs that TorchInductor is not supported on this platform, so only ACL Graph mode is available and there is no JIT kernel fusion in the decode path. ⬇ WARNINGplatform.py]FULL_DECODE_ONLYcompilationenabledonNPU. use_inductornotsupported-usingonlyACLGraphmode WARNINGplatform.py] *WARNING:Youhaveenabledthe*fullgraph*feature. *Thisisanearlyexperimentalstageandmayinvolvevariousunknownissues. *AknownproblemisthatcapturingtoomanybatchsizescanleadtoOOM *(OutofMemory)errorsorinferencehangs.Ifyouencountersuchissues, *considerreducinggpu_memory_utilizationormanuallyspecifyingasmaller *batchsizeforgraphcapture. Listing 4: Full-graph capture carries an explicit experimental/OOM/hang warning.\n\nRoot cause. Graph capture and kernel compilation are less mature than their CUDA counterparts. Without an Inductor-equivalent JIT, uncovered shapes and operators fall back to eager mode, and the experimental full-decode capture trades stability for throughput. The practical consequence is a hard choice between the robust-but-slow eager path and the fast-but-fragile capture path.\n\n6 Discussion The eight categories share a small number of cross-cutting root causes. First, an immature compiler and operator library is upstream of the kernel faults (§5.3), the graph-compilation limits (§5.4), and the low concurrency ceiling and slow startup (§5.6). Second, thin coverage of feature combinations — as opposed to individual features — explains the parallelism fragility (§5.2) and most of the startup patches (§5.1): each feature may work in isolation, but their cross-product is untested. Third, missing production-grade reliability and observability (§5.7) turns the inevitable faults into outages unless external scaffolding is added. Fourth, ecosystem fragmentation (§5.8) amplifies all of the above by making every fix version-specific and hard to share. A recurring and dangerous pattern is that startup can look healthy while inference is broken: memory profiling and warmup exercise different code paths than real requests, so several defects only appeared on the first real prefill or under sustained load. Teams should therefore validate with realistic traffic, not just a successful launch. We stress that none of this means the platform is unusable — both workloads were ultimately served correctly. It means the total cost of ownership is dominated by engineering effort (patching, tuning, operating) rather than by acquiring the hardware, and that budgeting for that effort is the single most important planning decision.\n\n7.2 General strategies for adopting alternative accelerators These strategies are vendor-agnostic and, in our experience, are what actually bound the cost and risk of a migration. 1. Differential testing against a reference. Treat a trusted implementation (e.g., the CUDA or CPU path, or the model’s native framework) as a correctness oracle and diff intermediate tensors and final outputs layer by layer. Many of our hardest bugs were silent numerical corruptions, not crashes; only differential comparison catches these. 2. Continuous integration on the target stack. Run the real prefill/decode paths (not just startup) on target hardware in CI for every engine/plugin bump, so coverage gaps and regressions are caught before production. 3. A thin portability layer. Isolate engine- and vendor-specific configuration (env vars, flags, patches) behind a small abstraction so the rest of the serving system is portable and the “portability tax” is paid in one place. 4. Canary and shadow deployment. Roll out new versions/patch sets to a canary that mirrors production traffic, and shadow real requests to detect quality or stability regressions before full rollout. 5. A feature-flag compatibility matrix. Maintain an explicit, tested matrix of which feature combinations (parallelism × modality × MoE × quantization × graph mode) are known-good on each version, and default to the smallest working set. 6. Capacity planning around measured limits. Size fleets from the measured concurrency sweet spot and cold-start time (Figures 5–6) rather than from theoretical peak FLOPs or memory. 7. Fault-tolerant serving by default. Assume device faults; combine health-checked auto-restart, request retries/idempotency, and fault-signature alerting so that isolated kernel faults degrade gracefully instead of causing outages. 8. Kernel-level fallback policies. Prefer the most robust execution mode (eager) as a safe default and adopt graph capture or fused kernels selectively, with automatic fallback when capture fails. 9. Upstream and collaborate. Contribute fixes and reproducers back to the vendor plugin and engage the community; on a thin ecosystem, shared fixes reduce everyone’s recurring cost and shorten the divergence from upstream.\n\nTable 2\nTable 2: Summary of observed limitation classes and mitigations.\nHTML anchor: https://arxiv.org/html/2607.08215v1#S5.T2\n§ | Limitation class | Practical mitigation\n5.1 | Stack maturity / operator & feature coverage | Patch the plugin at startup; keep a versioned patch set\n5.2 | Fragile multi-axis parallelism (PP>1, SP, MC2) | Disable SP/fused-MC2; correctness-first config; accept TP=8 cap\n5.3 | Kernel numerical / stability faults (aicore, MTE) | Watchdog + auto-restart; reduce concurrency; avoid fragile ops\n5.4 | Immature graph compilation | Prefer enforce-eager; limit full-decode capture sizes\n5.5 | Advanced-feature gaps (speculative decoding) | Disable MTP when unstable; trade throughput for reliability\n5.6 | Performance / scalability ceilings | Tune concurrency to a “sweet spot”; budget slow startup\n5.7 | Operational reliability / observability | External health checks; log scraping for device faults\n5.8 | Ecosystem fragmentation / portability tax | Pin versions; document env-var matrix; patch-on-startup\n\nScope and non-goals. This is a qualitative field study with supporting operational and benchmark measurements. Our focus is the hardware/software platform, not the two applications: we describe the workloads and report end-to-end quality only insofar as they establish that the deployments were real and correctly served, and we do not claim our patches are canonical fixes. The limitations we catalog are properties of the accelerator, its compiler and operator library, and the vendor inference plugin, and we expect them to generalize beyond the specific models we ran.\n\n2 Related Work\n\nInference serving systems. High-throughput LLM serving has been advanced by iteration-level scheduling and selective batching in Orca [27], and by paged key–value memory management and continuous batching in vLLM [11]. Efficient attention kernels such as FlashAttention [2] and FlashAttention-2 [3] underpin the throughput of these systems. Our study concerns what happens when such a serving stack is ported to a non-GPU accelerator.\n\nMixture-of-experts. Sparsely-activated MoE layers [21, 6] enable large parameter counts at fixed compute and are used by recent open models [10, 5, 4]. MoE routing and expert parallelism are among the least-covered paths in the vendor plugin.\n\nSpeculative decoding. Draft-and-verify decoding [13] and its learned-head variants [1, 14] accelerate autoregressive generation. On the target stack the multi-token-prediction variant was the least stable feature we tried (Section 5.5).\n\n3 Background\n\n3.3 Contrast with the CUDA ecosystem Two structural differences drive most of what follows. First, graph capture on Ascend uses ACL Graph rather than CUDA Graph, and there is no TorchInductor-style just-in-time kernel compiler in the inference path — kernels come from the operator library or are compiled ahead of time, so uncovered shapes/operators fall back to eager execution. Second, the operator and feature coverage of the vendor stack trails the CUDA reference implementation, so advanced parallelism, fused kernels, and speculative decoding are newer, more fragile, and more frequently gated behind experimental flags.\n\n4.2 Case study B: a multimodal medical vision–language model The second workload serves DeepSeek-V4-Flash-Vision, a multimodal model that fuses a frozen Qwen3.5 vision tower and a frozen DeepSeek-V4-Flash MoE decoder through a trained merger and a residual-MLP bridge (Figure 1). Image patches are encoded by the vision tower, projected by the merger, adapted by the bridge, and scattered into the decoder’s token embedding at the image-placeholder positions; the decoder then generates text autoregressively. Because the bf16 weights are large (Figure 3) and an attention head-grouping factor caps tensor parallelism at eight, the single replica must be split with an additional pipeline-parallel stage (TP = 8 × PP = 2), which exercises pipeline-parallel code paths that the text-only reference deployment never used. We validated the deployment on the MMMU and MMMU-Pro benchmarks (Figure 2): under a forced-direct-answer (prefill) protocol the fully instruction-tuned checkpoint reaches 48.0% on MMMU-Pro and 57.8% on MMMU (validation), matching or exceeding the native-framework reference and confirming that the port is numerically correct end-to-end.\n\n5.1 Software-stack maturity and operator/feature coverage gaps\n\nSymptom. Bringing either workload up required a sequence of source-level patches to the vendor inference plugin before it would even initialize, let alone produce correct output. In total, twelve distinct patches were applied programmatically to the installed plugin package at startup.\n\nEvidence. Figure 4 breaks the twelve patches down by plugin source file. They spanned loader, worker, and attention code and addressed independent defects, including: a pipeline-parallel guard for a per-layer attention “sink” weight (a direct dictionary lookup that raised KeyError on ranks that did not own the layer); the memory-profiling dummy run taking an inconsistent embedding path for hash-routed MoE; the sparse-attention key/value state and Hadamard transform being gated on a text-only model_type and therefore never allocated for the multimodal config (so the first real prefill — not startup — crashed with an out-of-bounds index); the multimodal embedding merge running on every pipeline-parallel rank rather than only the first; and a persistent pipeline intermediate-tensor buffer sized from a decode-shaped dummy run and thus too small for a later prefill. Several defects were latent because the reference text deployment runs with a single pipeline stage, so the PP>1 code paths had never been exercised. 012345678model_runner_v1.pydeepseek_v4.pydsa_v1.pymodels/__init__.py7311Number of source-level patches ",
+      "fullTextSections": [
+        {
+          "url": "https://arxiv.org/html/2607.08215v1#S1",
+          "characters": 1321
+        },
+        {
+          "url": "https://arxiv.org/html/2607.08215v1#S1.SS0.SSS0.Px1",
+          "characters": 653
+        },
+        {
+          "url": "https://arxiv.org/html/2607.08215v1#S2.SS0.SSS0.Px2",
+          "characters": 306
+        },
+        {
+          "url": "https://arxiv.org/html/2607.08215v1#S2.SS0.SSS0.Px5",
+          "characters": 202
+        },
+        {
+          "url": "https://arxiv.org/html/2607.08215v1#S2.SS0.SSS0.Px6",
+          "characters": 230
+        },
+        {
+          "url": "https://arxiv.org/html/2607.08215v1#S2.SS0.SSS0.Px7",
+          "characters": 360
+        },
+        {
+          "url": "https://arxiv.org/html/2607.08215v1#S3.SS1",
+          "characters": 645
+        },
+        {
+          "url": "https://arxiv.org/html/2607.08215v1#S3.SS2",
+          "characters": 537
+        },
+        {
+          "url": "https://arxiv.org/html/2607.08215v1#S4",
+          "characters": 1322
+        },
+        {
+          "url": "https://arxiv.org/html/2607.08215v1#S4.SS1",
+          "characters": 969
+        },
+        {
+          "url": "https://arxiv.org/html/2607.08215v1#S4.SS2.SSS0.Px1",
+          "characters": 3044
+        },
+        {
+          "url": "https://arxiv.org/html/2607.08215v1#S5",
+          "characters": 1125
+        },
+        {
+          "url": "https://arxiv.org/html/2607.08215v1#S5.SS1.SSS0.Px3",
+          "characters": 371
+        },
+        {
+          "url": "https://arxiv.org/html/2607.08215v1#S5.SS2.SSS0.Px1",
+          "characters": 298
+        },
+        {
+          "url": "https://arxiv.org/html/2607.08215v1#S5.SS2.SSS0.Px3",
+          "characters": 423
+        },
+        {
+          "url": "https://arxiv.org/html/2607.08215v1#S5.SS3.SSS0.Px2",
+          "characters": 1218
+        },
+        {
+          "url": "https://arxiv.org/html/2607.08215v1#S5.SS4.SSS0.Px2",
+          "characters": 1040
+        },
+        {
+          "url": "https://arxiv.org/html/2607.08215v1#S5.SS4.SSS0.Px3",
+          "characters": 381
+        },
+        {
+          "url": "https://arxiv.org/html/2607.08215v1#S6",
+          "characters": 1453
+        },
+        {
+          "url": "https://arxiv.org/html/2607.08215v1#S7.SS2",
+          "characters": 2241
+        },
+        {
+          "url": "https://arxiv.org/html/2607.08215v1#T2",
+          "characters": 1030
+        },
+        {
+          "url": "https://arxiv.org/html/2607.08215v1#S1.SS0.SSS0.Px2",
+          "characters": 572
+        },
+        {
+          "url": "https://arxiv.org/html/2607.08215v1#S2",
+          "characters": 14
+        },
+        {
+          "url": "https://arxiv.org/html/2607.08215v1#S2.SS0.SSS0.Px1",
+          "characters": 434
+        },
+        {
+          "url": "https://arxiv.org/html/2607.08215v1#S2.SS0.SSS0.Px3",
+          "characters": 242
+        },
+        {
+          "url": "https://arxiv.org/html/2607.08215v1#S2.SS0.SSS0.Px4",
+          "characters": 236
+        },
+        {
+          "url": "https://arxiv.org/html/2607.08215v1#S3",
+          "characters": 12
+        },
+        {
+          "url": "https://arxiv.org/html/2607.08215v1#S3.SS3",
+          "characters": 627
+        },
+        {
+          "url": "https://arxiv.org/html/2607.08215v1#S4.SS2",
+          "characters": 1157
+        },
+        {
+          "url": "https://arxiv.org/html/2607.08215v1#S5.SS1",
+          "characters": 62
+        },
+        {
+          "url": "https://arxiv.org/html/2607.08215v1#S5.SS1.SSS0.Px1",
+          "characters": 286
+        },
+        {
+          "url": "https://arxiv.org/html/2607.08215v1#S5.SS1.SSS0.Px2",
+          "characters": 1127
+        }
+      ]
+    }
+  ],
+  "plan": {
+    "version": 1,
+    "originalQuery": "在连续批处理的混合 prefill/decode 场景中，有哪些方法能降低 decode 等待或混合批次执行开销？哪些已有 vLLM 实现并适用于 Ascend？",
+    "concepts": [
+      {
+        "id": "mixed-batching",
+        "label": "混合 prefill/decode 批处理",
+        "terms": [
+          "mixed prefill decode batching",
+          "chunked prefill",
+          "continuous batching",
+          "piggyback batching",
+          "prefill decode co batching"
+        ]
+      },
+      {
+        "id": "decode-latency",
+        "label": "decode 等待与延迟",
+        "terms": [
+          "decode latency",
+          "decode waiting time",
+          "inter token latency",
+          "time to first token",
+          "head of line blocking"
+        ]
+      },
+      {
+        "id": "execution-overhead",
+        "label": "混合批次执行开销",
+        "terms": [
+          "batching overhead",
+          "scheduling overhead",
+          "prefill interference",
+          "batch execution cost",
+          "phase switching overhead"
+        ]
+      },
+      {
+        "id": "vllm",
+        "label": "vLLM 调度与实现",
+        "terms": [
+          "vLLM",
+          "vLLM scheduler",
+          "PagedAttention",
+          "chunked prefill vLLM",
+          "vLLM batching"
+        ]
+      },
+      {
+        "id": "ascend",
+        "label": "Ascend NPU 适配",
+        "terms": [
+          "Ascend NPU",
+          "Ascend inference",
+          "NPU scheduling",
+          "Ascend vLLM",
+          "CANN"
+        ]
+      },
+      {
+        "id": "scheduling-policy",
+        "label": "调度与抢占策略",
+        "terms": [
+          "prefill decode scheduling",
+          "priority scheduling",
+          "preemption policy",
+          "token budget scheduling",
+          "admission control"
+        ]
+      }
+    ],
+    "questions": [
+      {
+        "id": "q1",
+        "text": "哪些调度或批处理机制（如 chunked prefill、piggyback、优先级/抢占）能降低混合批次中的 decode 等待？",
+        "required": true
+      },
+      {
+        "id": "q2",
+        "text": "混合 prefill/decode 批次的执行开销来源是什么，各机制在吞吐与延迟上的权衡如何？",
+        "required": true
+      },
+      {
+        "id": "q3",
+        "text": "vLLM 中哪些相关实现已存在（上游或分支），其调度接口与可配置项是什么？",
+        "required": true
+      },
+      {
+        "id": "q4",
+        "text": "这些实现在 Ascend NPU 上的适配现状、限制与验证证据如何？",
+        "required": true
+      }
+    ],
+    "requestedOutputs": [
+      "mechanism_comparison",
+      "evidence_limits",
+      "minimal_validation",
+      "implementation_status"
+    ],
+    "recentPaperQueries": [
+      {
+        "id": "r1",
+        "conceptIds": [
+          "mixed-batching",
+          "decode-latency",
+          "scheduling-policy"
+        ],
+        "groups": [
+          [
+            "chunked prefill",
+            "mixed batching",
+            "continuous batching"
+          ],
+          [
+            "decode latency",
+            "inter token latency",
+            "head of line blocking"
+          ]
+        ]
+      },
+      {
+        "id": "r2",
+        "conceptIds": [
+          "execution-overhead",
+          "mixed-batching",
+          "vllm"
+        ],
+        "groups": [
+          [
+            "prefill interference",
+            "scheduling overhead",
+            "phase switching"
+          ],
+          [
+            "vLLM",
+            "PagedAttention"
+          ]
+        ]
+      }
+    ],
+    "backgroundPaperQueries": [
+      {
+        "id": "b1",
+        "conceptIds": [
+          "mixed-batching",
+          "decode-latency"
+        ],
+        "groups": [
+          [
+            "prefill decode co batching",
+            "piggyback batching",
+            "chunked prefill"
+          ],
+          [
+            "decode waiting",
+            "batch execution cost"
+          ]
+        ]
+      },
+      {
+        "id": "b2",
+        "conceptIds": [
+          "ascend",
+          "vllm",
+          "scheduling-policy"
+        ],
+        "groups": [
+          [
+            "Ascend NPU",
+            "CANN",
+            "Ascend inference"
+          ],
+          [
+            "vLLM",
+            "scheduling policy"
+          ]
+        ]
+      }
+    ],
+    "engineeringQueries": [
+      {
+        "id": "e1",
+        "conceptIds": [
+          "vllm",
+          "mixed-batching",
+          "scheduling-policy"
+        ],
+        "terms": [
+          "vLLM chunked prefill",
+          "vLLM scheduler config",
+          "prefill decode batching"
+        ]
+      },
+      {
+        "id": "e2",
+        "conceptIds": [
+          "ascend",
+          "vllm"
+        ],
+        "terms": [
+          "vLLM Ascend",
+          "Ascend NPU backend"
+        ]
+      }
+    ],
+    "requiresPapers": true,
+    "planningStatus": "generated"
+  },
+  "legacyPayloadCharacters": 207513,
+  "domainPapers": [
+    {
+      "id": "arxiv-2412.18106",
+      "title": "Tackling the Dynamicity in a Production LLM Serving System with SOTA Optimizations via Hybrid Prefill/Decode/Verify Scheduling on Efficient Meta-kernels",
+      "url": "https://arxiv.org/abs/2412.18106v1",
+      "publishedAt": "2024-12-24T02:27:44Z",
+      "summary": "Meeting growing demands for low latency and cost efficiency in production-grade large language model (LLM) serving systems requires integrating advanced optimization techniques. However, dynamic and unpredictable input-output lengths of LLM, compounded by these optimizations, exacerbate the issues of workload variability, making it difficult to maintain high efficiency on AI accelerators, especially DSAs with tile-based programming models. To address this challenge, we introduce XY-Serve, a versatile, Ascend native, end-to-end production LLM-serving system. The core idea is an abstraction mechanism that smooths out the workload variability by decomposing computations into unified, hardware-friendly, fine-grained meta primitives. For attention, we propose a meta-kernel that computes the basic pattern of matmul-softmax-matmul with architectural-aware tile sizes. For GEMM, we introduce a virtual padding scheme that adapts to dynamic shape changes while using highly efficient GEMM primitives with assorted fixed tile sizes. XY-Serve sits harmoniously with vLLM. Experimental results show up to 89% end-to-end throughput improvement compared with current publicly available baselines on Ascend NPUs. Additionally, our approach outperforms existing GEMM (average 14.6% faster) and attention (average 21.5% faster) kernels relative to existing libraries. While the work is Ascend native, we believe the approach can be readily applicable to SIMT architectures as well.",
+      "abstract": "Meeting growing demands for low latency and cost efficiency in production-grade large language model (LLM) serving systems requires integrating advanced optimization techniques. However, dynamic and unpredictable input-output lengths of LLM, compounded by these optimizations, exacerbate the issues of workload variability, making it difficult to maintain high efficiency on AI accelerators, especially DSAs with tile-based programming models. To address this challenge, we introduce XY-Serve, a versatile, Ascend native, end-to-end production LLM-serving system. The core idea is an abstraction mechanism that smooths out the workload variability by decomposing computations into unified, hardware-friendly, fine-grained meta primitives. For attention, we propose a meta-kernel that computes the basic pattern of matmul-softmax-matmul with architectural-aware tile sizes. For GEMM, we introduce a virtual padding scheme that adapts to dynamic shape changes while using highly efficient GEMM primitives with assorted fixed tile sizes. XY-Serve sits harmoniously with vLLM. Experimental results show up to 89% end-to-end throughput improvement compared with current publicly available baselines on Ascend NPUs. Additionally, our approach outperforms existing GEMM (average 14.6% faster) and attention (average 21.5% faster) kernels relative to existing libraries. While the work is Ascend native, we believe the approach can be readily applicable to SIMT architectures as well.",
+      "categories": [
+        "cs.AI",
+        "cs.DC",
+        "cs.LG"
+      ],
+      "primary_category": "cs.AI",
+      "track": "background"
+    },
+    {
+      "id": "arxiv-2606.05868",
+      "title": "YouZhi: Towards High-Concurrency Financial LLMs via Adaptive GQA-to-MLA Transition",
+      "url": "https://arxiv.org/abs/2606.05868v1",
+      "publishedAt": "2026-06-04T08:44:37Z",
+      "summary": "Large language models (LLMs) drive significant financial innovations, yet their high-concurrency deployment is severely bottlenecked by KV cache memory overhead, which inflates infrastructure costs and throttles scalability. To address this, we propose YouZhi-LLM, a highly efficient financial LLM empowered by a comprehensive structural transition and training pipeline natively built on the Huawei Ascend ecosystem. At its algorithmic core, YouZhi-LLM features a layer-adaptive GQA-to-MLA transition framework that dynamically assigns per-layer FreqFold sizes, maximizing KV-cache compression while minimizing perplexity degradation. To recover representation capacity and inject domain expertise, the Ascend-based training pipeline seamlessly integrates generalized knowledge distillation with financial-specific supervised fine-tuning. Evaluations demonstrate the superiority of this systematic approach, with the adaptive transition reducing perplexity degradation by up to 35% over uniform baselines. Crucially, when evaluated on Ascend NPUs via vLLM-Ascend, the massive KV-cache reduction translates directly into deployment efficiency. Compared to their respective base models, YouZhi-7B yields a 12.3% improvement in average financial benchmark score alongside a 2.69$\\times$ increase in maximum concurrency; similarly, YouZhi-14B achieves a 7.0% accuracy gain and a 2.43$\\times$ concurrency boost, establishing a new paradigm for cost-effective, high-throughput financial inference.",
+      "abstract": "Large language models (LLMs) drive significant financial innovations, yet their high-concurrency deployment is severely bottlenecked by KV cache memory overhead, which inflates infrastructure costs and throttles scalability. To address this, we propose YouZhi-LLM, a highly efficient financial LLM empowered by a comprehensive structural transition and training pipeline natively built on the Huawei Ascend ecosystem. At its algorithmic core, YouZhi-LLM features a layer-adaptive GQA-to-MLA transition framework that dynamically assigns per-layer FreqFold sizes, maximizing KV-cache compression while minimizing perplexity degradation. To recover representation capacity and inject domain expertise, the Ascend-based training pipeline seamlessly integrates generalized knowledge distillation with financial-specific supervised fine-tuning. Evaluations demonstrate the superiority of this systematic approach, with the adaptive transition reducing perplexity degradation by up to 35% over uniform baselines. Crucially, when evaluated on Ascend NPUs via vLLM-Ascend, the massive KV-cache reduction translates directly into deployment efficiency. Compared to their respective base models, YouZhi-7B yields a 12.3% improvement in average financial benchmark score alongside a 2.69$\\times$ increase in maximum concurrency; similarly, YouZhi-14B achieves a 7.0% accuracy gain and a 2.43$\\times$ concurrency boost, establishing a new paradigm for cost-effective, high-throughput financial inference.",
+      "categories": [
+        "cs.CL"
+      ],
+      "primary_category": "cs.CL",
+      "track": "background"
+    },
+    {
+      "id": "arxiv-2505.17155",
+      "title": "TrimR: Verifier-based Training-Free Thinking Compression for Efficient Test-Time Scaling",
+      "url": "https://arxiv.org/abs/2505.17155v2",
+      "publishedAt": "2025-05-22T12:23:30Z",
+      "summary": "Large Reasoning Models (LRMs) demonstrate exceptional capability in tackling complex mathematical, logical, and coding tasks by leveraging extended Chain-of-Thought (CoT) reasoning. Test-time scaling methods, such as prolonging CoT with explicit token-level exploration, can push LRMs' accuracy boundaries, but they incur significant decoding overhead. A key inefficiency source is LRMs often generate redundant thinking CoTs, which demonstrate clear structured overthinking and underthinking patterns. Inspired by human cognitive reasoning processes and numerical optimization theories, we propose TrimR, a verifier-based, training-free, efficient framework for dynamic CoT compression to trim reasoning and enhance test-time scaling, explicitly tailored for production-level deployment. Our method employs a lightweight, pretrained, instruction-tuned verifier to detect and truncate redundant intermediate thoughts of LRMs without any LRM or verifier fine-tuning. We present both the core algorithm and asynchronous online system engineered for high-throughput industrial applications. Empirical evaluations on Ascend NPUs and vLLM show that our framework delivers substantial gains in inference efficiency under large-batch workloads. In particular, on the four MATH500, AIME24, AIME25, and GPQA benchmarks, the reasoning runtime of Pangu Pro MoE, Pangu-R-38B, QwQ-32B, and DeepSeek-R1-Distill-Qwen-32B is improved by up to 70% with negligible impact on accuracy.",
+      "abstract": "Large Reasoning Models (LRMs) demonstrate exceptional capability in tackling complex mathematical, logical, and coding tasks by leveraging extended Chain-of-Thought (CoT) reasoning. Test-time scaling methods, such as prolonging CoT with explicit token-level exploration, can push LRMs' accuracy boundaries, but they incur significant decoding overhead. A key inefficiency source is LRMs often generate redundant thinking CoTs, which demonstrate clear structured overthinking and underthinking patterns. Inspired by human cognitive reasoning processes and numerical optimization theories, we propose TrimR, a verifier-based, training-free, efficient framework for dynamic CoT compression to trim reasoning and enhance test-time scaling, explicitly tailored for production-level deployment. Our method employs a lightweight, pretrained, instruction-tuned verifier to detect and truncate redundant intermediate thoughts of LRMs without any LRM or verifier fine-tuning. We present both the core algorithm and asynchronous online system engineered for high-throughput industrial applications. Empirical evaluations on Ascend NPUs and vLLM show that our framework delivers substantial gains in inference efficiency under large-batch workloads. In particular, on the four MATH500, AIME24, AIME25, and GPQA benchmarks, the reasoning runtime of Pangu Pro MoE, Pangu-R-38B, QwQ-32B, and DeepSeek-R1-Distill-Qwen-32B is improved by up to 70% with negligible impact on accuracy.",
+      "categories": [
+        "cs.LG",
+        "cs.AI",
+        "cs.CL"
+      ],
+      "primary_category": "cs.LG",
+      "track": "background"
+    },
+    {
+      "id": "arxiv-2612.13120",
+      "title": "vla-hip: Real-Time Vision-Language-Action Inference on an AMD APU with HIP Kernels and Reference-Gated Numerics",
+      "url": "https://arxiv.org/abs/2612.13120v1",
+      "publishedAt": "2026-12-08T13:02:58Z",
+      "summary": "Vision-language-action (VLA) policies are deployed on small computers next to the robot, where their inference latency sets the control rate. Optimized VLA inference exists for NVIDIA GPUs and for CPUs, but on AMD hardware only generic compilation is available, and a recent benchmark on an AMD Ryzen AI Max+ 395 finds no fused kernels or low-bit paths for VLAs there. We present vla-hip, a single HIP inference engine that runs eleven open policies on the Radeon 8060S integrated GPU of that chip (gfx1151): SmolVLA, pi0.5, GR00T N1.7, VLA-JEPA, TurboVLA, VLA-Adapter, Xiaomi-Robotics-0 and -1, LingBot-VLA-V2, X-VLA, and the world-action model LingBot-VA. Every model is gated numerically against an independent CPU reference (action cosine at least 0.9999 for the models with a C++ reference), every release is checked bit for bit against the previous one, and every model runs in a simulated closed loop, where its task success matches the reference engine's. vla-hip is 7.9 to 22.7 times faster than the CPU reference engines, 2.4 to 8.1 times faster than vla.cpp's own ROCm backend, 1.7 to 3.7 times faster than the best PyTorch configuration on the same GPU, and uses 3 to 13 times less energy per inference than vla.cpp's engines. In a GEAR-SONIC whole-body stack on a simulated Unitree G1, the same GR00T N1.7 checkpoint runs at half the observation-to-action latency of a PyTorch ROCm path on this chip (approximately 65 ms against 123 ms at 5 Hz), holds that margin for thirty minutes, and leaves the 1 kHz bus and 50 Hz decoder their own cores. An ablation shows that the gain comes from […]",
+      "abstract": "Vision-language-action (VLA) policies are deployed on small computers next to the robot, where their inference latency sets the control rate. Optimized VLA inference exists for NVIDIA GPUs and for CPUs, but on AMD hardware only generic compilation is available, and a recent benchmark on an AMD Ryzen AI Max+ 395 finds no fused kernels or low-bit paths for VLAs there. We present vla-hip, a single HIP inference engine that runs eleven open policies on the Radeon 8060S integrated GPU of that chip (gfx1151): SmolVLA, pi0.5, GR00T N1.7, VLA-JEPA, TurboVLA, VLA-Adapter, Xiaomi-Robotics-0 and -1, LingBot-VLA-V2, X-VLA, and the world-action model LingBot-VA. Every model is gated numerically against an independent CPU reference (action cosine at least 0.9999 for the models with a C++ reference), every release is checked bit for bit against the previous one, and every model runs in a simulated closed loop, where its task success matches the reference engine's. vla-hip is 7.9 to 22.7 times faster than the CPU reference engines, 2.4 to 8.1 times faster than vla.cpp's own ROCm backend, 1.7 to 3.7 times faster than the best PyTorch configuration on the same GPU, and uses 3 to 13 times less energy per inference than vla.cpp's engines. In a GEAR-SONIC whole-body stack on a simulated Unitree G1, the same GR00T N1.7 checkpoint runs at half the observation-to-action latency of a PyTorch ROCm path on this chip (approximately 65 ms against 123 ms at 5 Hz), holds that margin for thirty minutes, and leaves the 1 kHz bus and 50 Hz decoder their own cores. An ablation shows that the gain comes from GEMM and attention kernels shaped for the few-row matrices of a VLA call, not from launch overhead: graph capture changes latency by at most 2%. The code, the gates and every measurement script are open source.",
+      "categories": [
+        "cs.RO",
+        "cs.PF"
+      ],
+      "primary_category": "cs.RO",
+      "track": "recent"
+    },
+    {
+      "id": "arxiv-2606.07665",
+      "title": "AgentCompile: An LLM-Guided Compiler for Direct CUDA Inference",
+      "url": "https://arxiv.org/abs/2606.07665v3",
+      "publishedAt": "2026-06-04T03:49:56Z",
+      "summary": "Transformer inference increasingly relies on specialized compiler and runtime support, while recent LLMs can generate nontrivial CUDA kernels. However, unconstrained generation guarantees neither correctness nor performance. We present \\textsc{AgentCompile}, an LLM-guided CUDA inference compiler that combines two complementary uses of LLMs. First, the LLM provides advisory metadata for compiler-derived region summaries and bounded candidate spaces. The compiler then instantiates template-based CUDA candidates, validates correctness, selects implementations by measured latency, and falls back when specialization is unsupported or unprofitable. Second, under compiler-defined contracts, the LLM directly generates five classes of decode-critical kernels to accelerate inference, prompted by distilled optimization principles. \\textsc{AgentCompile} integrates these kernels into a serving runtime with paged KV cache, continuous batching, preemption, chunked prefill, and bucketed full-step CUDA Graph replay. Across six evaluated model families, \\textsc{AgentCompile} achieves speedups of \\textbf{2.23--6.98$\\times$} over PyTorch eager for single-request generation, and \\textbf{1.04--1.16$\\times$} over vLLM for both single-request generation and multi-request serving. Our code is publicly available at https://github.com/veneno1213822/AgentCompile.",
+      "abstract": "Transformer inference increasingly relies on specialized compiler and runtime support, while recent LLMs can generate nontrivial CUDA kernels. However, unconstrained generation guarantees neither correctness nor performance. We present \\textsc{AgentCompile}, an LLM-guided CUDA inference compiler that combines two complementary uses of LLMs. First, the LLM provides advisory metadata for compiler-derived region summaries and bounded candidate spaces. The compiler then instantiates template-based CUDA candidates, validates correctness, selects implementations by measured latency, and falls back when specialization is unsupported or unprofitable. Second, under compiler-defined contracts, the LLM directly generates five classes of decode-critical kernels to accelerate inference, prompted by distilled optimization principles. \\textsc{AgentCompile} integrates these kernels into a serving runtime with paged KV cache, continuous batching, preemption, chunked prefill, and bucketed full-step CUDA Graph replay. Across six evaluated model families, \\textsc{AgentCompile} achieves speedups of \\textbf{2.23--6.98$\\times$} over PyTorch eager for single-request generation, and \\textbf{1.04--1.16$\\times$} over vLLM for both single-request generation and multi-request serving. Our code is publicly available at https://github.com/veneno1213822/AgentCompile.",
+      "categories": [
+        "cs.PL",
+        "cs.AI"
+      ],
+      "primary_category": "cs.PL",
+      "track": "background"
+    },
+    {
+      "id": "arxiv-2611.29897",
+      "title": "Motion Mamba 2.0: Autoregressive Diffusion Mamba for Long-Horizon Humanoid Control",
+      "url": "https://arxiv.org/abs/2611.29897v1",
+      "publishedAt": "2026-11-23T01:51:57Z",
+      "summary": "Long-horizon, real-time controllable motion generation is essential for interactive animation and humanoid robotics, where an agent must respond to changing instructions and spatial goals while moving. Existing autoregressive diffusion methods generate motion incrementally, but bounded attention caches limit access to distant history, while repeated denoising introduces substantial inference overhead. We present Motion Mamba 2.0, a Mamba-based root-body diffusion architecture that integrates local attention, resumable recurrent states, and persistent content memory (PCM) for long-horizon controllable motion generation. PCM transforms compressed motion history from Mamba recurrent states, together with state changes and text-conditioned features, into dynamically updated content slots accessible to local attention. To enable efficient inference, we further develop an execution scheme tailored to this architecture, combining CUDA Graph replay, fused kernels, and execution-flow simplification while preserving the canonical history update. Evaluations on retargeted HiPHI demonstrate accurate terminal control over rollouts of up to 39.52 s, while short-horizon comparisons on BONES Seed and retargeted HumanML3D show that the model also retains strong spatial control and text-motion matching. On an RTX 4090, the optimized execution reduces median complete-window latency from 1685.35 to 276.14 ms, achieving a median paired speedup of 6.138$\\times$ while preserving identical outputs and committed states in the tested rollouts. Moreover, we conduct extensive real-world evaluation on […]",
+      "abstract": "Long-horizon, real-time controllable motion generation is essential for interactive animation and humanoid robotics, where an agent must respond to changing instructions and spatial goals while moving. Existing autoregressive diffusion methods generate motion incrementally, but bounded attention caches limit access to distant history, while repeated denoising introduces substantial inference overhead. We present Motion Mamba 2.0, a Mamba-based root-body diffusion architecture that integrates local attention, resumable recurrent states, and persistent content memory (PCM) for long-horizon controllable motion generation. PCM transforms compressed motion history from Mamba recurrent states, together with state changes and text-conditioned features, into dynamically updated content slots accessible to local attention. To enable efficient inference, we further develop an execution scheme tailored to this architecture, combining CUDA Graph replay, fused kernels, and execution-flow simplification while preserving the canonical history update. Evaluations on retargeted HiPHI demonstrate accurate terminal control over rollouts of up to 39.52 s, while short-horizon comparisons on BONES Seed and retargeted HumanML3D show that the model also retains strong spatial control and text-motion matching. On an RTX 4090, the optimized execution reduces median complete-window latency from 1685.35 to 276.14 ms, achieving a median paired speedup of 6.138$\\times$ while preserving identical outputs and committed states in the tested rollouts. Moreover, we conduct extensive real-world evaluation on the Unitree G1, demonstrating sequential text-guided action composition, expressive motion, and interactive locomotion through keyboard and mouse control.",
+      "categories": [
+        "cs.RO",
+        "cs.CV"
+      ],
+      "primary_category": "cs.RO",
+      "track": "recent"
+    },
+    {
+      "id": "arxiv-2610.31712",
+      "title": "Reuse, Rewrite, or Reject: Evidence-Constrained Trace Reuse for Repeated Mobile GUI Control",
+      "publishedAt": "2026-10-22T03:09:20Z",
+      "abstract": "Mobile GUI agents frequently perform repetitive tasks with similar interaction procedures. Reusing previous executions can reduce redundant LLM inference and execution overhead, but variations in user instructions and execution environments may invalidate previously successful actions. We systematically characterize these variations into six representative categories and observe that such changes do not necessarily invalidate entire procedures: individual transitions can remain reusable when validated against the current task context and interface state. Based on this insight, we propose graph-text templates for selective execution-trace reuse. The graph captures UI states and action transitions, while the text encodes task intent, procedural structure, and typed slots for variable content. A record-template-replay framework constructs templates from verified executions and leverages the current instruction and live UI state to reuse, adapt, or discard individual transitions. Given an execution trace, our framework reduces LLM inference token consumption by approximately 80% on average across five base agents on AndroidWorld, with most agents achieving at least 1.5-fold execution speedup over LLM-only execution. In real-device evaluations on Android and HarmonyOS, our framework achieves action reuse ratios of 70.7-79.8% while maintaining over 2-fold execution speedup in most evaluated configurations.",
+      "categories": [
+        "cs.SE",
+        "cs.AI",
+        "cs.LG"
+      ],
+      "primary_category": "cs.SE"
+    },
+    {
+      "id": "arxiv-2610.26762",
+      "title": "DexOAK: Object-Aware Kinematic Retargeting",
+      "publishedAt": "2026-10-19T17:20:10Z",
+      "abstract": "We introduce DexOAK, a learning-based object-aware kinematic retargeting framework for generating contact-consistent robot hand references from human motion-capture data. DexOAK first minimizes an interaction-graph Laplacian objective over a joint hand-object graph, so the robot reproduces the demonstrated object-relative interaction geometry rather than the human hand pose alone. These per-frame solutions form seed retargeted references, from which a feed-forward network conditioned on human keypoints and object point clouds learns the retargeting function. Object-aware finetuning then refines the network under contact, non-penetration, and self-collision losses that position the fingers on the demonstrated contacts and reduce artifacts destabilizing physics-based refinement. Once trained, the network transfers to unseen data by inference alone, without per-frame optimization. DexOAK references improve dynamic retargeting over the state-of-the-art across bimanual tasks with rigid and articulated objects. On the Inspire hand, success rises from 39.5% to 48.4% on OakInk-v2, and ADD-AUC rises from 62.7% to 77.9% on ARCTIC. Ablations trace the gains to object-aware kinematic retargeting and the amortized network refined with contact losses. Trained on OakInk-v2, it transfers to ARCTIC zero-shot and nears in-domain performance after fine-tuning. On hardware, 46/56 open-loop replays succeed across five tasks, enabling dexterous robot data generation from human data. Visualizations and interactive results are at: https://fspinola.github.io/dexoak/.",
+      "categories": [
+        "cs.RO"
+      ],
+      "primary_category": "cs.RO"
+    }
+  ]
+}

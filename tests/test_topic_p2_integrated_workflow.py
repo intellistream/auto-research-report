@@ -185,7 +185,14 @@ def _span_reading(source):
         "spanIds": [
             span["spanId"]
             for span in source["spans"]
-            if span["citable"] and span["field"] == "summary"
+            if span.get("citable", True)
+            and span["field"]
+            == (
+                "summary"
+                if source.get("repository")
+                or not any(item["field"] == "abstract" for item in source["spans"])
+                else "abstract"
+            )
         ][:4],
         "readDepth": "metadata_excerpt" if source.get("repository") else "abstract_only",
         "readStatus": "read",

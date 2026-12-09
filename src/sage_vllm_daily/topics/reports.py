@@ -8,6 +8,8 @@ from hashlib import sha256
 from html import escape
 from urllib.parse import urlsplit
 
+from markdown_it import MarkdownIt
+
 from .quality import _REASONS
 
 
@@ -42,6 +44,30 @@ def reader_safe_url(value):
     return value
 
 
+def reader_markdown_text(value):
+    """A shared plain-text Markdown subset; renderers still escape every character."""
+    lines = []
+    for token in MarkdownIt("commonmark", {"html": False}).parse(str(value)):
+        if token.type in {"fence", "code_block"}:
+            lines.append(token.content.rstrip())
+        elif token.type == "inline":
+            parts, links = [], []
+            for child in token.children or []:
+                if child.type in {"text", "code_inline"}:
+                    parts.append(child.content)
+                elif child.type in {"softbreak", "hardbreak"}:
+                    parts.append("\n")
+                elif child.type == "link_open":
+                    links.append(reader_safe_url(child.attrGet("href")))
+                elif child.type == "link_close" and links:
+                    if url := links.pop():
+                        parts.append("（" + url + "）")
+                elif child.type == "image":
+                    parts.append(child.content)
+            lines.append("".join(parts))
+    return "\n".join(lines)
+
+
 def reader_quality_lines(report):
     quality = report.get("quality", {})
     status = quality.get("status", "unknown")
@@ -69,27 +95,48 @@ def reader_quality_lines(report):
         "research_synthesis": "研究综合",
         "complete_sources": "完整来源覆盖",
         "research_budget": "研究预算与时间",
+        "source_traceability": "来源可追溯性",
+        "local_claim_review": "局部声明核验",
     }
     outputs.update(
         {
-            f"question:{row['id']}": "研究问题：" + row["text"]
+            f"question:{row['id']}": "研究问题"
             for row in report.get("queryPlan", {}).get("questions", [])
         }
     )
     missing = quality.get("missingRequirements", [])
     if missing:
-        yield "缺失项：" + "、".join(outputs.get(item, item) for item in missing)
-    for code in quality.get("reasonCodes", []):
-        yield _REASONS.get(code, str(code))
-    for warning in report.get("needsReview", []):
+        labels = list(dict.fromkeys(outputs.get(item, "其他证据要求") for item in missing))
         yield (
+            "待补齐："
+            + "、".join(labels[:4])
+            + (f"等 {len(missing)} 项。" if len(labels) > 4 else "。")
+        )
+    warnings = report.get("needsReview", [])
+    reasons = quality.get("reasonCodes", [])
+    if warnings or reasons:
+        yield f"核验记录：{len(warnings)} 条待复核，{len(reasons)} 类限制；详见文末核验诊断附录与 JSON。"
+
+
+def reader_diagnostic_sections(report):
+    rows = [
+        (_REASONS.get(code, str(code)), [])
+        for code in report.get("quality", {}).get("reasonCodes", [])
+    ]
+    rows.extend(
+        (
             "待复核："
             + warning.get("sourceId", "")
             + " · "
             + warning.get("path", "")
             + " · "
-            + warning.get("reason", warning.get("reasonCode", ""))
+            + warning.get("reason", warning.get("reasonCode", "")),
+            [],
         )
+        for warning in report.get("needsReview", [])
+    )
+    if rows:
+        yield "核验诊断附录", rows
 
 
 def reader_research_sections(report):
@@ -546,7 +593,9 @@ dd{margin:.15rem 0 .8rem}
             ("effects_and_limits", "效果与边界"),
         ):
             text = progress.get(field) or "本次尚未形成该项总结。"
-            chunks.append(f"<dt>{label}</dt><dd>{escape(text)}</dd>")
+            chunks.append(
+                f"<dt>{label}</dt><dd>{escape(reader_markdown_text(text)).replace(chr(10), '<br>')}</dd>"
+            )
         chunks.append("</dl></section>")
     if groups is not None:
         for relevance, title in (
@@ -587,7 +636,7 @@ dd{margin:.15rem 0 .8rem}
         )
         excerpt = progress.get("optimization") or source.get("summary", "")
         if excerpt and not summarized:
-            chunks.append(p(reader_excerpt(excerpt)))
+            chunks.append(p(reader_markdown_text(reader_excerpt(excerpt))))
         chunks.append("</section>")
     chunks.append('</section><section id="papers"><h2>相关论文</h2>')
     if not report.get("papers"):
@@ -633,6 +682,10 @@ dd{margin:.15rem 0 .8rem}
         for source in report["references"]:
             label = f"[{source.get('id', '')}] {source.get('title', '')}"
             chunks.append("<p>" + source_link(source.get("url"), label) + "</p>")
+        chunks.append("</section>")
+    for heading, rows in reader_diagnostic_sections(report):
+        chunks.append(f"<section><h2>{escape(heading)}</h2>")
+        chunks.extend(p(text) for text, _ids in rows)
         chunks.append("</section>")
     chunks.append("</article></body></html>")
     return "".join(chunks)

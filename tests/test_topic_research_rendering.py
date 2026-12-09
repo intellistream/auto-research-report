@@ -198,7 +198,10 @@ def test_title_budget_or_failure_preserves_body_without_extra_attempts(mode):
         title, receipt = generate_short_title(
             report, None if mode == "unavailable" else model, deadline
         )
-        assert receipt["status"] == "fallback" and len(title) <= 32
+        assert (
+            receipt["status"] == ("generated" if mode == "token_budget" else "fallback")
+            and len(title) <= 32
+        )
         assert len(calls) == (1 if mode in {"http_error", "token_budget"} else 0)
         assert len(model.attempts) <= 10 and report == snapshot
 
@@ -293,7 +296,7 @@ def test_quality_notice_precedes_body_and_keeps_pr_and_gaps(monkeypatch, pdf_tex
     pdf = compact(pdf_text(report))
     for output in (compact(html), pdf):
         assert output.index(label) < output.index(compact(report["abstract"]))
-        assert "不能视为完整综述" in output and "缺失项：最小验证方案" in output
+        assert "不能视为完整综述" in output and "待补齐：最小验证方案" in output
         assert "缓存交接待验证线索" in output and "待核查研究线索" in output
         assert compact(report["pullRequests"][0]["title"]) in output
 

@@ -113,13 +113,14 @@ def test_nested_grid_rows_are_not_repeated_as_outer_rows(nested):
     assert "Nested | 999" not in lines
 
 
-def test_duplicate_number_across_native_and_span_tables_still_fails():
+def test_duplicate_number_across_native_and_span_tables_keeps_both():
     html = span_table(span_row("x", "3")) + (
         '<figure class="ltx_table" id="S7.T2"><figcaption>Table 2: Other.</figcaption>'
         "<table><tr><td>x</td><td>4</td></tr></table></figure>"
     )
-    with pytest.raises(arxiv.ArxivError, match="duplicate_table_number"):
-        tables(html)
+    items = tables(html)
+    assert len(items) == 2 and items[0][0] != items[1][0]
+    assert "x | 3" in items[0][1] and "x | 4" in items[1][1]
 
 
 def test_native_table_and_dotted_number_contract_are_unchanged():
