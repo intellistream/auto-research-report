@@ -1173,6 +1173,7 @@ def apply_reader_projection(
 ):
     """Keep the upstream status and placement while replacing display prose only."""
     blockers = {}
+    written = {}
 
     def checked(content, card_id, record_id):
         card = originals.get(card_id)
@@ -1202,7 +1203,7 @@ def apply_reader_projection(
             blockers[card_id] = failure
             if on_entry_failure is not None:
                 on_entry_failure(card_id, failure)
-            return content
+            return written.get(card_id, content)
         except (ReaderReviewProtocol, RelationAuditError, BudgetExceeded) as error:
             if not isolate:
                 raise
@@ -1215,9 +1216,9 @@ def apply_reader_projection(
                 "source_sha256": reader_source_hash(sources),
                 "error_code": code,
             }
-            return content
+            return written.get(card_id, content)
         except (HarnessError, ReportModelUnavailable, ValueError) as error:
-            if not isolate or card_id not in selected_paper_ids:
+            if not isolate:
                 raise
             blockers[card_id] = {
                 "source_sha256": reader_source_hash(sources),
@@ -1225,7 +1226,7 @@ def apply_reader_projection(
                 if isinstance(error, (HarnessError, ReportModelUnavailable))
                 else "reader_entry_failed",
             }
-            return content
+            return written.get(card_id, content)
 
     def check_fields(content, card_id, sources):
         fields = {key: getattr(content, key) for key in FIELDS}
@@ -1255,8 +1256,22 @@ def apply_reader_projection(
         return projected(content, card_id, fields, sources)
 
     def projected(content, card_id, fields, sources):
+        # An interrupted audit must not discard a complete writer draft.
+        written[card_id] = content.model_copy(
+            update={
+                **fields,
+                "body": None,
+                "original_title": content.original_title or content.title_zh,
+                "title_status": "generated",
+                "title_error": None,
+            }
+        )
         if audit is not None:
             fields = audit(card_id, {key: fields[key] for key in FIELDS}, sources)
+            if not isinstance(fields, dict) or not all(
+                isinstance(fields.get(key), str) and fields[key].strip() for key in FIELDS
+            ):
+                raise ReaderReviewProtocol("reader_fields_or_sources_missing")
         return content.model_copy(
             update={
                 **{key: fields[key] for key in FIELDS},
@@ -1306,6 +1321,7 @@ def reader_publication_sources(batch, originals, archived):
     all_entries = batch.model_copy(
         update={
             "reader_ready_ids": None,
+            "reader_draft_ids": None,
             "pending_in_body": True,
             "pending_papers_in_body": True,
         }
@@ -1333,6 +1349,7 @@ def reader_publication_decisions(batch, originals, sources, receipts, *, failure
     all_entries = batch.model_copy(
         update={
             "reader_ready_ids": None,
+            "reader_draft_ids": None,
             "pending_in_body": True,
             "pending_papers_in_body": True,
         }

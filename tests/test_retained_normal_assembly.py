@@ -172,7 +172,7 @@ def test_62_terminal_cards_normal_selection_and_offline_priority_recovery_export
     assert invoke(monkeypatch, command) == 0
     destination = Path(command[command.index("--output") + 1])
     result = json.loads((destination / "manifest.json").read_bytes())
-    assert result["status"] == "partial_draft"
+    assert result["status"] == "complete_with_pending"
     assert result["semantic_quality"] == "reader_overview_needs_review"
     assert result["stage"] == "export_checks"
     assert result["handoff_mode"] == "source_bound_reader"
@@ -396,6 +396,7 @@ def partial_reader_run(tmp_path, monkeypatch):
             return super().draft_reader_entry(*args, **kwargs)
 
     run = retained_run(tmp_path, monkeypatch, count=1, prs=1)
+    monkeypatch.setenv("SAGE_DAILY_MIN_COMPLETION_RATIO", "0.5")
     run.locked_state = run.state_path.read_bytes()
     reader = run.root / "daily-report"
     reader.rename(run.root / "pre-reader-failure")
@@ -418,7 +419,7 @@ def partial_reader_run(tmp_path, monkeypatch):
         priority_plan_recovery_sha256=checksum,
     )
     manifest = json.loads((reader / "manifest.json").read_bytes())
-    assert manifest["status"] == "partial_draft" and manifest["stage"] == "export_checks"
+    assert manifest["status"] == "complete_with_pending" and manifest["stage"] == "export_checks"
     deliveries = json.loads((reader / "reader-delivery.json").read_bytes())
     assert len(run.cards) == 2
     assert sum(row["receipt"]["status"] == "verified" for row in deliveries.values()) == 1
@@ -455,14 +456,16 @@ def reader_assembly_command(run, output, reader):
     ]
 
 
-@pytest.mark.parametrize("prior_status", ["partial_draft", "failed"])
+@pytest.mark.parametrize("prior_status", ["partial_draft", "complete_with_pending", "failed"])
 def test_cli_retained_normal_reuses_genuine_partial_reader(tmp_path, monkeypatch, prior_status):
     from sage_vllm_daily.daily_report import cli as report_cli
 
     run = partial_reader_run(tmp_path, monkeypatch)
-    if prior_status == "failed":
+    if prior_status != "complete_with_pending":
         manifest = json.loads((run.reader / "manifest.json").read_bytes())
-        manifest.update(status="failed", stage="reader_projection", error_type="ValueError")
+        manifest.update(status=prior_status)
+        if prior_status == "failed":
+            manifest.update(stage="reader_projection", error_type="ValueError")
         write(run.reader / "manifest.json", manifest)
     before = run.state_path.read_bytes()
     output = tmp_path / "resumed-cli"

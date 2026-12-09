@@ -372,10 +372,19 @@ def recovery_packet(tmp_path, monkeypatch):
         },
     )
     state = tmp_path / "model-state"
-    prior_generator = ReaderHybrid(state)
+
+    class HistoricalReader(ReaderHybrid):
+        def prepare_summary(self, *, preview):
+            # The archived parent predates preview routing and already paid for
+            # Kimi. Only fixture construction reproduces that historical route.
+            super().prepare_summary(preview=False)
+
+    prior_generator = HistoricalReader(state)
     prior_input = tmp_path / "prior-reader-input/cards.jsonl"
     prior_input.parent.mkdir()
     prior_input.write_bytes((old / "cards.jsonl").read_bytes())
+    # This parent intentionally contains only two of three written drafts.
+    monkeypatch.setenv("SAGE_DAILY_MIN_COMPLETION_RATIO", "0.6")
     try:
         old_report = run_daily_report(
             prior_input,

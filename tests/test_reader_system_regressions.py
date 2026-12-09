@@ -359,7 +359,18 @@ def test_truncated_priority_keeps_budget_and_later_verified_checkpoints(
 
     generator = Truncated()
     target = tmp_path / "isolated-deep"
-    with pytest.raises(DailyReportFailed, match="reader_projection"):
+    if failure_stage == "draft":
+        with pytest.raises(DailyReportFailed, match="reader_projection"):
+            run_daily_report(
+                source,
+                target,
+                generator,
+                day=DAY,
+                source_collection_path=archive,
+                direct_reader_writing=True,
+                isolate_reader_failures=isolating,
+            )
+    else:
         run_daily_report(
             source,
             target,
@@ -382,11 +393,15 @@ def test_truncated_priority_keeps_budget_and_later_verified_checkpoints(
     state = json.loads((state_dir / "state.json").read_bytes())
     assert state["deep_calls"] == 1 and state["pending"] is None
     assert state["failure_types"][failed_id] == "_OutputTruncated"
-    assert len(deep.calls) == len(flash.calls) == 1  # Deep draft and Flash selector only.
+    assert len(deep.calls) == 1
+    assert len(flash.calls) == (1 if failure_stage == "draft" else 3)
     output = delivery_path.parent
     manifest = json.loads((output / "manifest.json").read_bytes())
-    assert manifest["status"] == "failed"
-    assert manifest["error_code"] == "reader_fields_incomplete"
+    assert manifest["status"] == ("failed" if failure_stage == "draft" else "complete_with_pending")
+    if failure_stage == "draft":
+        assert manifest["error_code"] == "report_completion_below_minimum"
+    else:
+        assert manifest["completion_ratio"] == 1
     diagnostics = json.loads((output / "diagnostics.json").read_bytes())
     assert diagnostics["reader_blockers"][failed_id]["cause_type"] == "_OutputTruncated"
     assert "synthetic-private-truncation-detail" not in json.dumps(deliveries)

@@ -1366,7 +1366,7 @@ def validate_retained_normal_binding(
             ),
         }
         _require(
-            report.get("status") in {"partial_draft", "failed"}
+            report.get("status") in {"partial_draft", "complete_with_pending", "failed"}
             and (
                 report.get("stage") in reader_stages
                 or (report.get("status"), report.get("stage")) == ("failed", "model_routing")

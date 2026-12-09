@@ -175,27 +175,25 @@ def test_direct_paper_reader_requires_approval_and_verified_prose(
         with pytest.raises(DailyReportFailed, match="reader_projection"):
             run()
         saved = json.loads((output / "manifest.json").read_bytes())
-        assert saved["error_code"] == "reader_fields_incomplete"
-        assert saved["check_details"]["entries"] == {paper.card_id: ["effects_and_limits"]}
-        assert saved["next_action"] == "review_reader_entry"
+        assert saved["error_code"] == "report_completion_below_minimum"
+        assert saved["completion_ratio"] == 0
         assert not (output / "report.docx").exists()
     elif plan_failure:
         with pytest.raises(DailyReportFailed):
             run()
         saved = json.loads((output / "manifest.json").read_bytes())
         assert saved["review_status"] == "needs_review"
-        assert saved["error_code"] == "reader_evidence_unanchored_number"
-        assert saved["next_action"] == "repair_evidence_plan"
+        assert saved["error_code"] == "report_completion_below_minimum"
+        assert "reader_evidence_unanchored_number" in json.dumps(saved["review_checklist"])
         assert generator.order == ["plan"]
         assert not (output / "report.docx").exists()
     elif approved and verified and relation_verdict != "supported":
-        with pytest.raises(DailyReportFailed):
-            run()
+        run()
         saved = json.loads((output / "manifest.json").read_bytes())
         assert saved["review_status"] == "needs_review"
-        assert saved["next_action"] == "review_paper_relations"
+        assert saved["status"] == "complete_with_pending"
         assert generator.order == ["plan", "draft", "audit", "relations"]
-        assert not (output / "report.docx").exists()
+        assert (output / "report.docx").exists()
         if relation_verdict != "invalid":
             reviews = json.loads((output / "reader-delivery.json").read_bytes())
             assert reviews[paper.card_id]["receipt"]["status"] == "needs_revision"
@@ -235,8 +233,8 @@ def test_direct_paper_reader_requires_approval_and_verified_prose(
                 direct_reader_writing=True,
             )
         failed = json.loads((tmp_path / "legacy-replay" / "manifest.json").read_bytes())
-        assert failed["error_code"] == "paper_relation_missing_receipt"
-        assert failed["next_action"] == "review_paper_relations"
+        assert failed["error_type"] == "ValueError"
+        assert "paper_relation_missing_receipt" in json.dumps(failed["review_checklist"])
         # Old verified receipts predate this gate and must undergo the new audit.
         checkpoint = output / "reader-delivery.json"
         reviews = json.loads(checkpoint.read_bytes())
@@ -267,10 +265,9 @@ def test_direct_paper_reader_requires_approval_and_verified_prose(
         assert pending["needs_review"]
         assert not (output / "report.docx").exists()
     else:
-        with pytest.raises(DailyReportFailed, match="reader_projection"):
-            run()
+        run()
         assert generator.order == ["plan", "draft", "audit"]
-        assert not (output / "report.docx").exists()
+        assert (output / "report.docx").exists()
         entries_path = output / "reader-entries.json"
         entries = json.loads(entries_path.read_bytes())
         entries[paper.card_id]["fields"].pop("optimization")
@@ -528,15 +525,16 @@ def test_mixed_reader_delivers_verified_pr_with_failed_paper_pending(
     manifest = json.loads((output / "manifest.json").read_bytes())
     assert manifest["pending_papers"] == 1
     assert manifest["pending_cards"] == 1
-    assert manifest["selected_cards"] == 1
+    assert manifest["selected_cards"] == (2 if mode == "rejected" else 1)
     assert manifest["reader_delivery"]["verified"] == 1
     pr_rows = json.loads((output / "candidate-outcomes.json").read_bytes())
     assert [item["status"] for item in pr_rows] == ["included"]
     diagnostics = json.loads((output / "diagnostics.json").read_bytes())
-    assert paper.card_id in diagnostics["deferred_reader_papers"]
+    assert paper.card_id in diagnostics["reader_pending_papers"]
     assert (output / "report.docx").is_file()
     report = json.loads((output / "report.json").read_bytes())
-    assert pr.card_id in report["numbers"] and paper.card_id not in report["numbers"]
+    assert pr.card_id in report["numbers"]
+    assert (paper.card_id in report["numbers"]) == (mode == "rejected")
     if mode == "protocol":
         replay = ReplayGenerator(json.loads((output / "responses.json").read_bytes()))
         rerun = run_daily_report(source, tmp_path / "replay", replay, **options)

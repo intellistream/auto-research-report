@@ -406,7 +406,10 @@ def test_reader_checkpoint_reuses_only_unchanged_source_bound_receipts(card, tmp
     for checked in (original, replay):
         manifest = json.loads((checked / "manifest.json").read_bytes())
         assert manifest["status"] == "complete_with_pending"
-        assert manifest["semantic_quality"] == "reader_locations_need_review"
+        assert manifest["semantic_quality"] in {
+            "reader_locations_need_review",
+            "reader_overview_needs_review",
+        }
         assert manifest["provisional_locations"] == 1
 
     def reject(card_id, draft, sources):
@@ -419,25 +422,24 @@ def test_reader_checkpoint_reuses_only_unchanged_source_bound_receipts(card, tmp
     checkpoint[card.card_id]["receipt"]["status"] = "needs_revision"
     checkpoint_file.write_text(json.dumps(checkpoint), encoding="utf-8")
     directory = tmp_path / "incomplete-direct"
-    with pytest.raises(DailyReportFailed, match="reader_projection"):
-        run_daily_report(
-            source,
-            directory,
-            incomplete,
-            day=DAY,
-            source_collection_path=archive,
-            direct_reader_writing=True,
-            reader_checkpoint=verified_checkpoint,
-        )
+    run_daily_report(
+        source,
+        directory,
+        incomplete,
+        day=DAY,
+        source_collection_path=archive,
+        direct_reader_writing=True,
+        reader_checkpoint=verified_checkpoint,
+    )
     manifest = json.loads((directory / "manifest.json").read_bytes())
-    assert manifest["error_code"] == "direct_reader_verification_incomplete"
-    assert manifest["check_details"]["entries"] == {card.card_id: "needs_revision"}
+    assert manifest["status"] == "complete_with_pending"
+    assert manifest["completion_ratio"] == 1
     assert (
         json.loads((directory / "reader-delivery.json").read_bytes())[card.card_id]["placement"]
         == receipt
     )
     assert (directory / "candidate-outcomes.json").is_file()
-    assert not (directory / "report.docx").exists()
+    assert (directory / "report.docx").exists()
 
 
 def passed(card, section="request_scheduling"):

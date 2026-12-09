@@ -160,7 +160,7 @@ def blocks(report):
                 result.append(Block("h2", f"（{chinese_number(i)}）{group.title}"))
             for entry in group.entries:
                 c = entry.card.content
-                suffix = REVIEW_SUFFIX if entry.card.needs_review and not c.reader_checked else ""
+                suffix = REVIEW_SUFFIX if entry.card.needs_review else ""
                 result.append(
                     Block(
                         "h3" if has_group_heading else "h2",

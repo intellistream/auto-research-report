@@ -289,7 +289,7 @@ def main() -> int:
         return run_resolve_command(args)
     if args.command == "write-entry":
         return run_editorial_command(args)
-    if args.command in {"assemble-report", "validate-reader-once"}:
+    if args.command in {"assemble-report", "assemble-from-checkpoint", "validate-reader-once"}:
         return run_report_command(args)
     if args.command == "debug":
         return run_debug_command(args)

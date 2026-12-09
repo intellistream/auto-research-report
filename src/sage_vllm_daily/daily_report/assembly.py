@@ -174,9 +174,13 @@ def assemble(batch, generator, *, checkpoint=None, reader_mode=False, summary_me
         from sage_vllm_daily.daily_report.reader import PLACEHOLDER, compact_overview_source
 
         if not summary or PLACEHOLDER.search(summary):
-            if getattr(generator, "reader_projection", False):
+            if getattr(generator, "reader_projection", False) and not reader_mode:
                 raise ReportCheckFailed("reader_summary_unconfirmed", {})
             summary = compact_overview_source(inputs)
+            if reader_mode:
+                if not hasattr(generator, "fallbacks"):
+                    generator.fallbacks = []
+                generator.fallbacks.append({"stage": "summary", "reason": "titles_only_preview"})
         validate_summary(summary)
         if checkpoint:
             checkpoint("summary", summary)

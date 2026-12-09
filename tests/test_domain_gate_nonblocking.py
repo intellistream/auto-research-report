@@ -9,7 +9,7 @@ from test_production_daily_report import DAY
 
 from sage_vllm_daily.contracts import paper_screening as contract
 from sage_vllm_daily.operators.search import paper_high_value as operator
-from sage_vllm_daily.orchestration.daily_report import DailyReportFailed, run_daily_report
+from sage_vllm_daily.orchestration.daily_report import run_daily_report
 
 card = publication_fixtures.card
 pipeline = publication_fixtures.pipeline
@@ -314,11 +314,6 @@ def test_real_export_retains_warnings_and_review_contract(pipeline, tmp_path, pe
 
     output = tmp_path / "exports"
     kwargs = dict(day=DAY, source_collection_path=archive, direct_reader_writing=True)
-    if pending == 4:
-        with pytest.raises(DailyReportFailed):
-            run_daily_report(source, output, ReviewWarnings(), **kwargs)
-        assert not (output / "report.docx").exists()
-        return
     run_daily_report(source, output, ReviewWarnings(), **kwargs)
     assert all(
         (output / name).is_file()
@@ -329,7 +324,8 @@ def test_real_export_retains_warnings_and_review_contract(pipeline, tmp_path, pe
     assert manifest["status"] == "complete_with_pending"
     assert manifest["review_status"] == "needs_review" and manifest["publication_ready"] is False
     assert {r["card_id"] for r in manifest["review_checklist"]} >= flagged
-    assert flagged.isdisjoint(report["numbers"])
+    assert flagged <= report["numbers"].keys()
+    assert manifest["completion_ratio"] == 1
     from sage_vllm_daily.daily_report.render import escape
 
     assert all(escape(cid) in (output / "report.md").read_text(encoding="utf8") for cid in flagged)

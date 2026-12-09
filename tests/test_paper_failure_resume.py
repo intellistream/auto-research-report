@@ -414,7 +414,9 @@ def test_selected_escalated_and_relevance_conflicts_reach_reader_once(
     expected_ready = {run.cards[1].card_id, run.cards[2].card_id}
     expected_pending = {run.cards[0].card_id}
     normalized = json.loads((output / "normalized-cards.json").read_bytes())
-    assert {row["card_id"] for row in normalized} == expected_ready
+    assert {row["card_id"] for row in normalized} == (
+        expected_ready if fail_one else {card.card_id for card in run.cards}
+    )
     assert manifest["paper_coverage"]["ready"] == len(expected_ready)
     assert manifest["paper_coverage"]["pending"] == len(expected_pending)
     pending = json.loads((output / "pending-papers.json").read_bytes())
@@ -442,7 +444,8 @@ def test_single_selected_paper_format_or_transport_failure_is_safe_pending(
     )
     manifest = json.loads((output / "manifest.json").read_bytes())
     diagnostics = json.loads((output / "diagnostics.json").read_bytes())
-    assert diagnostics["deferred_reader_papers"][failed_id]["error_code"] == code
+    assert failed_id in diagnostics["reader_pending_papers"]
+    assert diagnostics["reader_blockers"][failed_id]["error_code"] == code
     assert "sensitive" not in (output / "diagnostics.json").read_text(encoding="utf-8")
     assert manifest["paper_coverage"]["ready"] == 2
     assert manifest["paper_coverage"]["pending"] == 1
