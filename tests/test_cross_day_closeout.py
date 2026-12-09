@@ -328,6 +328,413 @@ def test_contextless_journal_rejects_incomplete_candidate(
         contract._validate_journal(ref, None, None, candidate=None if bound_history else candidate)
 
 
+def _rewrite_journal(ref, journal):
+    raw = contract.canonical(journal)
+    Path(ref["path"]).write_bytes(raw)
+    ref["sha256"] = contract.sha(raw)
+
+
+def _historical_exclude_journal(tmp_path, *, cid="arxiv:2612.05654@v1", policy=None):
+    policy = contract.LEGACY_KEEP_POLICY_SHA256 if policy is None else policy
+    candidate = {
+        "title": "Synthetic historical paper",
+        "version": "v1",
+        "sources": {"abstract": resolver.TEXT, "section": "The method reuses existing kernels."},
+        "source_kinds": {"abstract": "abstract", "section": "section"},
+        "source_order": ["abstract", "section"],
+        "omitted_source_ids": [],
+        "substantive_sources": True,
+    }
+    candidate["source_sha256"] = contract.source_digest(
+        candidate["sources"], candidate["source_order"]
+    )
+    inputs = {
+        "candidates": {cid: candidate},
+        "history_sha256": contract.digest({}),
+        "model_fingerprint": contract.digest("synthetic-offline-model"),
+    }
+    fingerprint = contract.candidate_fingerprint(
+        cid, candidate, inputs["history_sha256"], inputs["model_fingerprint"], policy_sha256=policy
+    )
+    raw = contract.canonical(inputs)
+    inputs_path = tmp_path / "historical-inputs.json"
+    inputs_path.write_bytes(raw)
+    reply = json.dumps(
+        {
+            "status": "exclude",
+            "impact": "local",
+            "support": "partial",
+            "novelty": "unclear",
+            "reason": "仅套用既有方法，缺少独立执行机制。",
+            "mechanism": "复用已有内核。",
+            "boundary": "仅依据当前固定版本材料。",
+            "citations": [{"source_ref": "s1", "quote": resolver.TEXT}],
+        },
+        ensure_ascii=False,
+    )
+    calls = []
+    for attempt in (1, 2):
+        trace = [
+            {
+                "kind": "llm",
+                "tokens": 30 * attempt,
+                "elapsed_seconds": 0.25 * attempt,
+                "go_allowance_usd": 0.001 * attempt,
+                "reply_sha256": contract.sha(reply.encode()),
+            }
+        ]
+        calls.append(
+            {
+                "attempt": attempt,
+                "reply": reply,
+                "error_code": "paper_selection_exclude_uncertain",
+                "trace": trace,
+                "usage": {"tokens": 30 * attempt, "requests": 1, "seconds": 0.25 * attempt},
+                "billing": contract.billing_from_trace(trace),
+            }
+        )
+    journal = {
+        "fingerprint": fingerprint,
+        "decision": contract.pending_decision(cid),
+        "calls": calls,
+        "usage": contract._usage_sum([call["usage"] for call in calls]),
+        "billing": contract.billing_sum([call["billing"] for call in calls]),
+    }
+    directory = tmp_path / fingerprint
+    directory.mkdir()
+    ref = {
+        "path": str(directory / "attempt-0001.json"),
+        "candidate_inputs_ref": {"path": str(inputs_path), "sha256": contract.sha(raw)},
+        "candidate_policy_sha256": policy,
+    }
+    _rewrite_journal(ref, journal)
+    return inputs, candidate, ref, journal
+
+
+@pytest.mark.parametrize("mode", ["reply-context", "candidate", "historical-inputs"])
+@pytest.mark.parametrize(
+    "field",
+    ["sources", "source_kinds", "source_order", "omitted_source_ids", "substantive_sources"],
+)
+@pytest.mark.parametrize("leaf", [None, 7, [], {}], ids=["null", "int", "list", "dict"])
+def test_journal_context_rejects_nested_leaf_types(tmp_path, mode, field, leaf):
+    inputs, candidate, ref, journal = _historical_exclude_journal(tmp_path)
+    invalid = {"abstract": leaf} if field in {"sources", "source_kinds"} else [leaf]
+    if field == "substantive_sources":
+        invalid = leaf
+    if mode == "reply-context":
+        journal["reply_context"] = {
+            key: candidate[key]
+            for key in (
+                "sources",
+                "source_kinds",
+                "source_order",
+                "omitted_source_ids",
+                "substantive_sources",
+            )
+        }
+        journal["reply_context"][field] = invalid
+        ref.pop("candidate_inputs_ref")
+        supplied = None
+    else:
+        candidate[field] = invalid
+        supplied = candidate if mode == "candidate" else None
+        if mode == "candidate":
+            ref.pop("candidate_inputs_ref")
+        else:
+            raw = contract.canonical(inputs)
+            Path(ref["candidate_inputs_ref"]["path"]).write_bytes(raw)
+            ref["candidate_inputs_ref"]["sha256"] = contract.sha(raw)
+    _rewrite_journal(ref, journal)
+    before = {path: path.read_bytes() for path in tmp_path.rglob("*.json")}
+    candidate_before = copy.deepcopy(candidate)
+    with pytest.raises(ValueError, match="^paper_selection_journal_reply_context$"):
+        contract._validate_journal(ref, None, None, candidate=supplied)
+    assert candidate == candidate_before
+    assert {path: path.read_bytes() for path in before} == before
+
+
+@pytest.mark.parametrize("field", ["sources", "source_kinds"])
+@pytest.mark.parametrize("key", [None, 7, False])
+def test_contextless_candidate_rejects_nonstring_source_keys(tmp_path, field, key):
+    _, candidate, ref, journal = _historical_exclude_journal(tmp_path)
+    # JSON object keys are always strings; non-string keys can only arrive in Python candidates.
+    ref.pop("candidate_inputs_ref")
+    candidate[field] = {key: "otherwise valid text"}
+    before = copy.deepcopy(candidate)
+    raw = Path(ref["path"]).read_bytes()
+    with pytest.raises(ValueError, match="^paper_selection_journal_reply_context$"):
+        contract._validate_journal(ref, journal["fingerprint"], None, candidate=candidate)
+    assert candidate == before and Path(ref["path"]).read_bytes() == raw
+
+
+@pytest.mark.parametrize("mode", ["reply-context", "candidate", "historical-inputs"])
+def test_journal_context_allows_empty_sources(tmp_path, mode):
+    inputs, candidate, ref, journal = _historical_exclude_journal(tmp_path)
+    context = {
+        "sources": {},
+        "source_kinds": {},
+        "source_order": [],
+        "omitted_source_ids": [],
+        "substantive_sources": False,
+    }
+    candidate.update(context)
+    journal.update(
+        decision=contract.pending_decision(journal["decision"]["card_id"], no_material=True),
+        calls=[],
+        usage=contract._usage_sum([]),
+        billing=contract.billing_sum([]),
+    )
+    journal["fingerprint"] = contract.candidate_fingerprint(
+        journal["decision"]["card_id"],
+        candidate,
+        inputs["history_sha256"],
+        inputs["model_fingerprint"],
+        policy_sha256=contract.LEGACY_KEEP_POLICY_SHA256,
+    )
+    if mode == "historical-inputs":
+        raw = contract.canonical(inputs)
+        Path(ref["candidate_inputs_ref"]["path"]).write_bytes(raw)
+        ref["candidate_inputs_ref"]["sha256"] = contract.sha(raw)
+    else:
+        ref.pop("candidate_inputs_ref")
+        if mode == "reply-context":
+            journal["reply_context"] = context
+    _rewrite_journal(ref, journal)
+    before = {path: path.read_bytes() for path in tmp_path.rglob("*.json")}
+    candidate_before = copy.deepcopy(candidate)
+    assert (
+        contract._validate_journal(
+            ref, None, None, candidate=candidate if mode == "candidate" else None
+        )
+        == journal
+    )
+    assert candidate == candidate_before
+    assert {path: path.read_bytes() for path in before} == before
+
+
+@pytest.mark.parametrize("cid", ["arxiv:2612.05654@v1", "arxiv:2612.05830@v1"])
+@pytest.mark.parametrize("mode", ["candidate", "superseded"])
+def test_legacy_exclude_uncertain_replays_pending_with_full_ledger(
+    tmp_path, monkeypatch, cid, mode
+):
+    inputs, candidate, ref, journal = _historical_exclude_journal(tmp_path, cid=cid)
+    before = {path: path.read_bytes() for path in tmp_path.rglob("*.json")}
+    candidate_before = copy.deepcopy(candidate)
+    # Direct candidates still need the sealed inputs to prove the policy fingerprint.
+    replay = contract._validate_journal(
+        ref,
+        journal["fingerprint"] if mode == "candidate" else None,
+        None,
+        candidate=candidate if mode == "candidate" else None,
+    )
+    assert replay == journal and replay["decision"]["status"] == "pending"
+    assert replay["usage"] == {"tokens": 90, "requests": 2, "seconds": 0.75}
+    assert replay["billing"]["reported_go_allowance_usd"] == 0.003
+    assert replay["billing"]["reported_request_count"] == 2
+    for call in journal["calls"]:
+        assert contract.decision_from_reply(call["reply"], cid, candidate)["status"] == "exclude"
+        with pytest.raises(ValueError, match="^paper_selection_exclude_uncertain$"):
+            contract.decision_from_reply(
+                call["reply"], cid, candidate, policy_sha256=contract.LEGACY_KEEP_POLICY_SHA256
+            )
+    if mode == "superseded":
+        calls = resolver.model(monkeypatch, "keep")
+        fingerprint, directory, policy = operator._cache_location(
+            tmp_path, cid, candidate, inputs["history_sha256"], inputs["model_fingerprint"]
+        )
+        assert fingerprint != journal["fingerprint"] and policy == contract.POLICY_SHA256
+        fresh = operator.screen_one_candidate(
+            cid,
+            candidate,
+            fingerprint=fingerprint,
+            directory=directory,
+            config=resolver.CONFIG,
+            history={},
+            superseded_refs=[ref],
+            decision_policy=policy,
+        )
+        assert len(calls) == 1 and not fresh["cache_hit"] and fresh["status"] == "keep"
+        assert fresh["superseded_usage_refs"] == [ref] and not fresh["cache_lineage"]
+        assert fresh["usage"]["prior"] == journal["usage"]
+        assert fresh["billing"]["prior"] == journal["billing"]
+        assert fresh["usage"]["cumulative"] == contract._usage_sum(
+            [journal["usage"], fresh["usage"]["attempt"]]
+        )
+        assert fresh["billing"]["cumulative"] == contract.billing_sum(
+            [journal["billing"], fresh["billing"]["attempt"]]
+        )
+    assert candidate == candidate_before
+    assert {path: path.read_bytes() for path in before} == before
+
+
+@pytest.mark.parametrize(
+    ("impact", "novelty", "support", "current_error", "legacy_error"),
+    [
+        ("local", "unclear", "partial", None, "exclude_uncertain"),
+        ("unclear", "repeated", "partial", None, "exclude_uncertain"),
+        ("unclear", "unclear", "partial", "exclude_axes", "exclude_uncertain"),
+        ("material", "independent", "partial", "exclude_axes", None),
+        ("local", "independent", "partial", None, None),
+        ("material", "repeated", "partial", None, None),
+        ("local", "independent", "insufficient", None, "decision_axes"),
+    ],
+)
+def test_reply_validation_preserves_current_and_exact_legacy_rules(
+    tmp_path, impact, novelty, support, current_error, legacy_error
+):
+    _, candidate, _, journal = _historical_exclude_journal(tmp_path)
+    cid = journal["decision"]["card_id"]
+    reply = json.loads(journal["calls"][0]["reply"])
+    reply.update(impact=impact, novelty=novelty, support=support)
+    reply["citations"] = [{"source_ref": "s2", "quote": candidate["sources"]["section"]}]
+    raw = json.dumps(reply)
+    for kwargs, error in (
+        ({}, current_error),
+        ({"policy_sha256": contract.POLICY_SHA256}, current_error),
+        ({"policy_sha256": contract.LEGACY_KEEP_POLICY_SHA256}, legacy_error),
+    ):
+        if error:
+            with pytest.raises(ValueError, match=f"^paper_selection_{error}$"):
+                contract.decision_from_reply(raw, cid, candidate, **kwargs)
+        else:
+            assert (
+                contract.decision_from_reply(raw, cid, candidate, **kwargs)["status"] == "exclude"
+            )
+
+
+@pytest.mark.parametrize("supplied", [False, True], ids=["bound-inputs", "candidate"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "current-policy",
+        "legacy-valid-reply",
+        "legacy-invalid-axis",
+        "forged-quote",
+        "forged-source",
+        "malformed-json",
+        "duplicate-key",
+        "reply-without-rehash",
+        "trace-hash",
+        "missing-reply-hash",
+        "journal-hash",
+        "historical-input-hash",
+        "source-order",
+        "wrong-policy",
+        "unknown-policy",
+        "unbound-policy",
+        "wrong-error",
+        "missing-error",
+        "wrong-identity",
+        "zero-request-exclude",
+    ],
+)
+def test_legacy_exclude_uncertain_rejects_forged_replay(tmp_path, supplied, change):
+    policy = contract.POLICY_SHA256 if change == "current-policy" else None
+    inputs, candidate, ref, journal = _historical_exclude_journal(tmp_path, policy=policy)
+    expected = "journal_reply_invalid|journal_reply_decision"
+    if change in {"legacy-valid-reply", "legacy-invalid-axis", "forged-quote", "forged-source"}:
+        for call in journal["calls"]:
+            reply = json.loads(call["reply"])
+            if change.startswith("legacy-"):
+                reply["novelty"] = (
+                    "independent" if change == "legacy-valid-reply" else "incremental"
+                )
+            elif change == "forged-quote":
+                reply["citations"][0]["quote"] = "This quote is not present in any bound source."
+            else:
+                reply["citations"][0]["source_ref"] = "s9"
+            call["reply"] = json.dumps(reply)
+    elif change in {
+        "malformed-json",
+        "duplicate-key",
+        "reply-without-rehash",
+        "trace-hash",
+        "missing-reply-hash",
+    }:
+        call = journal["calls"][0]
+        if change == "malformed-json":
+            call["reply"] = "{invalid"
+        elif change == "duplicate-key":
+            call["reply"] = '{"status":"keep",' + call["reply"][1:]
+        elif change == "reply-without-rehash":
+            call["reply"] += " "
+        elif change == "trace-hash":
+            call["trace"][0]["reply_sha256"] = "0" * 64
+        else:
+            del call["trace"][0]["reply_sha256"]
+        if change in {"reply-without-rehash", "trace-hash", "missing-reply-hash"}:
+            expected = "journal_reply_trace"
+    elif change == "historical-input-hash":
+        path = Path(ref["candidate_inputs_ref"]["path"])
+        path.write_bytes(path.read_bytes() + b" ")
+        expected = "reference_changed"
+    elif change == "source-order":
+        candidate["source_order"].reverse()
+        raw = contract.canonical(inputs)
+        Path(ref["candidate_inputs_ref"]["path"]).write_bytes(raw)
+        ref["candidate_inputs_ref"]["sha256"] = contract.sha(raw)
+        expected = "journal_candidate_fingerprint"
+    elif change in {"wrong-policy", "unknown-policy"}:
+        ref["candidate_policy_sha256"] = (
+            contract.POLICY_SHA256 if change == "wrong-policy" else "0" * 64
+        )
+        expected = (
+            "journal_candidate_fingerprint" if change == "wrong-policy" else "decision_policy"
+        )
+    elif change == "unbound-policy":
+        ref.pop("candidate_inputs_ref")
+        journal["reply_context"] = {
+            key: candidate[key]
+            for key in (
+                "sources",
+                "source_kinds",
+                "source_order",
+                "omitted_source_ids",
+                "substantive_sources",
+            )
+        }
+    elif change in {"wrong-error", "missing-error"}:
+        for call in journal["calls"]:
+            call["error_code"] = (
+                "paper_selection_citation_literal" if change == "wrong-error" else None
+            )
+    elif change == "wrong-identity":
+        cid = journal["decision"]["card_id"]
+        other = "arxiv:2612.00001@v1"
+        journal["decision"]["card_id"] = other
+        inputs["candidates"][other] = inputs["candidates"].pop(cid)
+        raw = contract.canonical(inputs)
+        Path(ref["candidate_inputs_ref"]["path"]).write_bytes(raw)
+        ref["candidate_inputs_ref"]["sha256"] = contract.sha(raw)
+        expected = "journal_candidate_fingerprint"
+    elif change == "zero-request-exclude":
+        answer = json.loads(journal["calls"][0]["reply"])
+        answer["novelty"] = "independent"
+        journal.update(
+            decision=contract.decision_from_reply(
+                json.dumps(answer), journal["decision"]["card_id"], candidate
+            ),
+            calls=[],
+            usage=contract._usage_sum([]),
+            billing=contract.billing_sum([]),
+        )
+        expected = "journal_reply_decision"
+    if change not in {"reply-without-rehash", "trace-hash", "missing-reply-hash"}:
+        for call in journal["calls"]:
+            call["trace"][0]["reply_sha256"] = contract.sha(call["reply"].encode())
+    _rewrite_journal(ref, journal)
+    if change == "journal-hash":
+        ref["sha256"] = "0" * 64
+        expected = "reference_changed"
+    before = {path: path.read_bytes() for path in tmp_path.rglob("*.json")}
+    candidate_before = copy.deepcopy(candidate)
+    with pytest.raises(ValueError, match=f"^paper_selection_({expected})$"):
+        contract._validate_journal(ref, None, None, candidate=candidate if supplied else None)
+    assert candidate == candidate_before
+    assert {path: path.read_bytes() for path in before} == before
+
+
 @pytest.mark.parametrize(
     "mode", ["preview", "other", "", False, 1, [], {}, "publication", None, "absent"]
 )
