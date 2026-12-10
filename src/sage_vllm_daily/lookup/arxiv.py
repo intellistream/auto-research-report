@@ -68,7 +68,9 @@ class ArxivSourceIntegrityError(ValueError):
 FIXED_HTML_PARSER = "lookup.arxiv._HTML/_sections/_tables/1"
 
 
-def bounded_pdf_pages(body, *, deadline, max_bytes=8_000_000, max_pages=200):
+def bounded_pdf_pages(
+    body, *, deadline, max_bytes=8_000_000, max_pages=200, include_title_lines=False
+):
     """Use the existing PDF reader in a killed-and-reaped, offline subprocess."""
     remaining = min(20.0, deadline - time.monotonic())
     if remaining <= 0 or len(body) > max_bytes:
@@ -87,6 +89,7 @@ def bounded_pdf_pages(body, *, deadline, max_bytes=8_000_000, max_pages=200):
                     str(source),
                     str(result),
                     str(max_pages),
+                    *(["--title-lines"] if include_title_lines else []),
                 ],
                 check=True,
                 timeout=remaining,
@@ -108,6 +111,44 @@ def bounded_pdf_pages(body, *, deadline, max_bytes=8_000_000, max_pages=200):
         return saved["result"]
 
 
+def _topic_pdf_title_matches(lines, title, normalize, base, suffix):
+    """Match a bounded whole title block, separating authors from continuations."""
+    expected = normalize(title)
+    headings = []
+    for line in lines:
+        line = re.sub(
+            r"arXiv:\s*"
+            + re.escape(base + suffix)
+            + r"(?:\s*\[[^\]]*\])?(?:\s+\d{1,2}\s+[A-Za-z]+\s+\d{4})?",
+            "",
+            line,
+            flags=re.I,
+        ).strip()
+        if not line:
+            continue
+        if not headings and re.match(r"^preprint\b", line, re.I) and normalize(line) != expected:
+            continue
+        # An explicit section marker can follow a one-line title. A paper
+        # actually named "Abstract: ..." is not its own abstract section.
+        boundary = re.search(r"\babstract(?:\s*[:.]|\s*$)|^摘要\s*[:：]?", line, re.I)
+        if boundary and normalize(line) != expected:
+            if prefix := line[: boundary.start()].strip():
+                headings.append(prefix)
+            break
+        headings.append(line)
+    for count in range(1, min(len(headings), 4) + 1):
+        if normalize(" ".join(headings[:count])) != expected:
+            continue
+        next_line = headings[count] if count < len(headings) else ""
+        if (next_line and re.search(r"[:：\-–—]$", headings[count - 1])) or re.match(
+            r"^[:：\-–—]|^(?:for|with|via|in|on|under|of|and|or|to|from|by|at|using|towards|toward|beyond|without)\s",
+            next_line,
+        ):
+            return False
+        return True
+    return False
+
+
 def parse_fixed_version_source(
     body, *, arxiv_id, version, title, format, deadline, title_normalizer=None
 ):
@@ -118,11 +159,7 @@ def parse_fixed_version_source(
     url = f"https://arxiv.org/{format}/{base}{suffix}"
     if len(body) > 8_000_000 or time.monotonic() >= deadline:
         raise ArxivBudgetExceeded("source_parse_budget")
-    from sage_vllm_daily.orchestration.source_review import _fulltext_title
-
-    normalize = title_normalizer or _fulltext_title
-    expected_title = normalize(title)
-    if not expected_title.strip():
+    if title_normalizer is not None and not title_normalizer(title).strip():
         raise ArxivSourceIntegrityError("paper_screen_fulltext_title_mismatch")
     if format == "html":
         try:
@@ -142,43 +179,53 @@ def parse_fixed_version_source(
         if not any(text.strip() for _, _, text in units):
             return [], parser
     else:
-        visible, pages, parser = bounded_pdf_pages(body, deadline=deadline)
+        if title_normalizer is None:
+            visible, pages, parser = bounded_pdf_pages(body, deadline=deadline)
+        else:
+            visible, pages, parser = bounded_pdf_pages(
+                body, deadline=deadline, include_title_lines=True
+            )
         units = [("arxiv_section", url + "#" + fragment, text) for fragment, text in pages.items()]
     stamps = re.findall(r"arXiv:\s*(" + re.escape(base) + r"v[1-9]\d*)", visible)
     if not stamps or set(stamps) != {base + suffix}:
         raise ArxivSourceIntegrityError("paper_screen_source_version")
     # The title's rendered spacing is an identity check, never citation normalization.
+    from sage_vllm_daily.orchestration.source_review import _fulltext_title
+
     metadata_title = parser.get("metadata_title", "").strip()
-    # The topic reader may normalize typography, but a body/reference mention
-    # of the requested title is never a PDF identity check. Use page one only.
-    title_page = next(iter(pages.values()), "")[:1800] if format == "pdf" else visible
-    title_present = (
-        (normalize(title_page) + " ").startswith(expected_title + " ")
-        if title_normalizer
-        else expected_title in normalize(visible)
-    )
-    if format == "pdf" and not metadata_title:
-        # A short common prefix is not a document title. Without metadata,
-        # require the entire heading before an explicit abstract boundary
-        # (or a title-only first page); ambiguous author/body text fails closed.
-        heading = re.split(
-            r"\babstract\s*[:.]|\n\s*abstract\s*\n|摘要\s*[:：]", title_page, maxsplit=1, flags=re.I
-        )[0]
-        heading = re.sub(
-            r"arXiv:\s*"
-            + re.escape(base + suffix)
-            + r"(?:\s*\[[^\]]*\])?(?:\s+\d{1,2}\s+[A-Za-z]+\s+\d{4})?",
-            " ",
-            heading,
-            flags=re.I,
+    if title_normalizer is None:
+        # The released 892e176b identity policy stays exact for shared readers.
+        mismatch = (
+            format == "html"
+            and not any(_fulltext_title(title) == _fulltext_title(heading) for heading in headings)
+        ) or (
+            format == "pdf"
+            and (
+                _fulltext_title(title) not in _fulltext_title(visible)
+                or (metadata_title and _fulltext_title(metadata_title) != _fulltext_title(title))
+            )
         )
-        title_present = normalize(heading) == expected_title
-    if (
-        format == "html" and not any(expected_title == normalize(heading) for heading in headings)
-    ) or (
-        format == "pdf"
-        and (not title_present or (metadata_title and normalize(metadata_title) != expected_title))
-    ):
+    else:
+        normalize, expected_title = title_normalizer, title_normalizer(title)
+        if format == "html":
+            mismatch = not any(expected_title == normalize(heading) for heading in headings)
+        else:
+            first = next(iter(pages.values()), "")
+            title_present = (
+                (normalize(first) + " ").startswith(expected_title + " ")
+                if metadata_title
+                else _topic_pdf_title_matches(
+                    parser.get("first_page_lines", first.splitlines()),
+                    title,
+                    normalize,
+                    base,
+                    suffix,
+                )
+            )
+            mismatch = not title_present or (
+                metadata_title and normalize(metadata_title) != expected_title
+            )
+    if mismatch:
         raise ArxivSourceIntegrityError("paper_screen_fulltext_title_mismatch")
     if time.monotonic() >= deadline:
         raise ArxivBudgetExceeded("source_parse_budget")
@@ -311,7 +358,11 @@ def fetch_fixed_version_sources(
                             title=title,
                             format=format,
                             deadline=deadline,
-                            title_normalizer=title_normalizer,
+                            **(
+                                {"title_normalizer": title_normalizer}
+                                if title_normalizer is not None
+                                else {}
+                            ),
                         )
                         receipt["parser_version"] = parser["parser_version"]
                         documents[-1]["parser"] = parser

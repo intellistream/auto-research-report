@@ -903,6 +903,25 @@ def _english_fragment(text):
         text,
         flags=re.I,
     )
+    # A comma-separated main clause is independent of the vocabulary of its
+    # predicate. Do not turn a missing dictionary entry into a deletion rule.
+    tail = text.rsplit(",", 1)[-1].strip()
+    function_words = {"a", "an", "the", "in", "on", "at", "for", "with", "of", "to", "and", "or"}
+    content = [
+        word
+        for word in re.findall(r"[A-Za-z][\w-]*", tail)
+        if word.casefold() not in function_words
+    ]
+    if (
+        "," in text
+        and len(content) >= 2
+        and not re.match(
+            r"^(?:under|in|on|at|for|with|without|during|regarding|where|which|that|because|if|although)\b",
+            tail,
+            re.I,
+        )
+    ):
+        return False
     scope = re.match(
         r"^(?:(?:under|on|in|at|with|without|for|from|by|during|after|before|regarding|"
         r"concerning|about|based on|relative to|compared to)\b|"
@@ -911,19 +930,35 @@ def _english_fragment(text):
         text,
         re.I,
     )
-    predicates = re.findall(
-        r"\b(?:is|are|was|were|has|have|had|can|may|will|would|should|could|"
-        r"improves?|reduces?|increases?|decreases?|remains?|supports?|drops?|scales?|"
-        r"provides?|enables?|avoids?|retains?|uses?|requires?|runs?|operates?)\b",
-        text,
-        re.I,
-    )
+    if not scope:
+        return False
+    # Positive recognition of an isolated nominal scope, rather than failure
+    # to recognize a verb. Unknown/open predicates therefore remain intact.
+    noun = r"(?:workloads?|configurations?|setups?|settings?|scenarios?|conditions?|experiments?|traffic|loads?|clusters?|nodes?|systems?|deployments?|contexts?|results?|evaluations?|assumptions?|concurrency|[\w-]+(?:tion|ment|ness|ity|ance|ence)s?)"
+    nominal = rf"(?:(?:the|a|an|this|that|these|those|our|their|its)\s+)?(?:[\w-]+\s+)?{noun}"
+    arguments = text[scope.end() :].strip()
     return bool(
-        scope
-        and (
-            not predicates
-            or (len(predicates) == 1 and re.search(r"\b(?:where|which|that)\b", text, re.I))
+        re.fullmatch(
+            rf"{nominal}(?:\s+(?:where|which|that)\s+[\w-]+\s+(?:is|are|was|were)\s+[\w-]+)?",
+            arguments,
+            re.I,
         )
+    )
+
+
+def _chinese_nominal_scope(text):
+    match = re.fullmatch(r"(?:基于|关于|针对|围绕|结合)([^，,：:；;。]+)", text)
+    if not match:
+        return False
+    phrase = match[1]
+    modifier = r"(?:多节点|长上下文|混合流量|高并发|缓存一致性|运行环境|实验|测试|评估)"
+    head = r"(?:设置|场景|部署|配置|方面|条件|策略|机制|长上下文|上下文|缓存|实验|流量)"
+    nominal = rf"(?:(?:上述|前述|这些|该|本次|现有|既有))?(?:{modifier}){{0,3}}{head}"
+    # A complete nominal phrase has no residue after its prepositional
+    # object. An action/object residue is preserved even for unseen verbs.
+    return bool(
+        re.fullmatch(nominal, phrase)
+        or (not re.match(nominal, phrase) and re.fullmatch(rf"[^的]+的{nominal}", phrase))
     )
 
 
@@ -937,13 +972,9 @@ def _orphaned_sentence(text, *, previous="", following=""):
     if re.fullmatch(r"此外|因此|同时|然而|但是|其中|另外|相比之下", text):
         return True
     scope = re.sub(r"^(?:(?:此外|因此|同时|然而|但是|其中|另外)[，,\s]*)+", "", text)
-    if re.fullmatch(r"(?:对于|就)[^，,：:；;。]+而言|在[^，,：:；;。]+方面", scope) or (
-        re.fullmatch(r"(?:基于|关于|针对)[^，,：:；;。]+", scope)
-        and (
-            not _PREDICATE.search(scope)
-            or re.search(r"(?:设置|场景|部署|配置|方面|条件|实验)$", scope)
-        )
-    ):
+    if re.fullmatch(
+        r"(?:对于|就)[^，,：:；;。]+而言|在[^，,：:；;。]+方面", scope
+    ) or _chinese_nominal_scope(scope):
         return True
     numeric_antecedent = bool(_metrics(previous) and _numbers(previous, measurements=True))
     if not numeric_antecedent and re.search(

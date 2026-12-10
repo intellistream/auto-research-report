@@ -56,6 +56,14 @@ def read_pages(body: bytes, fragments: list[str] | None, *, max_pages: int | Non
     )
 
 
+def _topic_title_lines(body):
+    """Extra identity data only; never change the default page receipts."""
+    import pypdf
+
+    raw = pypdf.PdfReader(io.BytesIO(body)).pages[0].extract_text((0, 90, 180, 270)) or ""
+    return [line.strip() for line in raw.splitlines() if line.strip()][:40]
+
+
 def _worker():
     """Private bounded subprocess entry point; the parent enforces wall time."""
     import json
@@ -72,6 +80,10 @@ def _worker():
         result = {
             "result": read_pages(Path(sys.argv[1]).read_bytes(), None, max_pages=int(sys.argv[3]))
         }
+        if "--title-lines" in sys.argv[4:] and not result["result"][2]["metadata_title"]:
+            result["result"][2]["first_page_lines"] = _topic_title_lines(
+                Path(sys.argv[1]).read_bytes()
+            )
     except Exception as error:
         result = {"error": type(error).__name__}
     Path(sys.argv[2]).write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")

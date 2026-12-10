@@ -577,14 +577,17 @@ def test_real_pdf_without_metadata_allows_title_wrapping_and_an_explicit_abstrac
         parse_pdf(output.getvalue(), "Efficient LLM Inference")
 
 
-def test_default_pdf_normalizer_also_rejects_a_shared_prefix_without_metadata():
+def test_default_pdf_normalizer_preserves_legacy_prefix_policy_while_topic_rejects_it():
     body = pdf_bytes(title="Efficient LLM Inference: A Different Study", metadata_title="")
+    arguments = dict(
+        arxiv_id="2612.00001",
+        version="v1",
+        title="Efficient LLM Inference",
+        format="pdf",
+        deadline=time.monotonic() + 20,
+    )
+    assert arxiv.parse_fixed_version_source(body, **arguments)[0]
     with pytest.raises(arxiv.ArxivSourceIntegrityError, match="title_mismatch"):
         arxiv.parse_fixed_version_source(
-            body,
-            arxiv_id="2612.00001",
-            version="v1",
-            title="Efficient LLM Inference",
-            format="pdf",
-            deadline=time.monotonic() + 20,
+            body, **arguments, title_normalizer=paper_fulltext.normalize_paper_title
         )
