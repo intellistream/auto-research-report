@@ -1012,7 +1012,13 @@ def _definite_fragment(text, *, previous="", following=""):
 
 ClauseState = Literal["complete", "fragment", "ambiguous"]
 _NOMINAL_END = re.compile(
-    r"(?:tion|sion|ment|ness|ity|ance|ence|ship|hood|ism|ology|ure|acy|dom|ry|gy|cy|age)s?$", re.I
+    r"(?:tions?|sions?|ments?|ness(?:es)?|it(?:y|ies)|ances?|ences?|ships?|hoods?|isms?|"
+    r"ures?|doms?|ages?|(?:c|g|r|log|graph|metr)(?:y|ies)|ware|"
+    r"(?:profile|footprint|histogram|overhead|duration|metric|parameter|pattern|statistic|"
+    r"result|setting|config|layout|schedule|budget|pipeline|structure|behavior|ratio|factor|"
+    r"margin|ceiling|window|vector|table|graph)s?|polic(?:y|ies)|strateg(?:y|ies)|"
+    r"matri(?:x|ces)|ind(?:ex(?:es)?|ices))$",
+    re.I,
 )
 _ENGLISH_AUXILIARIES = {
     "is",
@@ -1047,25 +1053,45 @@ _ENGLISH_DETERMINERS = {
     "our",
     "such",
 }
+_ENGLISH_FINITE_VERBS = set(
+    "drops drains warms grows rises falls scales rebounds overlaps stabilizes converges "
+    "diverges fluctuates oscillates accumulates remains improves reduces increases decreases "
+    "shrinks expands persists degrades saturates plateaus recovers declines spikes dips clamps "
+    "stalls halts adapts vanishes dominates prevails rebalances".split()
+)
 
 
-def _english_has_predicate(text):
+def _english_clause_state(text) -> ClauseState:
+    """Distinguish predicates, nominal heads and genuinely ambiguous -s words.
+
+    Determiners do not disable plural-subject/base-verb agreement. Conversely,
+    plural nouns are not third-person verbs merely because they end in s.
+    A bare determiner-led 'their cache blocks' is POS-ambiguous: keep it with
+    mandatory review, symmetrically with unsegmented Chinese clauses.
+    """
     words = re.findall(r"[A-Za-z][\w'-]*", text.casefold())
-    determined = bool(words and words[0] in _ENGLISH_DETERMINERS)
-    if determined:
+    determiner = words[0] if words and words[0] in _ENGLISH_DETERMINERS else ""
+    if determiner:
         words = words[1:]
     for index, word in enumerate(words):
         if not index or word in _ENGLISH_DETERMINERS or "'" in word:
             continue  # A subject must precede its predicate.
         if word in _ENGLISH_AUXILIARIES:
-            return True
+            return "complete"
         inflected = word.endswith("s") and not re.search(
             r"(?:ss|is|[bcdfghjklmnpqrstvwxyz]us)$", word
         )
+        plural_subject = words[index - 1].endswith("s")
+        if determiner in {"these", "those"} and inflected and not plural_subject:
+            # 'these memory footprints' has a plural head, not a singular
+            # predicate. Keep scanning: 'these memory footprints increase'
+            # has a genuine predicate after that head.
+            continue
+        if word in _ENGLISH_FINITE_VERBS:
+            return "complete"
         if _NOMINAL_END.search(word):
-            # -ance/-ence/-ure overlap with productive verb inflections.
-            # A following object pronoun is explicit predicate evidence;
-            # an article-led nominal without it remains unresolved.
+            # Known singular/plural nominal heads cannot supply a predicate.
+            # An explicit object pronoun disambiguates e.g. reconfigures itself.
             object_pronoun = index + 1 < len(words) and words[index + 1] in {
                 "it",
                 "them",
@@ -1076,19 +1102,21 @@ def _english_has_predicate(text):
                 "themselves",
                 "ourselves",
             }
-            if not (
-                inflected
-                and (object_pronoun or (not determined and re.search(r"(?:ance|ence|ure)s$", word)))
-            ):
-                continue
-        if inflected or word.endswith("ed"):
-            return True
+            if inflected and object_pronoun:
+                return "complete"
+            continue
+        if re.search(r"(?:izes|ises|ates|fies|ed)$", word):
+            return "complete"
         # Plural subjects admit open base-form predicates: requests accumulate,
         # allocations fluctuate, waiting times diverge. No verb-name table.
         # A determiner qualifies that subject without changing its number.
-        if words[index - 1].endswith("s") and not word.endswith("ing"):
-            return True
-    return False
+        if plural_subject and not inflected and not word.endswith("ing"):
+            return "complete"
+        if inflected:
+            if not determiner or index + 1 < len(words):
+                return "complete"  # Open predicate or an explicit complement.
+            return "ambiguous"  # [Det] [Mod*] unknown noun/verb-s, no complement.
+    return "fragment"
 
 
 def _clause_state(text, *, previous="", following="") -> ClauseState:
@@ -1129,7 +1157,7 @@ def _clause_state(text, *, previous="", following="") -> ClauseState:
             re.I,
         ):
             main = english.rsplit(",", 1)[-1] if "," in english else english
-            return "complete" if _english_has_predicate(main) else "fragment"
+            return _english_clause_state(main)
     return "complete"
 
 
