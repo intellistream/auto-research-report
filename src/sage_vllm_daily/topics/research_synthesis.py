@@ -5,7 +5,7 @@ import re
 from copy import deepcopy
 from typing import Annotated, Literal
 
-from pydantic import Field, StringConstraints
+from pydantic import Field, StringConstraints, ValidationError, model_validator
 
 from sage_vllm_daily.agents.harness import HarnessError, run_structured
 from sage_vllm_daily.agents.tools import untrusted_source
@@ -108,6 +108,7 @@ class LocalWarning(StrictResult):
     field: str = ""
     claim: str = ""
     reason: str = ""
+    relocationStatus: Literal["matched", "unlocated"] = "matched"
 
 
 class RetainedSection(Section):
@@ -162,6 +163,52 @@ class ResearchReview(StrictResult):
     requirementAssessments: list[RequirementAssessment] = Field(max_length=8)
     issues: list[ReviewIssue] = Field(max_length=8)
 
+    @model_validator(mode="before")
+    @classmethod
+    def isolate_malformed_questions(cls, value):
+        # Keep the container/other fields strict. Only a bounded list's bad
+        # elements are recoverable; neither malformed values nor extra keys
+        # are copied into diagnostics sent back to the user.
+        if not isinstance(value, dict) or type(value.get("approved")) is not bool:
+            return value
+        rows, issues = value.get("questionAssessments"), value.get("issues")
+        if not isinstance(rows, list) or len(rows) > 4 or not isinstance(issues, list):
+            return value
+        if len(issues) > 8:
+            return value
+        try:
+            checked_issues = [ReviewIssue.model_validate(issue) for issue in issues]
+        except ValidationError:
+            return value
+        checked, paths = [], []
+        for index, row in enumerate(rows):
+            try:
+                checked.append(QuestionAssessment.model_validate(row))
+            except ValidationError as error:
+                for detail in error.errors(include_input=False, include_url=False)[:8]:
+                    location = [
+                        str(part)
+                        for part in detail["loc"]
+                        if isinstance(part, int) or part in QuestionAssessment.model_fields
+                    ]
+                    path = ".".join(["questionAssessments", str(index), *location])
+                    if path not in paths:
+                        paths.append(path)
+        if not paths:
+            return value
+        diagnostic = ReviewIssue(
+            kind="missing_evidence",
+            claim="; ".join(paths),
+            reason="malformed_question_assessment：这些问题评估格式无效，已逐项隔离，需重新审阅。",
+            sourceIds=[],
+        )
+        return {
+            **value,
+            "approved": False,
+            "questionAssessments": checked,
+            "issues": [diagnostic, *checked_issues][:8],
+        }
+
 
 def _read_sources(readings, papers, pull_requests):
     validated = validate_excerpt_bindings(readings, papers, pull_requests)
@@ -193,7 +240,7 @@ _METRICS = {
     "accuracy": r"\baccuracy\b|精度|准确率",
 }
 _GAIN = re.compile(
-    r"提升|提高|改善|降低|减少|增加|加速|加快|更快|突破|improv|faster|speedup|reduc|decreas|increas|lower|dropp",
+    r"提升|提高|改善|降低|减少|增加|加速|加快|更快|突破|improv|faster|speedup|reduc|decreas|increas|lower|dropp|\bdrops?\b",
     re.I,
 )
 _NEGATED = re.compile(
@@ -203,8 +250,8 @@ _NEGATED = re.compile(
 )
 _MODAL = re.compile(r"\b(?:may|might|could)\b|可能|有望", re.I)
 _CONFIGURATION = re.compile(
-    r"\b(?:batch\s+size|concurrency|(?:sequence|prompt|input)\s+length)\b|"
-    r"批(?:大小|量)|并发|(?:序列|提示词|输入)长度",
+    r"\b(?:batch\s+size|concurrency|context(?:\s+length)?|(?:sequence|prompt|input)\s+length)\b|"
+    r"批(?:大小|量)|并发|上下文(?:长度)?|(?:序列|提示词|输入)长度",
     re.I,
 )
 _HARDWARE = re.compile(r"(?<![a-z0-9])(?:a100|h100|h200|910[abc]?|a5|ascend|npu)(?![a-z0-9])", re.I)
@@ -222,7 +269,14 @@ _CONFIG_ANCHORS = {
     "sequence_length": r"sequence\s+length|序列长度",
     "prompt_length": r"prompt\s+length|提示词长度",
     "input_length": r"input\s+length|输入长度",
+    "context_length": r"context(?:\s+length)?|上下文(?:长度)?",
 }
+_HARDWARE_COUNT = re.compile(
+    rf"(?<![A-Za-z0-9_.])(\d+)\s*(?:[x×]|张|块|台)\s*({_HARDWARE.pattern})", re.I
+)
+_CONTEXT_SUFFIX = re.compile(
+    r"(?<![A-Za-z0-9_.])(\d+)\s*(?:[- ]?tokens?\s*)?(?:context\b|上下文(?:长度)?)", re.I
+)
 _MODEL_VERSION = re.compile(
     r"\b(?:[A-Z][A-Z0-9]{1,}(?:-[A-Za-z]+)*|(?i:EAGLE|MTP|GPT|Llama|Qwen|DeepSeek))-\d+(?:\.\d+)*\b"
 )
@@ -265,6 +319,10 @@ def _configuration_matches(text):
     for name, pattern in _CONFIG_ANCHORS.items():
         for match in re.finditer(rf"(?:{pattern})\s*(?:is|of|=|为|是)?\s*(\d+)", text, re.I):
             yield name, match
+    for match in _HARDWARE_COUNT.finditer(text):
+        yield "hardware_count:" + match[2].casefold(), match
+    for match in _CONTEXT_SUFFIX.finditer(text):
+        yield "context_length", match
 
 
 def _numbers(text, *, measurements=False):
@@ -279,14 +337,14 @@ def _numbers(text, *, measurements=False):
             )
         ),
     ]
-    settings = [match.span(1) for _, match in _configuration_matches(text)] if measurements else []
+    settings = [match.span() for _, match in _configuration_matches(text)] if measurements else []
     return [
         number
         for number in extract_numbers(text)
         if not any(
             match.start() <= number.start and number.end <= match.end() for match in hardware
         )
-        and (number.start, number.end) not in settings
+        and not any(start <= number.start and number.end <= end for start, end in settings)
     ]
 
 
@@ -305,9 +363,51 @@ def _metrics(text):
     return found
 
 
+_PROSE_PAIRS = {
+    "(": ")",
+    "（": "）",
+    "[": "]",
+    "【": "】",
+    "{": "}",
+    "“": "”",
+    "‘": "’",
+    "「": "」",
+    "『": "』",
+    '"': '"',
+    "'": "'",
+}
+
+
+def _delimiter_step(stack, text, index):
+    character = text[index]
+    if character in {'"', "'"} and index and text[index - 1] == "\\":
+        return False
+    if character in {"'", "’"} and index and re.match(r"[A-Za-z0-9]", text[index - 1]):
+        if (index + 1 < len(text) and re.match(r"[A-Za-z0-9]", text[index + 1])) or (
+            not stack or stack[-1] != character
+        ):
+            return False  # An English apostrophe is not an opening quotation.
+    if stack and character == stack[-1]:
+        stack.pop()
+    elif character in _PROSE_PAIRS:
+        stack.append(_PROSE_PAIRS[character])
+    elif character in _PROSE_PAIRS.values():
+        return True
+    return False
+
+
+def _unbalanced_expression(text):
+    stack, code = [], False
+    for index, character in enumerate(text):
+        if character == "`":
+            code = not code
+        elif not code and _delimiter_step(stack, text, index):
+            return True
+    return bool(stack or code)
+
+
 def _text_spans(text, *, clauses=False):
     """Split prose only outside paired expressions and dotted identifiers."""
-    pairs = {"(": ")", "（": "）", "[": "]", "【": "】", "{": "}"}
     stack, start = [], 0
     code = False
     for index, character in enumerate(text):
@@ -315,10 +415,7 @@ def _text_spans(text, *, clauses=False):
             code = not code
         if code:
             continue
-        if character in pairs:
-            stack.append(pairs[character])
-        elif stack and character == stack[-1]:
-            stack.pop()
+        _delimiter_step(stack, text, index)
         if stack:
             continue
         dot_boundary = character == "." and not (
@@ -356,6 +453,8 @@ _CONDITION_ALIASES = {
     "production_style": r"\bproduction[ -]style\b|生产(?:风格|式)",
     "cache_enabled": r"\bcach(?:e|ing)\s+(?:is\s+)?enabled\b|启用缓存|缓存(?:已)?开启",
     "cache_disabled": r"\bcach(?:e|ing)\s+(?:is\s+)?disabled\b|禁用缓存|缓存(?:已)?关闭",
+    "pd_disaggregation": r"\bprefill[- ]decode\s+disaggregation\b|(?<![a-z])PD\s*分离|预填充与解码分离",
+    "kv_cache_memory": r"(?<![a-z])KV\s*(?:cache\s+(?:memory|VRAM)\b|缓存(?:显存|内存))",
 }
 
 
@@ -412,6 +511,14 @@ def _conditions(text):
     )
     # Remove only recognized hardware/configuration phrases, leaving adjoining
     # qualifiers (e.g. "with caching enabled") for the conservative check below.
+    for _, match in sorted(
+        _configuration_matches(text), key=lambda row: row[1].start(), reverse=True
+    ):
+        # The scope's own preposition also belongs to the recognized setting,
+        # including prose without a comma before the measured result.
+        prefix = re.search(r"\b(?:at|with|for|in|on)\s*$", text[: match.start()], re.I)
+        start = prefix.start() if prefix else match.start()
+        text = text[:start] + " " + text[match.end() :]
     hardware = _HARDWARE.pattern
     text = re.sub(
         rf"\b(?:on|with|for|at|in)\s+(?:(?:a|an|the)\s+)?(?:{hardware})(?:\s+cluster)?|"
@@ -427,19 +534,16 @@ def _conditions(text):
         text,
         flags=re.I,
     )
-    for pattern in _CONFIG_ANCHORS.values():
-        text = re.sub(
-            rf"(?:\b(?:at|with|for)\s+|在\s*)?(?:{pattern})\s*(?:is|of|=|为|是)?\s*\d+\s*时?",
-            "",
-            text,
-            flags=re.I,
-        )
     # Strip wrappers around recognized scopes, while unknown qualifiers (e.g.
     # "with a proprietary scheduler") stay literal and fail conservatively.
     text = re.sub(r"\bworkloads?\b|负载|流量", " ", text, flags=re.I)
     text = re.sub(r"\(\s*\)|（\s*）", " ", text)
-    text = re.sub(r"\b(?:under|on|with|in|for|at)\s*(?=[,，;；.。]|$)", "", text, flags=re.I)
-    text = re.sub(r"在\s*(?:中|下|时|上)?\s*(?=[,，;；。]|$)", "", text)
+    text = re.sub(
+        r"\b(?:(?:under|on|with|in|for|at|and)\s*)+(?=[,，;；.。]|$)", "", text, flags=re.I
+    )
+    text = re.sub(
+        r"在\s*(?:[、和与及]\s*)*(?:条件|设置|配置)?(?:中|下|时|上)?\s*(?=[,，;；。]|$)", "", text
+    )
     # Unknown conditions remain literal: never silently drop an unrecognized
     # restriction or turn "unless"/"only when" into an unconditional result.
     for match in re.finditer(
@@ -465,7 +569,7 @@ def _conditions(text):
 
 
 def _direction(text, metrics):
-    if re.search(r"降低|减少|reduc|decreas|lower|dropp", text, re.I):
+    if re.search(r"降低|减少|reduc|decreas|lower|dropp|\bdrops?\b", text, re.I):
         return "down"
     if re.search(r"增加|提高|提升|increas", text, re.I):
         return "up"
@@ -543,16 +647,13 @@ def _supported_claim(claim, context, sentence):
                 return True
             # Settings are allowed verbatim, but unknown performance metrics
             # cannot bypass the same-metric check via an exact quotation.
-            if _CONFIGURATION.search(claim) and not _GAIN.search(claim):
+            if (_CONFIGURATION.search(claim) or _configuration_anchors(claim)) and not _GAIN.search(
+                claim
+            ):
                 if exact or (
                     _configuration_anchors(claim)
                     and _configuration_anchors(claim) == _configuration_anchors(source)
-                    and numbers
-                    == [
-                        (number.value, number.unit)
-                        for _, match in _configuration_matches(source)
-                        for number in _numbers(match[0])
-                    ]
+                    and not _numbers(claim, measurements=True)
                 ):
                     return True
             continue
@@ -786,10 +887,63 @@ def _condition_context(text):
     )
 
 
+def _english_fragment(text):
+    if re.search(r"[\u3400-\u9fff]", text):
+        return False
+    if re.search(
+        r"\b(?:that|which|where|when|while|because|if|although|to|of|in|on|for|with|by|"
+        r"from|as|and|or|but|still|can|may|will|would|should|could)$",
+        text,
+        re.I,
+    ) or re.fullmatch(r"however|therefore|moreover|furthermore|meanwhile|nevertheless", text, re.I):
+        return True
+    text = re.sub(
+        r"^(?:however|therefore|moreover|furthermore|meanwhile|nevertheless)[,:\s]+",
+        "",
+        text,
+        flags=re.I,
+    )
+    scope = re.match(
+        r"^(?:(?:under|on|in|at|with|without|for|from|by|during|after|before|regarding|"
+        r"concerning|about|based on|relative to|compared to)\b|"
+        r"(?:the|this|our)\s+(?:system|method|model|experiment|workload|configuration|"
+        r"result|throughput|latency)\s+(?:under|on|in|at|with|without)\b)",
+        text,
+        re.I,
+    )
+    predicates = re.findall(
+        r"\b(?:is|are|was|were|has|have|had|can|may|will|would|should|could|"
+        r"improves?|reduces?|increases?|decreases?|remains?|supports?|drops?|scales?|"
+        r"provides?|enables?|avoids?|retains?|uses?|requires?|runs?|operates?)\b",
+        text,
+        re.I,
+    )
+    return bool(
+        scope
+        and (
+            not predicates
+            or (len(predicates) == 1 and re.search(r"\b(?:where|which|that)\b", text, re.I))
+        )
+    )
+
+
 def _orphaned_sentence(text, *, previous="", following=""):
     """Recognize dependent remnants; never invent the missing assertion."""
     text = text.strip(" ，,；;。.!！?？：:\n")
     if not text or text in {"待人工复核", "待核"}:
+        return True
+    if _unbalanced_expression(text) or _english_fragment(text):
+        return True
+    if re.fullmatch(r"此外|因此|同时|然而|但是|其中|另外|相比之下", text):
+        return True
+    scope = re.sub(r"^(?:(?:此外|因此|同时|然而|但是|其中|另外)[，,\s]*)+", "", text)
+    if re.fullmatch(r"(?:对于|就)[^，,：:；;。]+而言|在[^，,：:；;。]+方面", scope) or (
+        re.fullmatch(r"(?:基于|关于|针对)[^，,：:；;。]+", scope)
+        and (
+            not _PREDICATE.search(scope)
+            or re.search(r"(?:设置|场景|部署|配置|方面|条件|实验)$", scope)
+        )
+    ):
         return True
     numeric_antecedent = bool(_metrics(previous) and _numbers(previous, measurements=True))
     if not numeric_antecedent and re.search(
@@ -893,10 +1047,7 @@ def _retain_draft(body, warnings):
                     retained.append(text[start:stop])
                 continue  # Formatting does not withdraw the prior assertion.
             if (
-                any(
-                    sentence.count(left) != sentence.count(right)
-                    for left, right in (("(", ")"), ("（", "）"), ("[", "]"))
-                )
+                _unbalanced_expression(sentence)
                 or sentence.rstrip().endswith(("，", ","))
                 or (
                     text[stop:].startswith("待人工复核")
@@ -982,10 +1133,12 @@ def _retain_draft(body, warnings):
 
 
 def _retain_unresolved_semantic_warnings(body, previous):
-    """Only carry semantic concerns still attached to this version's text.
+    """Carry unresolved concerns while their target field still exists.
 
     Numeric, citation and required-output checks are recomputed. A local
-    semantic concern cannot be cleared merely by rerunning those other gates.
+    semantic concern cannot be closed by a paraphrase or those other gates.
+    Even a withdrawal receipt remains pending review while its field exists;
+    local text replacement is not an independent resolution of that receipt.
     """
     for warning in (previous or {}).get("needsReview", []):
         if warning.get("reasonCode") not in {
@@ -995,31 +1148,15 @@ def _retain_unresolved_semantic_warnings(body, previous):
             continue
         try:
             current = _get_text(body, warning["path"])
-            old = _get_text(previous, warning["path"])
         except (KeyError, IndexError, TypeError, ValueError):
             continue
         if not isinstance(current, str) or not current.strip():
             continue
         claim_present = bool(warning.get("claim") and warning["claim"] in current)
-        if warning["reasonCode"] == "semantic_fragment_unverified" and not claim_present:
-            continue  # A quarantined fragment has actually been withdrawn.
-        if current != old and not claim_present:
-            continue
         updated = deepcopy(warning)
-        parts = warning["path"].split(".")
-        ids = (
-            body["abstractSourceIds"]
-            if parts == ["abstract"]
-            else (
-                body[parts[0]][int(parts[1])]["sourceIds"]
-                if parts[0] in {"sections", "taxonomy", "gaps"} and len(parts) > 1
-                else []
-            )
+        updated["relocationStatus"] = (
+            "matched" if not warning.get("claim") or claim_present else "unlocated"
         )
-        updated["sourceIds"] = ids.copy()
-        for key in ("sourceId", "matchedSourceId"):
-            if updated.get(key) not in ids:
-                updated[key] = ""
         if updated not in body.setdefault("needsReview", []):
             body["needsReview"].append(updated)
     return body
@@ -1350,7 +1487,7 @@ def review_research(
             {
                 "kind": "unsupported_claim",
                 "claim": "局部结果待人工复核",
-                "reason": "未经充分绑定的局部结果已撤回，其余正文保留供审阅。",
+                "reason": "正文仍有未闭环的局部审阅项，需结合待审清单逐项复核。",
                 "sourceIds": [],
             },
             *result["issues"],

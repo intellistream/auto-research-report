@@ -399,7 +399,8 @@ def test_revision_retains_only_current_unresolved_non_numeric_semantic_warnings(
             Deadline(1800),
             previous=previous,
         )
-    unresolved = state.startswith("unresolved")
+    # A rewritten claim is not a new independent semantic resolution.
+    unresolved = state.startswith("unresolved") or state in {"replaced_claim", "withdrawn_fragment"}
     assert bool(body.get("needsReview")) is unresolved
     if unresolved:
         assert body["needsReview"][0]["claim"] == previous["needsReview"][0]["claim"]

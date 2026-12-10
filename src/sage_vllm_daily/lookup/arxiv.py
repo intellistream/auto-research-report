@@ -151,14 +151,28 @@ def parse_fixed_version_source(
     metadata_title = parser.get("metadata_title", "").strip()
     # The topic reader may normalize typography, but a body/reference mention
     # of the requested title is never a PDF identity check. Use page one only.
-    title_page = (
-        next(iter(pages.values()), "")[:1800] if format == "pdf" and title_normalizer else visible
-    )
+    title_page = next(iter(pages.values()), "")[:1800] if format == "pdf" else visible
     title_present = (
         (normalize(title_page) + " ").startswith(expected_title + " ")
         if title_normalizer
         else expected_title in normalize(visible)
     )
+    if format == "pdf" and not metadata_title:
+        # A short common prefix is not a document title. Without metadata,
+        # require the entire heading before an explicit abstract boundary
+        # (or a title-only first page); ambiguous author/body text fails closed.
+        heading = re.split(
+            r"\babstract\s*[:.]|\n\s*abstract\s*\n|摘要\s*[:：]", title_page, maxsplit=1, flags=re.I
+        )[0]
+        heading = re.sub(
+            r"arXiv:\s*"
+            + re.escape(base + suffix)
+            + r"(?:\s*\[[^\]]*\])?(?:\s+\d{1,2}\s+[A-Za-z]+\s+\d{4})?",
+            " ",
+            heading,
+            flags=re.I,
+        )
+        title_present = normalize(heading) == expected_title
     if (
         format == "html" and not any(expected_title == normalize(heading) for heading in headings)
     ) or (
