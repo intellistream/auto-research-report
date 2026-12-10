@@ -99,6 +99,7 @@ class LocalWarning(StrictResult):
     ] = "numeric_binding_unverified"
     sourceIds: list[Text] = Field(max_length=6)
     sourceId: str = ""
+    matchedSourceId: str = ""
     section: str = ""
     field: str = ""
     claim: str = ""
@@ -342,11 +343,53 @@ def _claims(text):
                     yield clause.strip(), sentence
 
 
+_CONDITION_ALIASES = {
+    "bursty": r"\bbursty\b|突发(?:性)?",
+    "heavy_tailed": r"\bheavy[ -]tailed\b|重尾|长尾分布",
+    "mixed": r"\bmixed\b|混合",
+    "long_context": r"\blong[ -]context\b|长上下文",
+    "high_concurrency": r"\bhigh[ -]concurrency\b|高并发",
+    "production_style": r"\bproduction[ -]style\b|生产(?:风格|式)",
+    "cache_enabled": r"\bcach(?:e|ing)\s+(?:is\s+)?enabled\b|启用缓存|缓存(?:已)?开启",
+    "cache_disabled": r"\bcach(?:e|ing)\s+(?:is\s+)?disabled\b|禁用缓存|缓存(?:已)?关闭",
+}
+
+
 def _conditions(text):
+    text = text.replace("昇腾", "Ascend").replace("神经网络处理器", "NPU")
     conditions = {match[0].casefold() for match in _HARDWARE.finditer(text)}
     conditions.update(_configuration_anchors(text))
-    if re.search(r"workload|负载", text, re.I):
+    if re.search(r"workloads?|负载|流量", text, re.I):
         conditions.add("workload")
+    # These are discourse, not experimental restrictions. In particular "for
+    # only 2-23%" expresses a quantity, not a platform/only-when condition.
+    text = re.sub(
+        r"\bin (?:practice|general|this paper)\b|在实践中|一般而言|本文中", "", text, flags=re.I
+    )
+    text = re.sub(r"\bfor\s+(?=only\s+\d)", "", text, flags=re.I)
+    text = re.sub(
+        r"\bin\s+(?:the\s+)?(?:stated|given|specified)\s+workload\b", "", text, flags=re.I
+    )
+    for name, pattern in _CONDITION_ALIASES.items():
+        if re.search(pattern, text, re.I):
+            conditions.add(name)
+            text = re.sub(pattern, " ", text, flags=re.I)
+    for match in re.finditer(r"\bP(\d{2,3})\b", text, re.I):
+        conditions.add("percentile:" + match[1])
+
+    # Counted PD topology is a scope restriction, independent of the result's
+    # numeric values. Accept its compact Chinese/English notation too.
+    def topology(match):
+        conditions.add(f"pd:{int(match[1])}:{int(match[2])}")
+        return " "
+
+    text = re.sub(
+        r"\b(?:with\s+)?(\d+)\s+prefill\s+and\s+(\d+)\s+decode\s+nodes?\b",
+        topology,
+        text,
+        flags=re.I,
+    )
+    text = re.sub(r"\b(\d+)P(\d+)D\b", topology, text, flags=re.I)
     # Baseline names translate; their exact identity still constrains the result.
     text = re.sub(r"\bin every\s*\([^)]*\)\s*cell", "", text, flags=re.I)
     for match in re.finditer(
@@ -367,7 +410,11 @@ def _conditions(text):
     # qualifiers (e.g. "with caching enabled") for the conservative check below.
     hardware = _HARDWARE.pattern
     text = re.sub(
-        rf"\b(?:on|with|for|at|in)\s+(?:{hardware})|在\s*(?:{hardware})\s*上?", "", text, flags=re.I
+        rf"\b(?:on|with|for|at|in)\s+(?:(?:a|an|the)\s+)?(?:{hardware})(?:\s+cluster)?|"
+        rf"在\s*(?:{hardware})\s*(?:集群)?\s*上?",
+        "",
+        text,
+        flags=re.I,
     )
     text = re.sub(
         rf"\b(?:with|in|at|for)\s+(?:{_PRECISION.pattern})|"
@@ -383,11 +430,17 @@ def _conditions(text):
             text,
             flags=re.I,
         )
+    # Strip wrappers around recognized scopes, while unknown qualifiers (e.g.
+    # "with a proprietary scheduler") stay literal and fail conservatively.
+    text = re.sub(r"\bworkloads?\b|负载|流量", " ", text, flags=re.I)
+    text = re.sub(r"\(\s*\)|（\s*）", " ", text)
+    text = re.sub(r"\b(?:under|on|with|in|for|at)\s*(?=[,，;；.。]|$)", "", text, flags=re.I)
+    text = re.sub(r"在\s*(?:中|下|时|上)?\s*(?=[,，;；。]|$)", "", text)
     # Unknown conditions remain literal: never silently drop an unrecognized
     # restriction or turn "unless"/"only when" into an unconditional result.
     for match in re.finditer(
         r"\b(?:compared\s+to|relative\s+to|if|unless|assuming|"
-        r"only(?:\s+(?:when|if|for|with|on|in))?|when|under|on|with|"
+        r"only\s+(?:when|if|for|with|on|in)|when|under|on|with|"
         r"without|for|at|in)\s+([^,，;；.。]+)|"
         r"(?:假设|若|如果|仅当|仅在|只有|在)([^,，;；。]+)",
         text,
@@ -400,7 +453,7 @@ def _conditions(text):
         ("maximum", r"\b(?:up to|at most)\b|最多|至多|不超过|[<≤]"),
         ("minimum", r"\b(?:at least|more than)\b|\bover\s+(?=\d)|至少|超过|[>≥]"),
         ("approximate", r"\b(?:approximately|about|around)\b|约|[~≈]"),
-        ("exclusive", r"\bonly\b|仅当|仅在|只有"),
+        ("exclusive", r"\bonly\b|仅当|仅在|只有|仅占|只占"),
     ):
         if re.search(pattern, text, re.I):
             conditions.add(name)
@@ -436,7 +489,8 @@ def _supported_claim(claim, context, sentence):
     numbers = [
         (number.value, number.unit) for number in _numbers(claim, measurements=bool(metrics))
     ]
-    source_context = sentence["context"]
+    source_context = sentence["context"].replace("昇腾", "Ascend").replace("神经网络处理器", "NPU")
+    context = context.replace("昇腾", "Ascend").replace("神经网络处理器", "NPU")
     if _negated(source_context, metrics) != _negated(context, metrics):
         return False
     if bool(_MODAL.search(source_context)) != bool(_MODAL.search(context)):
@@ -591,7 +645,7 @@ def _research_bindings(candidate, readings, papers, pull_requests=(), *, allow_l
             continue
         _binding(ids, sources.keys())
         excerpts = [
-            sentence
+            {**sentence, "sourceId": source_id}
             for source_id in ids
             for excerpt in sources[source_id]["excerpts"]
             for sentence in excerpt["sentences"]
@@ -605,12 +659,27 @@ def _research_bindings(candidate, readings, papers, pull_requests=(), *, allow_l
                     if (_requires_measurement_binding(claim, context, path=path)) and not any(
                         _supported_claim(claim, context, excerpt) for excerpt in excerpts
                     ):
+                        # Attribute a failed condition check only when a unique
+                        # candidate has the same metric/value pair. An arbitrary
+                        # first citation is never evidence of ownership.
+                        numbers = [(n.value, n.unit) for n in _numbers(claim, measurements=True)]
+                        candidates = {
+                            excerpt["sourceId"]
+                            for excerpt in excerpts
+                            for part, _ in _claims(excerpt["text"])
+                            if _metrics(part) == _metrics(claim)
+                            and numbers
+                            and numbers
+                            == [(n.value, n.unit) for n in _numbers(part, measurements=True)]
+                        }
+                        matched = next(iter(candidates)) if len(candidates) == 1 else ""
                         warning = {
                             "path": path,
                             "sourceIds": ids,
                             "reasonCode": "numeric_binding_unverified",
                             "context": context,
-                            "sourceId": ids[0],
+                            "sourceId": matched,
+                            "matchedSourceId": matched,
                             "section": prefix.rstrip(".") or "abstract",
                             "field": path,
                             "claim": claim,
@@ -674,6 +743,40 @@ def _check_repair_preserves_sentences(body, repair, warnings):
             raise HarnessError("Local repair removed or changed an untouched sentence")
 
 
+def _orphaned_sentence(text, *, previous=""):
+    """Recognize dependent remnants; never invent the missing assertion."""
+    text = text.strip(" ，,；;。.!！?？\n")
+    if not text or text in {"待人工复核", "待核"}:
+        return True
+    numeric_antecedent = bool(_metrics(previous) and _numbers(previous, measurements=True))
+    if not numeric_antecedent and re.search(
+        r"该数字|(?:这些|上述|前述)(?:数值|数字)|后[两三二\d]+个数值|这个[^，,。]{0,12}比例|这些均是[‘“\"']?最高",
+        text,
+    ):
+        return True
+    if re.match(r"(?:是本次|是该|则)", text) or (
+        not previous.strip() and re.match(r"(?:并|却|则|或|但)", text)
+    ):
+        return True
+    if re.match(r"(?:但|并|却).*这些层", text) and not re.search(
+        r"(?:跳过|未注册|排除|保留|部分|特定).{0,12}层", previous
+    ):
+        return True
+    core = re.sub(
+        r"^(?:(?:PR\s*)?作者(?:报告|称|指出)|摘要(?:报告|指出)|报告|指出)[，,：:\s]*",
+        "",
+        text,
+    )
+    if re.search(r"(?:若|如果)[^，,]*$", core) and not re.search(r"则|那么", core):
+        return True
+    condition = r"(?:在.+(?:中|下|时|上)|.+(?:场景|部署|流量|负载)(?:中|下)|[^，,]+后)"
+    if re.fullmatch(condition, core):
+        return True
+    if re.match(condition + r"[，,]\s*(?:并|却|则|或|但|具体取决于)", core):
+        return True
+    return False
+
+
 def _retain_draft(body, warnings):
     diagnostics = list(body.get("needsReview", []))
     by_path = {}
@@ -686,6 +789,7 @@ def _retain_draft(body, warnings):
         text = _get_text(body, path)
         claims = [row.get("claim") or row["context"] for row in failures]
         retained = []
+        antecedent = ""
         for start, end, stop in _text_spans(text):
             sentence = text[start:end]
             if (
@@ -702,6 +806,7 @@ def _retain_draft(body, warnings):
                 # Previously retained drafts can already contain a truncated
                 # expression/attribution. Quarantine the damaged sentence;
                 # never guess the missing code or resurrect rejected numbers.
+                antecedent = ""
                 continue
             clauses = list(_text_spans(sentence, clauses=True))
             rejected = {
@@ -710,7 +815,11 @@ def _retain_draft(body, warnings):
                 if any(claim in sentence[lo:hi] for claim in claims)
             }
             if not rejected:
-                retained.append(text[start:stop])
+                if not _orphaned_sentence(sentence, previous=antecedent):
+                    retained.append(text[start:stop])
+                    antecedent += text[start:stop]
+                else:
+                    antecedent = ""
                 continue
             # A condition or attribution is not a standalone assertion after
             # its result disappears ("在…上，…", "摘要报告在…上，…").
@@ -735,14 +844,22 @@ def _retain_draft(body, warnings):
             ]
             if pieces:
                 separator = "，" if "，" in sentence else ", "
-                retained.append(separator.join(pieces) + text[end:stop])
+                remainder = separator.join(pieces)
+                if not _orphaned_sentence(remainder, previous=""):
+                    retained.append(remainder + text[end:stop])
+            # A deleted assertion cannot provide the antecedent of the next
+            # "并/却/该数字" sentence, even if earlier background remains.
+            antecedent = ""
         cleaned = "".join(retained)
         # Mark once per field, as a complete sentence instead of splicing a
         # label into a formula, identifier or dependent phrase.
         cleaned = re.sub(r"待人工复核[。；，,;\s]*", "", cleaned)
         cleaned = re.sub(r"[，,；;]+\s*([。！？!?])", r"\1", cleaned)
         cleaned = re.sub(r"[，,；;]{2,}", "；", cleaned).strip("，,；; \n")
-        marker = "待人工复核。"
+        # Substantive prose carries no repeated inline labels. The checklist
+        # holds each withdrawn claim. Empty fields need a placeholder, and
+        # the abstract carries one notice for the whole retained draft.
+        marker = "待人工复核。" if not cleaned or path == "abstract" else ""
         if cleaned and cleaned[-1] not in "。！？!?.;；" and len(cleaned) < MAX_TEXT_LENGTH:
             cleaned += "。"
         available = MAX_TEXT_LENGTH - len(cleaned)
@@ -931,13 +1048,15 @@ def synthesize_research(
         try:
             if progress:
                 progress()
-            budget.card_id = "topic-research-local-repair"
+            # A slow draft must not consume the patch's entire wall window.
+            # Both windows still obey the absolute query deadline.
+            repair_budget = deadline.budget("topic-research-local-repair", 240, 96000)
             repairs = run_structured(
                 "research",
                 LOCAL_REPAIR_PROMPT,
                 untrusted_source(json.dumps(repair_payload, ensure_ascii=False), "local-repair"),
                 LocalRepairs,
-                budget,
+                repair_budget,
                 client=model,
                 max_retries=0,
             ).model_dump()["repairs"]
@@ -959,13 +1078,9 @@ def synthesize_research(
             pass
     if warnings:
         body = _retain_draft(body, warnings)
-    if previous and previous.get("needsReview"):
-        # A full-draft rewrite is not proof that a pending local concern was
-        # reviewed. Carry the warning through to independent/manual review.
-        body["needsReview"] = [
-            *previous["needsReview"],
-            *(row for row in body.get("needsReview", []) if row not in previous["needsReview"]),
-        ]
+    # A revision has just been checked against the same evidence. Its current
+    # warnings belong to these paths; previous-version offsets are not receipts
+    # about this body and must not be merged back into the active checklist.
     validate_research_bindings(body, readings, papers, pull_requests, allow_local=True)
     return body
 
@@ -992,24 +1107,37 @@ def review_research(
         retry_truncated=True,
     ).model_dump()
     all_supported = True
+    binding_errors = []
+
+    def invalid(path, code):
+        binding_errors.append({"path": path, "reasonCode": code})
+
     for key, id_key, required in (
         ("questionAssessments", "questionId", [row["id"] for row in query_plan["questions"]]),
         ("requirementAssessments", "requirementId", query_plan.get("requestedOutputs", [])),
     ):
         ids = [row[id_key] for row in result[key]]
-        if len(ids) != len(set(ids)) or set(ids) != set(required):
-            raise CitationError(
-                "Independent review must cover every planned requirement exactly once"
-            )
-        for row in result[key]:
-            if row["sourceIds"]:
-                _binding(row["sourceIds"], bound.keys())
+        checked = []
+        for index, row in enumerate(result[key]):
+            path = f"{key}.{index}"
+            if row[id_key] not in required:
+                invalid(path + "." + id_key, "unknown_assessment_id")
+                continue
+            if ids.count(row[id_key]) != 1:
+                invalid(path + "." + id_key, "duplicate_assessment_id")
+                continue
+            problem = None
+            if row["sourceIds"] and (
+                len(row["sourceIds"]) != len(set(row["sourceIds"]))
+                or not set(row["sourceIds"]) <= bound.keys()
+            ):
+                problem = ("sourceIds", "assessment_source_not_read_or_duplicate")
             indexes = row["sectionIndexes"]
             if len(indexes) != len(set(indexes)) or any(
                 not 0 <= index < len(candidate["sections"]) for index in indexes
             ):
-                raise CitationError("Review section indexes must bind actual prose")
-            if row["verdict"] == "supported":
+                problem = problem or ("sectionIndexes", "assessment_section_not_bound")
+            if row["verdict"] == "supported" and problem is None:
                 sources = {
                     source_id
                     for index in indexes
@@ -1020,16 +1148,45 @@ def review_research(
                     or not sources <= set(row["sourceIds"])
                     or not any(bound[source_id]["relevance"] == "direct" for source_id in sources)
                 ):
-                    raise CitationError(
-                        "Supported assessment lacks directly bound substantive sections"
-                    )
-            else:
+                    problem = ("sourceIds", "supported_assessment_not_bound")
+            if problem:
+                invalid(path + "." + problem[0], problem[1])
+                row = {
+                    **row,
+                    "verdict": "needs_evidence",
+                    "sourceIds": [],
+                    "sectionIndexes": [],
+                    "reason": "本项审阅的来源或正文绑定未通过核验，需单独复核。",
+                }
+            if row["verdict"] != "supported":
                 all_supported = False
-    for issue in result["issues"]:
-        if issue["sourceIds"]:
-            _binding(issue["sourceIds"], bound.keys())
+            checked.append(row)
+        for missing in required:
+            if not any(row[id_key] == missing for row in checked):
+                invalid(key, "missing_assessment")
+                checked.append(
+                    {
+                        id_key: missing,
+                        "verdict": "needs_evidence",
+                        "sourceIds": [],
+                        "sectionIndexes": [],
+                        "reason": "本项缺少唯一且有效的审阅回执。",
+                    }
+                )
+                all_supported = False
+        result[key] = checked
+    for index, issue in enumerate(result["issues"]):
+        if (
+            len(issue["sourceIds"]) != len(set(issue["sourceIds"]))
+            or not set(issue["sourceIds"]) <= bound.keys()
+        ):
+            invalid(f"issues.{index}.sourceIds", "issue_source_not_read_or_duplicate")
+            issue["sourceIds"] = []
     if result["approved"] and (result["issues"] or not all_supported):
-        raise CitationError("Research approval contradicts its independent assessments")
+        invalid("approved", "approval_contradicts_assessments")
+    if binding_errors:
+        result["bindingErrors"] = binding_errors
+        result["approved"] = False
     if candidate.get("needsReview"):
         result["approved"] = False
         result["issues"] = [

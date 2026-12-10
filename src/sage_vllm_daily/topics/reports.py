@@ -554,6 +554,13 @@ dd{margin:.15rem 0 .8rem}
 @page{size:A4;margin:20mm}
 @media print{body{max-width:none;margin:0;padding:0;font-size:10pt}nav{display:none}h2,h3,dt{break-after:avoid}a{color:inherit}.pr-entry{border-left:0;padding-left:0}}
 """
+    research_sections = list(reader_research_sections(report))
+    anchors = (
+        (["abstract"] if report.get("abstract") else [])
+        + (["research-questions"] if report.get("researchQuestions") else [])
+        + [f"section-{index}" for index in range(1, len(report.get("sections", [])) + 1)]
+        + (["taxonomy"] if report.get("taxonomy") else [])
+    )
     chunks = [
         '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">',
         '<meta name="viewport" content="width=device-width,initial-scale=1">',
@@ -564,11 +571,16 @@ dd{margin:.15rem 0 .8rem}
         "</aside>",
         p(reader_metadata(report), "meta"),
         p("原始问题：" + report.get("query", ""), "meta"),
-        '<nav aria-label="调研报告目录"><a href="#pull-requests">PR 进展</a>',
+        '<nav aria-label="调研报告目录">',
+        *(
+            f'<a href="#{anchor}">{escape(heading)}</a>'
+            for anchor, (heading, _) in zip(anchors, research_sections, strict=True)
+        ),
+        '<a href="#pull-requests">PR 进展</a>',
         '<a href="#papers">相关论文</a><a href="#gaps">Research Gap</a></nav>',
     ]
-    for heading, rows in reader_research_sections(report):
-        chunks.append(f"<section><h2>{escape(heading)}</h2>")
+    for anchor, (heading, rows) in zip(anchors, research_sections, strict=True):
+        chunks.append(f'<section id="{anchor}"><h2>{escape(heading)}</h2>')
         for text, ids in rows:
             chunks.extend([p(text), evidence_links(ids)])
         chunks.append("</section>")

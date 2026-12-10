@@ -554,7 +554,10 @@ def capped_pr_reading_report(*, include_read_pr=True):
     selected = evidence_reading._select_sources(
         report["papers"], report["pullRequests"], report["queryPlan"], []
     )
-    assert [row["id"] for row in selected] == [paper["id"], *[f"pr-audit-{i}" for i in range(5)]]
+    assert [row["id"] for row in selected] == [paper["id"], *[f"pr-audit-{i}" for i in range(6)]]
+    # Freeze a historically saved six-source receipt for the compatibility
+    # checks below; new independent PR quotas can read the sixth PR too.
+    selected = selected[:6]
     report["evidenceReadings"] = [fixture.reading(row) for row in selected]
     assert (
         validate_excerpt_bindings(

@@ -108,7 +108,9 @@ def bounded_pdf_pages(body, *, deadline, max_bytes=8_000_000, max_pages=200):
         return saved["result"]
 
 
-def parse_fixed_version_source(body, *, arxiv_id, version, title, format, deadline):
+def parse_fixed_version_source(
+    body, *, arxiv_id, version, title, format, deadline, title_normalizer=None
+):
     """Replay all readable sections/tables or physical pages, never the network."""
     base, suffix = _identity(arxiv_id, version)
     if not suffix or format not in {"html", "pdf"}:
@@ -126,6 +128,8 @@ def parse_fixed_version_source(body, *, arxiv_id, version, title, format, deadli
             raise ArxivError("invalid_html") from None
         parser = {"parser": FIXED_HTML_PARSER, "parser_version": "1"}
         headings = [_text(node) for node in root.walk() if node.tag == "h1"]
+        if title_normalizer is not None and not headings:
+            headings = [_text(node) for node in root.walk() if node.tag == "title"]
         declared = re.findall(r"arXiv:\s*(" + re.escape(base) + r"v[1-9]\d*)", visible)
         if declared and set(declared) != {base + suffix}:
             raise ArxivSourceIntegrityError("paper_screen_source_version")
@@ -140,15 +144,24 @@ def parse_fixed_version_source(body, *, arxiv_id, version, title, format, deadli
     # The title's rendered spacing is an identity check, never citation normalization.
     from sage_vllm_daily.orchestration.source_review import _fulltext_title
 
+    normalize = title_normalizer or _fulltext_title
     metadata_title = parser.get("metadata_title", "").strip()
+    # The topic reader may normalize typography, but a body/reference mention
+    # of the requested title is never a PDF identity check. Use page one only.
+    title_page = (
+        next(iter(pages.values()), "")[:1800] if format == "pdf" and title_normalizer else visible
+    )
+    title_present = (
+        (normalize(title_page) + " ").startswith(normalize(title) + " ")
+        if title_normalizer
+        else normalize(title) in normalize(visible)
+    )
     if (
-        format == "html"
-        and not any(_fulltext_title(title) == _fulltext_title(heading) for heading in headings)
+        format == "html" and not any(normalize(title) == normalize(heading) for heading in headings)
     ) or (
         format == "pdf"
         and (
-            _fulltext_title(title) not in _fulltext_title(visible)
-            or (metadata_title and _fulltext_title(metadata_title) != _fulltext_title(title))
+            not title_present or (metadata_title and normalize(metadata_title) != normalize(title))
         )
     ):
         raise ArxivSourceIntegrityError("paper_screen_fulltext_title_mismatch")
@@ -158,7 +171,15 @@ def parse_fixed_version_source(body, *, arxiv_id, version, title, format, deadli
 
 
 def fetch_fixed_version_sources(
-    arxiv_id, version, title, *, deadline, max_requests=6, client=None, pacer=None
+    arxiv_id,
+    version,
+    title,
+    *,
+    deadline,
+    max_requests=6,
+    client=None,
+    pacer=None,
+    title_normalizer=None,
 ):
     """Acquire exact-version HTML, then PDF, retaining real receipts for every send."""
     base, suffix = _identity(arxiv_id, version)
@@ -275,6 +296,7 @@ def fetch_fixed_version_sources(
                             title=title,
                             format=format,
                             deadline=deadline,
+                            title_normalizer=title_normalizer,
                         )
                         receipt["parser_version"] = parser["parser_version"]
                         documents[-1]["parser"] = parser

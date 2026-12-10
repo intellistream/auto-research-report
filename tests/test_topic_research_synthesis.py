@@ -461,7 +461,7 @@ def test_numeric_support_comes_from_read_text_and_unicode_slices_are_exact():
 @pytest.mark.parametrize(
     "corruption", ["question", "requirement", "source", "section", "contradiction"]
 )
-def test_independent_review_hard_rejects_unbound_or_contradictory_receipts(corruption):
+def test_independent_review_isolates_unbound_or_contradictory_receipts(corruption):
     plan = query_plan.build_query_plan(PUBLIC_QUERY).model_dump()
     paper = {"id": PAPER_ID, "summary": SUMMARY}
     pr = {"id": PR_ID, "summary": "Buffer handoff.", "repository": "vllm-project/vllm"}
@@ -482,10 +482,13 @@ def test_independent_review_hard_rejects_unbound_or_contradictory_receipts(corru
         transport=httpx.MockTransport(lambda request: response(receipt)),
         api_key="public-fixture-key",
     ) as client:
-        with pytest.raises(CitationError):
-            research_synthesis.review_research(
-                plan, candidate, [reading(paper), reading(pr)], [paper], [pr], client, Deadline()
-            )
+        result = research_synthesis.review_research(
+            plan, candidate, [reading(paper), reading(pr)], [paper], [pr], client, Deadline()
+        )
+    assert not result["approved"] and result["status"] == "needs_revision"
+    assert result["bindingErrors"]
+    assert len(result["questionAssessments"]) == len(plan["questions"])
+    assert len(result["requirementAssessments"]) == len(plan["requestedOutputs"])
 
 
 def test_moe_offloading_acl_graph_replay_preserves_unknown_compatibility():
@@ -749,11 +752,11 @@ def test_reading_selection_is_representative_and_bounded_in_small_batches():
         records = read_evidence(
             papers, prs, query_plan.build_query_plan(PUBLIC_QUERY).model_dump(), client, Deadline()
         )
-    assert len(records) == 6 and len(calls) == 2
+    assert len(records) == 12 and len(calls) == 4
     assert all(len(call["sources"]) <= 3 for call in calls)
-    assert len({source["id"] for call in calls for source in call["sources"]}) == 6
+    assert len({source["id"] for call in calls for source in call["sources"]}) == 12
     assert {row.get("track") for row in calls[0]["sources"]} >= {"recent", "background"}
-    assert any(row.get("repository") for row in calls[0]["sources"])
+    assert sum(bool(row.get("repository")) for call in calls for row in call["sources"]) == 6
 
 
 def test_deadline_during_reading_retains_collected_sources(monkeypatch):

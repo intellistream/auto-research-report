@@ -28,6 +28,7 @@ _REASONS = {
     "budget_exhausted": "本次研究已达到预算或时间上限，不能视为完整完成。",
     "source_unavailable": "检索来源失败，尚未形成可核查的研究结论。",
     "model_unavailable": "综合或审阅未完成，尚不能确认研究结论。",
+    "local_repair_limited": "局部修补受限；研究正文已生成并保留，撤回的局部结果仍需复核。",
     "evidence_binding_failed": "模型返回的证据未通过本地原文绑定校验，不能用于研究结论。",
     "synthesis_skipped_no_verified_evidence": "没有可验证的已读证据，正文综合未发起。",
     "local_claims_need_review": "局部结果或引文待复核；失效引用已隔离，正文保留供审阅，未核实内容不能作为结论。",
@@ -35,6 +36,7 @@ _REASONS = {
 # Consumers retain only the first eight issues. Keep causes ahead of symptoms.
 _REASON_PRIORITY = (
     "model_unavailable",
+    "local_repair_limited",
     "evidence_binding_failed",
     "synthesis_skipped_no_verified_evidence",
     "no_papers_read",
@@ -385,8 +387,10 @@ def evaluate_research_quality(report: dict, *, requires_papers: bool = True) -> 
     )
     # A successful schema receipt and a local citation failure are different
     # events. Preserve real failed calls even if evidence binding also failed.
-    model_failed |= any(
-        row.get("status")
+    failed_calls = [
+        row
+        for row in [*process.get("modelCalls", []), *process.get("modelAttempts", [])]
+        if row.get("status")
         in {
             "failed",
             "error",
@@ -396,12 +400,21 @@ def evaluate_research_quality(report: dict, *, requires_papers: bool = True) -> 
             "remote_protocol_error",
             "transport_error",
         }
-        for row in [*process.get("modelCalls", []), *process.get("modelAttempts", [])]
-    )
+    ]
     model_failed |= any(
         row.get("reasonCode") == "evidence_reading_model_unavailable"
         for row in report.get("evidenceReadings", [])
     )
+    local_repair_only = (
+        body
+        and bool(failed_calls)
+        and all(
+            (row.get("stage") or row.get("card_id")) == "topic-research-local-repair"
+            for row in failed_calls
+        )
+        and not model_failed
+    )
+    model_failed |= bool(failed_calls)
     if binding_failed:
         fail("verified_evidence", "evidence_binding_failed")
     if skipped:
@@ -415,7 +428,10 @@ def evaluate_research_quality(report: dict, *, requires_papers: bool = True) -> 
     if source_failed:
         reasons.append("source_unavailable")
     if model_failed:
-        fail("research_synthesis", "model_unavailable")
+        fail(
+            "research_synthesis",
+            "local_repair_limited" if local_repair_only else "model_unavailable",
+        )
 
     hard_failure = not body or not direct or (requires_papers and not papers)
     if body and missing:

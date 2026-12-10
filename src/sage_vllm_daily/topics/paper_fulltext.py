@@ -2,6 +2,7 @@
 
 import re
 import time
+import unicodedata
 
 from sage_vllm_daily.lookup.arxiv import (
     ArxivError,
@@ -9,7 +10,7 @@ from sage_vllm_daily.lookup.arxiv import (
     fetch_fixed_version_sources,
 )
 
-FULLTEXT_SECONDS = 60
+FULLTEXT_SECONDS = 90
 PAPER_SECONDS = 10
 FULLTEXT_CHARS = 24000
 CORE_SECTION = re.compile(
@@ -18,16 +19,33 @@ CORE_SECTION = re.compile(
 )
 
 
+def normalize_paper_title(value):
+    """Normalize typography only; ordered words and every number stay binding."""
+    value = unicodedata.normalize("NFKC", value).casefold()
+    value = re.sub(
+        r"^\s*\[?(?:arxiv:\s*)?\d{4}\.\d{4,5}(?:v\d+)?\]?\s*"
+        r"(?:\[[a-z.\-]+\]\s*)?(?:\d{1,2}\s+[a-z]{3}\s+\d{4}\s*)?[:\-]?\s*",
+        "",
+        value,
+    )
+    value = re.sub(r"\\(?:textsc|textbf|textrm|mathrm|mathcal)\{([^{}]+)\}", r"\1", value)
+    value = re.sub(r"\$\^\{?([a-z0-9]+)\}?\$", r"\1", value)
+    value = re.sub(r"\^\{?([a-z0-9]+)\}?", r"\1", value)
+    return " ".join(re.findall(r"[^\W_]+|[+#*=<>]", value))
+
+
 def acquire_paper_fulltext(papers, client, deadline, *, progress=None):
-    """Read at most six selected papers; one failure cannot discard its peers.
+    """Read at most ten candidate papers; one failure cannot discard its peers.
 
     The existing fixed-version reader supplies HTML with PDF fallback, identity
     checks, byte caps and a killed/reaped PDF parser subprocess. Acquisition has
-    its own 12-request cap and leaves time for synthesis/review.
+    its own 20-request cap and leaves time for synthesis/review. Four reserve
+    papers allow acquisition or reading downgrades to be replaced offline.
     """
     expires = min(time.monotonic() + FULLTEXT_SECONDS, deadline.expires - 30)
-    requests_left = 12
-    for paper in papers[:6]:
+    requests_left = 20
+    candidates = [paper for paper in papers if not paper.get("repository")]
+    for paper in candidates[:10]:
         if paper.get("repository"):
             continue
         if progress:
@@ -52,6 +70,7 @@ def acquire_paper_fulltext(papers, client, deadline, *, progress=None):
                 deadline=min(expires, time.monotonic() + PAPER_SECONDS),
                 max_requests=min(2, requests_left),
                 client=client,
+                title_normalizer=normalize_paper_title,
             )
         except ArxivSourceIntegrityError as error:
             acquired = getattr(error, "acquired", {})
