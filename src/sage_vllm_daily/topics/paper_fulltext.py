@@ -31,7 +31,10 @@ def normalize_paper_title(value):
     value = re.sub(r"\\(?:textsc|textbf|textrm|mathrm|mathcal)\{([^{}]+)\}", r"\1", value)
     value = re.sub(r"\$\^\{?([a-z0-9]+)\}?\$", r"\1", value)
     value = re.sub(r"\^\{?([a-z0-9]+)\}?", r"\1", value)
-    return " ".join(re.findall(r"[^\W_]+|[+#*=<>]", value))
+    # A numeric decimal/version separator is not interchangeable with a
+    # numeric range. Non-numeric GPU--CPU typography still separates words.
+    value = re.sub(r"(?<=\d)[\-\u2010-\u2015\u2212]+(?=\d)", "-", value)
+    return " ".join(re.findall(r"[^\W_]+|(?<=\d)[.\-](?=\d)|[+#*=<>]", value))
 
 
 def acquire_paper_fulltext(papers, client, deadline, *, progress=None):

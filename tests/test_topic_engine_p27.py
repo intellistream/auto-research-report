@@ -95,7 +95,10 @@ def test_r3_reconstructed_claim_isolation_keeps_complete_clauses(text, claims, r
     result = retained["abstract"]
     assert_intact(result)
     assert not any(part in result for part in removed)
-    assert "待人工复核" in result and len(retained["needsReview"]) == len(claims)
+    numeric_warnings = [
+        row for row in retained["needsReview"] if row["reasonCode"] == "numeric_binding_unverified"
+    ]
+    assert "待人工复核" in result and len(numeric_warnings) == len(claims)
     assert text.split("。")[-2] in result or "其他平台仍需单独核查。" in result
 
 

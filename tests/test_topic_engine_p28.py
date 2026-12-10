@@ -646,24 +646,18 @@ def test_title_latex_superscript_prefix_and_dash_normalization(metadata, rendere
     )
 
 
-@pytest.mark.parametrize("format", ["html", "pdf"])
-def test_title_metadata_fallback_and_pdf_prefix_with_arxiv_header(format, monkeypatch):
+def test_pdf_prefix_with_arxiv_header(monkeypatch):
     title = "KVLearn: Learning KV Cache Retention"
     stamp = "arXiv: 2610.28637v1 [cs.DC] 10 Dec 2026"
-    if format == "html":
-        body = f"<title>[2610.28637] {title.upper()}</title>{stamp}<section id='S1'><h2>Method</h2>Original evidence.</section>".encode()
-    else:
-        body = b"PDF fixture"
-        first = stamp + " " + title.upper() + " Abstract. Original evidence."
-        monkeypatch.setattr(
-            arxiv, "bounded_pdf_pages", lambda *a, **k: (first, {"page=1": first}, {})
-        )
+    body = b"PDF fixture"
+    first = stamp + " " + title.upper() + " Abstract. Original evidence."
+    monkeypatch.setattr(arxiv, "bounded_pdf_pages", lambda *a, **k: (first, {"page=1": first}, {}))
     items, _ = arxiv.parse_fixed_version_source(
         body,
         arxiv_id="2610.28637",
         version="v1",
         title=title,
-        format=format,
+        format="pdf",
         deadline=time.monotonic() + 20,
         title_normalizer=paper_fulltext.normalize_paper_title,
     )

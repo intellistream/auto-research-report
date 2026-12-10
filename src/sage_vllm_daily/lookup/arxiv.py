@@ -118,6 +118,12 @@ def parse_fixed_version_source(
     url = f"https://arxiv.org/{format}/{base}{suffix}"
     if len(body) > 8_000_000 or time.monotonic() >= deadline:
         raise ArxivBudgetExceeded("source_parse_budget")
+    from sage_vllm_daily.orchestration.source_review import _fulltext_title
+
+    normalize = title_normalizer or _fulltext_title
+    expected_title = normalize(title)
+    if not expected_title.strip():
+        raise ArxivSourceIntegrityError("paper_screen_fulltext_title_mismatch")
     if format == "html":
         try:
             root = _HTML(body.decode("utf-8")).root
@@ -128,8 +134,8 @@ def parse_fixed_version_source(
             raise ArxivError("invalid_html") from None
         parser = {"parser": FIXED_HTML_PARSER, "parser_version": "1"}
         headings = [_text(node) for node in root.walk() if node.tag == "h1"]
-        if title_normalizer is not None and not headings:
-            headings = [_text(node) for node in root.walk() if node.tag == "title"]
+        # Head metadata can be copied onto an unrelated page. A body document
+        # heading is required, including for the topic typography policy.
         declared = re.findall(r"arXiv:\s*(" + re.escape(base) + r"v[1-9]\d*)", visible)
         if declared and set(declared) != {base + suffix}:
             raise ArxivSourceIntegrityError("paper_screen_source_version")
@@ -142,9 +148,6 @@ def parse_fixed_version_source(
     if not stamps or set(stamps) != {base + suffix}:
         raise ArxivSourceIntegrityError("paper_screen_source_version")
     # The title's rendered spacing is an identity check, never citation normalization.
-    from sage_vllm_daily.orchestration.source_review import _fulltext_title
-
-    normalize = title_normalizer or _fulltext_title
     metadata_title = parser.get("metadata_title", "").strip()
     # The topic reader may normalize typography, but a body/reference mention
     # of the requested title is never a PDF identity check. Use page one only.
@@ -152,17 +155,15 @@ def parse_fixed_version_source(
         next(iter(pages.values()), "")[:1800] if format == "pdf" and title_normalizer else visible
     )
     title_present = (
-        (normalize(title_page) + " ").startswith(normalize(title) + " ")
+        (normalize(title_page) + " ").startswith(expected_title + " ")
         if title_normalizer
-        else normalize(title) in normalize(visible)
+        else expected_title in normalize(visible)
     )
     if (
-        format == "html" and not any(normalize(title) == normalize(heading) for heading in headings)
+        format == "html" and not any(expected_title == normalize(heading) for heading in headings)
     ) or (
         format == "pdf"
-        and (
-            not title_present or (metadata_title and normalize(metadata_title) != normalize(title))
-        )
+        and (not title_present or (metadata_title and normalize(metadata_title) != expected_title))
     ):
         raise ArxivSourceIntegrityError("paper_screen_fulltext_title_mismatch")
     if time.monotonic() >= deadline:

@@ -95,7 +95,11 @@ class ResearchBody(StrictResult):
 class LocalWarning(StrictResult):
     path: Text
     reasonCode: Literal[
-        "numeric_binding_unverified", "citation_binding_unverified", "required_output_unverified"
+        "numeric_binding_unverified",
+        "citation_binding_unverified",
+        "required_output_unverified",
+        "semantic_fragment_unverified",
+        "semantic_binding_unverified",
     ] = "numeric_binding_unverified"
     sourceIds: list[Text] = Field(max_length=6)
     sourceId: str = ""
@@ -743,9 +747,48 @@ def _check_repair_preserves_sentences(body, repair, warnings):
             raise HarnessError("Local repair removed or changed an untouched sentence")
 
 
-def _orphaned_sentence(text, *, previous=""):
+_PREDICATE = re.compile(
+    r"提高|提升|增加|降低|减少|下降|上升|改善|退化|恶化|保持|保留|支持|需要|避免|导致|"
+    r"限制|采用|采取|执行|完成|成立|有效|无效|不变|开启|关闭|固定|是|为|有|"
+    r"\b(?:improves?|reduces?|increases?|decreases?|remains?|supports?|is|are)\b",
+    re.I,
+)
+_TRUNCATED_END = re.compile(r"(?:仍(?:然)?|依然|仍将|将会|还会|可以|能够|必须|应当|应该)$")
+_BARE_SUBJECT = r"(?:上述|前述|这些|该|本次|这)?(?:两项|三项|\d+项)?(?:指标|结果|方法|方案|机制|系统|模型|实验|吞吐量|延迟|时延)"
+
+
+def _truncated_end(text):
+    # 会/需要/可能 also occur in complete nouns such as 机会/部署需要.
+    # Treat them as auxiliaries only after an explicit subject or scope.
+    return bool(
+        _TRUNCATED_END.search(text)
+        or re.search(
+            rf"(?:{_BARE_SUBJECT}|在[^，,：:；;。]+(?:上|中|下|内|时|后))"
+            r"(?:仍然?|依然|还)?(?:将|会|需要|可能)$",
+            text,
+        )
+    )
+
+
+def _last_sentence(text):
+    for start, end, _ in reversed(list(_text_spans(text))):
+        if sentence := text[start:end].strip():
+            return sentence
+    return ""
+
+
+def _condition_context(text):
+    last = _last_sentence(text)
+    return bool(
+        re.match(r"(?:若|如果|只要|仅当|在)", last)
+        and _PREDICATE.search(last)
+        and not _truncated_end(last)
+    )
+
+
+def _orphaned_sentence(text, *, previous="", following=""):
     """Recognize dependent remnants; never invent the missing assertion."""
-    text = text.strip(" ，,；;。.!！?？\n")
+    text = text.strip(" ，,；;。.!！?？：:\n")
     if not text or text in {"待人工复核", "待核"}:
         return True
     numeric_antecedent = bool(_metrics(previous) and _numbers(previous, measurements=True))
@@ -754,8 +797,14 @@ def _orphaned_sentence(text, *, previous=""):
         text,
     ):
         return True
-    if re.match(r"(?:是本次|是该|则)", text) or (
-        not previous.strip() and re.match(r"(?:并|却|则|或|但)", text)
+    connective = re.match(r"^(?:并且|但是|或者|并|却|则|或|但)", text)
+    if re.match(r"(?:是本次|是该)", text) or (not previous.strip() and connective):
+        return True
+    if (
+        connective
+        and previous.strip()
+        and _orphaned_sentence(previous)
+        and not _condition_context(previous)
     ):
         return True
     if re.match(r"(?:但|并|却).*这些层", text) and not re.search(
@@ -767,11 +816,44 @@ def _orphaned_sentence(text, *, previous=""):
         "",
         text,
     )
-    if re.search(r"(?:若|如果)[^，,]*$", core) and not re.search(r"则|那么", core):
+    if connective:
+        core = core[connective.end() :].strip()
+    if not core:
         return True
+    if re.fullmatch(
+        r"(?:(?:此外|另外|同时|然而|因此)[，,\s]*)*"
+        r"(?:(?:实验|研究|评估|测试|数据)?(?:结果)?(?:表明|显示|指出|证明)|"
+        r"(?:PR\s*)?作者(?:报告|称|指出)|摘要(?:报告|指出))[，,：:\s]*",
+        core,
+    ):
+        return True
+    if _truncated_end(core):
+        return True
+    if re.fullmatch(rf"{_BARE_SUBJECT}在[^，,：:；;。]+(?:上|中|下|内|时)", core) or (
+        connective and re.fullmatch(_BARE_SUBJECT, core)
+    ):
+        return True
+    # A prohibition introduced by "则" still needs its governing condition;
+    # a preceding unrelated observation cannot supply the missing premise.
+    if re.match(r"^则(?:不得|不能|不应)(?:宣称|声称|断言)", text):
+        premise = _last_sentence(previous)
+        if not _condition_context(previous) and not re.search(
+            r"尚无|没有|缺少|未见|证据不足|未(?:经)?[^。；]{0,20}(?:验证|复现)", premise
+        ):
+            return True
+    if re.search(r"(?:若|如果)[^，,]*$", core) and not re.search(r"则|那么", core):
+        return not (
+            following.startswith("则")
+            and _condition_context(core)
+            and not _orphaned_sentence(following, previous=core)
+        )
     condition = r"(?:在.+(?:中|下|时|上)|.+(?:场景|部署|流量|负载)(?:中|下)|[^，,]+后)"
     if re.fullmatch(condition, core):
-        return True
+        return not (
+            following.startswith("则")
+            and _condition_context(core)
+            and not _orphaned_sentence(following, previous=core)
+        )
     if re.match(condition + r"[，,]\s*(?:并|却|则|或|但|具体取决于)", core):
         return True
     return False
@@ -790,8 +872,26 @@ def _retain_draft(body, warnings):
         claims = [row.get("claim") or row["context"] for row in failures]
         retained = []
         antecedent = ""
-        for start, end, stop in _text_spans(text):
+        spans = list(_text_spans(text))
+
+        def record_fragment(original):
+            diagnostic = {
+                "path": path,
+                "field": path,
+                "sourceIds": failures[0].get("sourceIds", []),
+                "reasonCode": "semantic_fragment_unverified",
+                "claim": original,
+                "reason": "dependent_or_incomplete_sentence_removed",
+            }
+            if diagnostic not in diagnostics:
+                diagnostics.append(diagnostic)
+
+        for ordinal, (start, end, stop) in enumerate(spans):
             sentence = text[start:end]
+            if not sentence.strip():
+                if text[start:stop].isspace():
+                    retained.append(text[start:stop])
+                continue  # Formatting does not withdraw the prior assertion.
             if (
                 any(
                     sentence.count(left) != sentence.count(right)
@@ -807,6 +907,7 @@ def _retain_draft(body, warnings):
                 # expression/attribution. Quarantine the damaged sentence;
                 # never guess the missing code or resurrect rejected numbers.
                 antecedent = ""
+                record_fragment(text[start:stop])
                 continue
             clauses = list(_text_spans(sentence, clauses=True))
             rejected = {
@@ -815,10 +916,19 @@ def _retain_draft(body, warnings):
                 if any(claim in sentence[lo:hi] for claim in claims)
             }
             if not rejected:
-                if not _orphaned_sentence(sentence, previous=antecedent):
+                following = next(
+                    (
+                        text[lo:hi].strip()
+                        for lo, hi, _ in spans[ordinal + 1 :]
+                        if text[lo:hi].strip()
+                    ),
+                    "",
+                )
+                if not _orphaned_sentence(sentence, previous=antecedent, following=following):
                     retained.append(text[start:stop])
                     antecedent += text[start:stop]
                 else:
+                    record_fragment(text[start:stop])
                     antecedent = ""
                 continue
             # A condition or attribution is not a standalone assertion after
@@ -847,6 +957,8 @@ def _retain_draft(body, warnings):
                 remainder = separator.join(pieces)
                 if not _orphaned_sentence(remainder, previous=""):
                     retained.append(remainder + text[end:stop])
+                else:
+                    record_fragment(text[start:stop])
             # A deleted assertion cannot provide the antecedent of the next
             # "并/却/该数字" sentence, even if earlier background remains.
             antecedent = ""
@@ -855,7 +967,7 @@ def _retain_draft(body, warnings):
         # label into a formula, identifier or dependent phrase.
         cleaned = re.sub(r"待人工复核[。；，,;\s]*", "", cleaned)
         cleaned = re.sub(r"[，,；;]+\s*([。！？!?])", r"\1", cleaned)
-        cleaned = re.sub(r"[，,；;]{2,}", "；", cleaned).strip("，,；; \n")
+        cleaned = re.sub(r"[，,；;]{2,}", "；", cleaned).strip().strip("，,；;").strip()
         # Substantive prose carries no repeated inline labels. The checklist
         # holds each withdrawn claim. Empty fields need a placeholder, and
         # the abstract carries one notice for the whole retained draft.
@@ -866,6 +978,50 @@ def _retain_draft(body, warnings):
         marker = next(item for item in (marker, "待核。", "") if len(item) <= available)
         _set_text(body, path, cleaned + marker)
     body["needsReview"] = diagnostics
+    return body
+
+
+def _retain_unresolved_semantic_warnings(body, previous):
+    """Only carry semantic concerns still attached to this version's text.
+
+    Numeric, citation and required-output checks are recomputed. A local
+    semantic concern cannot be cleared merely by rerunning those other gates.
+    """
+    for warning in (previous or {}).get("needsReview", []):
+        if warning.get("reasonCode") not in {
+            "semantic_binding_unverified",
+            "semantic_fragment_unverified",
+        }:
+            continue
+        try:
+            current = _get_text(body, warning["path"])
+            old = _get_text(previous, warning["path"])
+        except (KeyError, IndexError, TypeError, ValueError):
+            continue
+        if not isinstance(current, str) or not current.strip():
+            continue
+        claim_present = bool(warning.get("claim") and warning["claim"] in current)
+        if warning["reasonCode"] == "semantic_fragment_unverified" and not claim_present:
+            continue  # A quarantined fragment has actually been withdrawn.
+        if current != old and not claim_present:
+            continue
+        updated = deepcopy(warning)
+        parts = warning["path"].split(".")
+        ids = (
+            body["abstractSourceIds"]
+            if parts == ["abstract"]
+            else (
+                body[parts[0]][int(parts[1])]["sourceIds"]
+                if parts[0] in {"sections", "taxonomy", "gaps"} and len(parts) > 1
+                else []
+            )
+        )
+        updated["sourceIds"] = ids.copy()
+        for key in ("sourceId", "matchedSourceId"):
+            if updated.get(key) not in ids:
+                updated[key] = ""
+        if updated not in body.setdefault("needsReview", []):
+            body["needsReview"].append(updated)
     return body
 
 
@@ -1081,6 +1237,7 @@ def synthesize_research(
     # A revision has just been checked against the same evidence. Its current
     # warnings belong to these paths; previous-version offsets are not receipts
     # about this body and must not be merged back into the active checklist.
+    body = _retain_unresolved_semantic_warnings(body, previous)
     validate_research_bindings(body, readings, papers, pull_requests, allow_local=True)
     return body
 
