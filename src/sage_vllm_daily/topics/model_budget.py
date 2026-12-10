@@ -1,8 +1,9 @@
 """Per-query attempts and opt-in stage routing on the caller's transport."""
 
+import json
 import time
 
-from sage_vllm_daily.agents.harness import BudgetExceeded, HarnessError
+from sage_vllm_daily.agents.harness import BudgetExceeded, HarnessError, ModelTransportError
 
 READING_STAGE_TOKENS = 320000
 
@@ -58,7 +59,35 @@ class CountedModel:
     def __getattr__(self, name):
         return getattr(self.client, name)
 
-    def complete(self, role, messages, budget, **kwargs):
+    def complete(self, role, messages, budget, *, retry_transport=True, **kwargs):
+        for attempt in range(2):
+            try:
+                return self._complete(role, messages, budget, **kwargs)
+            except ModelTransportError:
+                delay = 0.25
+                output = (
+                    self.stage_policy.route(research_stage(budget.card_id)).max_tokens
+                    if self.stage_policy
+                    else self.client.config.max_tokens
+                )
+                # Leave room for both the unknown first response and a retry.
+                # Bytes conservatively bound the input estimate; usage remains
+                # unknown in the trace, never invented as a measured zero.
+                reserve = 2 * (len(json.dumps(messages, ensure_ascii=False).encode()) + output)
+                remaining = min(budget.remaining_seconds, self.deadline.remaining)
+                if kwargs.get("deadline") is not None:
+                    remaining = min(remaining, kwargs["deadline"] - time.monotonic())
+                if (
+                    attempt
+                    or not retry_transport
+                    or remaining <= delay + 1
+                    or budget.max_tokens - budget.tokens < reserve
+                    or len(self.attempts) >= self.max_attempts
+                ):
+                    raise
+                time.sleep(delay)
+
+    def _complete(self, role, messages, budget, **kwargs):
         if self.progress:
             self.progress()
         self.deadline.check()
@@ -111,6 +140,9 @@ class CountedModel:
             if kwargs.get("deadline") is not None:
                 request_deadline = min(request_deadline, kwargs["deadline"])
             kwargs["deadline"] = request_deadline
+            if isinstance(self.client, CountedModel):
+                # Job and query wrappers share one transport retry allowance.
+                kwargs["retry_transport"] = False
             result = self.client.complete(role, messages, budget, **kwargs)
             record["status"] = "complete"
             return result
@@ -118,6 +150,9 @@ class CountedModel:
             # A card's tokens/timeout do not exhaust this query's attempts or
             # deadline. Retain the local failure and let later stages proceed.
             record.update(status="budget_exhausted", resource=error.resource)
+            raise
+        except ModelTransportError as error:
+            record.update(status=error.code, usage_unknown=True)
             raise
         finally:
             if self.progress:

@@ -41,6 +41,7 @@ from .query_plan import (
     build_zero_paper_fallback_queries,
     compile_arxiv_query,
     compile_github_queries,
+    ensure_mechanism_recall,
     github_core_term,
     has_inference_system_intent,
     matches_mechanism,
@@ -53,7 +54,7 @@ from .query_plan import (
 # Preserve the public prompt import after moving planning into query_plan.
 from .query_plan import PLAN_PROMPT as PLAN_PROMPT
 from .report_title import fallback_short_title, generate_short_title
-from .reports import digest
+from .reports import digest, reader_markdown_text
 from .research_synthesis import isolate_research_citations, review_research, synthesize_research
 from .verification import (
     MAX_SUPPLEMENT_ROUNDS,
@@ -400,6 +401,53 @@ def _paper_relevance(row, plan):
     question = plan.originalQuery + " " + " ".join(term for group in concepts for term in group)
     system_question = has_inference_system_intent(plan)
     topic = short_topic_term(plan).casefold()
+    subject = re.sub(r"[\u2010-\u2015]", "-", " ".join(title.split()))
+    subject = re.sub(r"\btraining[ -]free\b", "", subject, flags=re.I)
+    subject = re.sub(
+        r"\bpost[ -]?training\s+(?:(?:model|weight[ -]only)\s+)?quantization\b",
+        "quantization",
+        subject,
+        flags=re.I,
+    )
+    # Auxiliary methods and comparators do not change the optimization target.
+    target = re.split(
+        r"\b(?:against|versus|baselines?|guided by|evidence from|with|using|via|by|from)\b",
+        subject,
+        maxsplit=1,
+        flags=re.I,
+    )[0]
+    # Auxiliary measurements are not a second optimization target.
+    target = re.sub(
+        r"\b(?:inference|serving)\s+(?:(?:kernel|runtime|performance|inference|serving)\s+)?"
+        r"(?:profiling|profiles?|telemetry|evidence|traces?|benchmark(?:s|ing)?|"
+        r"evaluations?|metrics?|logs?|measurements?)\b",
+        "",
+        target,
+        flags=re.I,
+    )
+    training = r"(?:pre[ -]?training|post[ -]?training|fine[ -]?tuning|training)"
+    inference = r"(?:inference|serving|decoding|prefill|batching|kv[ -]cache)"
+    training_subject = re.search(rf"\b{training}\b", subject, re.I)
+    training_target = re.search(rf"\b{training}\b", target, re.I)
+    inference_target = re.search(rf"\b{inference}\b", target, re.I)
+    # Explicit co-targets preserve real joint serving. A training target plus
+    # an arbitrary occurrence of "inference" is not enough to establish this.
+    qualifiers = r"(?:(?:LLM|VLM|GPU|NPU|online|offline)\s+){0,2}"
+    joint_target = re.search(
+        rf"\b{training}(?:\s+(?:jobs|workloads|tasks))?\s*(?:and|&|/|[-–—])\s*{qualifiers}{inference}\b|"
+        rf"\b{inference}(?:\s+(?:jobs|workloads|tasks|requests))?\s*(?:and|&|/|[-–—])\s*{qualifiers}{training}\b",
+        target,
+        re.I,
+    )
+    training_objective = re.search(
+        r"\b(?:we\s+(?:study|propose|optimize)|to\s+improve)[^.]{0,120}"
+        r"\b(?:training efficiency|pretraining|training optimization)\b",
+        row.get("abstract", row.get("summary", "")),
+        re.I,
+    )
+    if system_question and (training_subject or training_objective):
+        if (training_target and not joint_target) or not inference_target:
+            return 0
     domain_conflict = re.search(
         r"\b(?:kinematic\w*|retarget\w*|robot\w*|grasp\w*|dexterous|motion[ -]capture|"
         r"humanoid\w*|vision[ -]language[ -]action|vla|motion\s+diffusion|"
@@ -536,9 +584,11 @@ def _rank_papers(rows, plan):
 def _safe_model_metadata(call):
     """Copy only protocol enums and numeric counters, never arbitrary model text."""
     result = {}
+    if call.get("usage_unknown") is True:
+        result["usage_unknown"] = True
     for key in ("prompt_tokens", "completion_tokens", "reasoning_tokens"):
         value = call.get(key)
-        if type(value) is int and value >= 0:
+        if type(value) is int and value >= 0 and not call.get("usage_unknown"):
             result[key] = value
     status = call.get("http_status")
     if type(status) is int and 100 <= status <= 599:
@@ -1813,12 +1863,14 @@ class _ResearchWorkflow:
         return added
 
     def _initial_search(self):
-        self.plan = build_query_plan(
-            self.original_query,
-            self.model,
-            self.deadline,
-            requires_papers=True,
-            progress=self.progress,
+        self.plan = ensure_mechanism_recall(
+            build_query_plan(
+                self.original_query,
+                self.model,
+                self.deadline,
+                requires_papers=True,
+                progress=self.progress,
+            )
         )
         terms = list(
             dict.fromkeys(term for concept in self.plan.concepts for term in concept.terms)
@@ -2398,7 +2450,7 @@ class _ResearchWorkflow:
                         "role": call["role"],
                         "status": call["status"],
                         "elapsedSeconds": round(call["elapsed_seconds"], 3),
-                        "tokens": call["tokens"],
+                        "tokens": None if call.get("usage_unknown") else call["tokens"],
                         "usageEstimated": call.get("usage_estimated", False),
                         **_safe_model_metadata(call),
                     }
@@ -2581,11 +2633,11 @@ def _pr_progress(pull_requests, synthesis, decisions=None):
             prose = {
                 "problem": "当前保留PR原始标题与作者说明，原有问题待核查。",
                 "optimization": (
-                    "作者说明摘录 " + _excerpt(source["summary"], 500)
+                    "作者说明摘录：" + _excerpt(reader_markdown_text(source["summary"]), 500)
                     if source["summary"]
                     else "公开元数据中没有可整理的优化方法说明。"
                 ),
-                "effects_and_limits": "本条仅保留作者材料，效果、实验条件和适用范围尚未完成独立核查。",
+                "effects_and_limits": "本条仅保留作者材料，未独立核验；效果、实验条件和适用范围仍待核查。",
             }
         result.append(
             {
@@ -2595,6 +2647,7 @@ def _pr_progress(pull_requests, synthesis, decisions=None):
                 or f"github:{source['repository']}#{source['number']}",
                 **{key: source[key] for key in ("title", "url", "repository", "number")},
                 **{key: prose[key] for key in PROSE_FIELDS},
+                **({"textFormat": "plain"} if source["id"] not in written else {}),
                 "evidenceLevel": source.get("evidenceLevel", "GitHub PR 元数据与作者说明"),
                 "status": "reviewed" if source["id"] in written else "metadata_only",
                 "relevance": decision["relevance"] if decision else "pending",

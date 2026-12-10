@@ -91,6 +91,14 @@ class ModelRateLimited(HarnessError):
         super().__init__("Model request failed with HTTP 429")
 
 
+class ModelTransportError(HarnessError):
+    """A request with no response/usage; never expose exception text or URLs."""
+
+    def __init__(self, code="transport_error"):
+        self.code = code
+        super().__init__(f"Model transport failed: {code}; usage unknown")
+
+
 @dataclass
 class Budget:
     card_id: str
@@ -489,6 +497,7 @@ class LLMClient:
         started = time.monotonic()
         tokens = prompt_tokens = completion_tokens = 0
         estimated = False
+        usage_unknown = False
         status = "error"
         model = payload["model"]
         headers = {
@@ -678,21 +687,39 @@ class LLMClient:
             status = "budget_exceeded"
             raise
         except httpx.HTTPError as error:
-            if self._opencode_session:
+            usage_unknown = True
+            topic_call = budget.card_id.startswith("topic-")
+            if self._opencode_session or topic_call:
                 opencode_usage["transport_error"] = type(error).__name__
-            try:
-                budget.check()
-            except BudgetExceeded:
-                status = "budget_exceeded"
-                raise
-            raise HarnessError(
-                "Model transport failed; retry the run after checking connectivity"
-            ) from None
+            if not topic_call:
+                # Daily review checkpoints depend on this exact exception
+                # type and timeout precedence. Topic retries must not change
+                # their escalation or scheduling protocol.
+                try:
+                    budget.check()
+                except BudgetExceeded:
+                    status = "budget_exceeded"
+                    raise
+                raise HarnessError(
+                    "Model transport failed; retry the run after checking connectivity"
+                ) from None
+            status = (
+                "remote_protocol_error"
+                if isinstance(error, httpx.RemoteProtocolError)
+                else "transport_error"
+            )
+            # A concurrent deadline cannot turn a broken connection into a
+            # token budget failure. Retry eligibility is a separate gate.
+            raise ModelTransportError(status) from None
         except (KeyError, IndexError, TypeError, ValueError, AttributeError) as error:
             opencode_usage["protocol_error"] = type(error).__name__
             opencode_usage["protocol_stage"] = protocol_stage
             raise HarnessError("Model output failed JSON or protocol validation") from None
         finally:
+            # Topic receipts distinguish missing usage from measured zero.
+            # Legacy daily consumers require numeric counters; keep that
+            # contract while explicitly flagging their missing usage too.
+            unknown_counters = usage_unknown and budget.card_id.startswith("topic-")
             index = self.trace.record(
                 kind="llm",
                 role=role,
@@ -701,10 +728,11 @@ class LLMClient:
                 request_hash=_hash(payload),
                 tool=None,
                 args=None,
-                tokens=tokens,
-                prompt_tokens=prompt_tokens,
-                completion_tokens=completion_tokens,
+                tokens=None if unknown_counters else tokens,
+                prompt_tokens=None if unknown_counters else prompt_tokens,
+                completion_tokens=None if unknown_counters else completion_tokens,
                 usage_estimated=estimated,
+                **({"usage_unknown": True} if usage_unknown else {}),
                 elapsed_seconds=time.monotonic() - started,
                 model=model,
                 status=status,

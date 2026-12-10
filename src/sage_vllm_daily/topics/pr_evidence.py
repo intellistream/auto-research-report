@@ -22,6 +22,26 @@ _RESULT = re.compile(
 )
 
 
+def pr_markdown_blocks(value: str) -> str:
+    """Recover block boundaries even in previously flattened author excerpts.
+
+    This is text conversion only. Raw HTML stays literal; the HTML and PDF
+    renderers must still escape the resulting text independently.
+    """
+    text = re.sub(r"(?<!\S)(#{1,6})[ \t]+", r"\n\1 ", str(value))
+    text = re.sub(r"(`{3,}|~{3,})([\w-]*)[ \t]*", r"\n\1\2\n", text)
+    # Tables may have lost their row boundaries upstream. Retain cells in
+    # source order while dropping alignment rules and visible pipe syntax.
+    text = re.sub(r"(?<=\|)[ \t]*:?-{3,}:?[ \t]*(?=\|)", "", text)
+    lines = []
+    for line in text.splitlines():
+        if "|" in line:
+            line = re.sub(r"(?<!\w):?-{3,}:?(?!\w)", "", line)
+            line = " · ".join(cell.strip() for cell in line.split("|") if cell.strip())
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def _validation_lines(lines: list[str], matches: Callable[[str], bool]) -> list[int]:
     section = []
     in_tests = False
