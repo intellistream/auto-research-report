@@ -401,15 +401,41 @@ def _paper_relevance(row, plan):
     question = plan.originalQuery + " " + " ".join(term for group in concepts for term in group)
     system_question = has_inference_system_intent(plan)
     topic = short_topic_term(plan).casefold()
-    subject = re.split(
-        r"\b(?:against|versus|baselines?|guided by|evidence from)\b", title, maxsplit=1, flags=re.I
-    )[0]
+    subject = re.sub(r"[\u2010-\u2015]", "-", " ".join(title.split()))
     subject = re.sub(r"\btraining[ -]free\b", "", subject, flags=re.I)
-    inference_subject = re.search(
-        r"\b(?:inference|serving|decoding|prefill|batching|kv[ -]cache)\b", subject, re.I
+    subject = re.sub(
+        r"\bpost[ -]?training\s+(?:(?:model|weight[ -]only)\s+)?quantization\b",
+        "quantization",
+        subject,
+        flags=re.I,
     )
-    training_subject = re.search(
-        r"\b(?:pre[ -]?training|post[ -]?training|fine[ -]?tuning|training)\b", subject, re.I
+    # Auxiliary methods and comparators do not change the optimization target.
+    target = re.split(
+        r"\b(?:against|versus|baselines?|guided by|evidence from|with|using|via|by|from)\b",
+        subject,
+        maxsplit=1,
+        flags=re.I,
+    )[0]
+    target = re.sub(
+        r"\b(?:inference|serving)\s+(?:(?:kernel|runtime|performance)\s+)?"
+        r"(?:profiling|profiles?|telemetry|evidence|traces?)\b",
+        "",
+        target,
+        flags=re.I,
+    )
+    training = r"(?:pre[ -]?training|post[ -]?training|fine[ -]?tuning|training)"
+    inference = r"(?:inference|serving|decoding|prefill|batching|kv[ -]cache)"
+    training_subject = re.search(rf"\b{training}\b", subject, re.I)
+    training_target = re.search(rf"\b{training}\b", target, re.I)
+    inference_target = re.search(rf"\b{inference}\b", target, re.I)
+    # Explicit co-targets preserve real joint serving. A training target plus
+    # an arbitrary occurrence of "inference" is not enough to establish this.
+    qualifiers = r"(?:(?:LLM|VLM|GPU|NPU|online|offline)\s+){0,2}"
+    joint_target = re.search(
+        rf"\b{training}(?:\s+(?:jobs|workloads|tasks))?\s*(?:and|&|/|[-–—])\s*{qualifiers}{inference}\b|"
+        rf"\b{inference}(?:\s+(?:jobs|workloads|tasks|requests))?\s*(?:and|&|/|[-–—])\s*{qualifiers}{training}\b",
+        target,
+        re.I,
     )
     training_objective = re.search(
         r"\b(?:we\s+(?:study|propose|optimize)|to\s+improve)[^.]{0,120}"
@@ -417,8 +443,9 @@ def _paper_relevance(row, plan):
         row.get("abstract", row.get("summary", "")),
         re.I,
     )
-    if system_question and (training_subject or training_objective) and not inference_subject:
-        return 0
+    if system_question and (training_subject or training_objective):
+        if (training_target and not joint_target) or not inference_target:
+            return 0
     domain_conflict = re.search(
         r"\b(?:kinematic\w*|retarget\w*|robot\w*|grasp\w*|dexterous|motion[ -]capture|"
         r"humanoid\w*|vision[ -]language[ -]action|vla|motion\s+diffusion|"

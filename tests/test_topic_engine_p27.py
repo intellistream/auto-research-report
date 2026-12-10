@@ -328,6 +328,82 @@ def test_training_subject_is_not_changed_by_baselines_and_training_free_is_prote
     )
 
 
+TRAINING_PROFILING_ABSTRACT = (
+    "We optimize pretraining and training efficiency using KV cache and vLLM GPU inference "
+    "profiling and kernel optimization for large language models."
+)
+TRAINING_PROFILING_QUERY = "vLLM GPU kernel inference optimization"
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Pretraining Kernel Optimization with GPU Inference Profiling",
+        "Pretraining Kernel Optimization using GPU Inference Profiling",
+        "Pretraining Kernel Optimization via GPU Inference Profiling",
+        "Pretraining Kernel Optimization by GPU Inference Profiling",
+        "Pretraining Kernel Optimization from GPU Inference Profiling",
+        "Fine-tuning Compiler Optimization using GPU Inference Telemetry",
+        "Post-training Kernel Optimization via GPU Inference Evidence",
+        "NPU Training Kernel Optimization with GPU Serving Telemetry",
+        "Pretraining Kernel Optimization for GPU Inference Profiling",
+        "GPU Inference Profiling for Pretraining Kernel Optimization",
+        "LLM Compiler Optimization via GPU Inference Profiling",
+        "Pretraining and Inference Profiling for GPU Kernel Optimization",
+        "Training and Serving Telemetry for GPU Kernel Optimization",
+    ],
+)
+def test_fix2_training_optimization_goal_cannot_be_overridden_by_profiling(title):
+    paper = {"title": title, "abstract": TRAINING_PROFILING_ABSTRACT, "categories": ["cs.LG"]}
+    assert query._paper_relevance(paper, query_plan.build_query_plan(TRAINING_PROFILING_QUERY)) == 0
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Training-Free GPU Kernel Optimization for LLM Inference",
+        "Training–Free GPU Kernel Optimization for LLM Inference",
+        "Post-training Quantization for Efficient LLM Inference",
+        "Post-training Weight-only Quantization for LLM Inference",
+        "Post-training Model Quantization for LLM Inference",
+        "Post–training  Quantization for LLM Inference",
+        "Joint LLM Training and Inference Serving",
+        "LLM Inference and Fine-tuning Co-serving",
+        "Unified LLM Training–Inference Co-serving",
+        "Joint LLM Training and GPU Inference Co-serving",
+        "Joint Serving of Training Workloads and Online LLM Inference",
+        "LLM Inference Workloads and Training Jobs Co-serving",
+    ],
+)
+def test_fix2_joint_training_and_inference_training_free_and_ptq_remain_in_scope(title):
+    paper = {
+        "title": title,
+        "abstract": "We optimize GPU kernel execution and KV cache management for vLLM inference serving.",
+        "categories": ["cs.LG"],
+    }
+    assert query._paper_relevance(paper, query_plan.build_query_plan(TRAINING_PROFILING_QUERY)) > 0
+
+
+def test_fix2_training_profiling_papers_do_not_enter_the_ranked_reading_candidates():
+    training = {
+        "id": "training-profiling-audit-counterexample",
+        "title": "Pretraining Kernel Optimization with GPU Inference Profiling",
+        "abstract": TRAINING_PROFILING_ABSTRACT,
+        "categories": ["cs.LG"],
+        "publishedAt": "2026-12-10T00:00:00Z",
+    }
+    inference = {
+        **training,
+        "id": "inference-kernel-control",
+        "title": "LLM Inference GPU Kernel Optimization",
+        "abstract": "GPU kernel execution for vLLM inference and KV cache management.",
+    }
+    rows = query._rank_papers(
+        [training, inference], query_plan.build_query_plan(TRAINING_PROFILING_QUERY)
+    )
+    assert [row["id"] for row in rows] == [inference["id"]]
+
+
 @pytest.mark.parametrize("generated", [False, True])
 def test_q1_first_academic_search_includes_hardware_independent_core_mechanisms(
     generated, monkeypatch
