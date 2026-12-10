@@ -404,6 +404,68 @@ def test_fix2_training_profiling_papers_do_not_enter_the_ranked_reading_candidat
     assert [row["id"] for row in rows] == [inference["id"]]
 
 
+@pytest.mark.parametrize("head", ["Pretraining and Inference", "Training and Serving"])
+@pytest.mark.parametrize(
+    "measurement",
+    [
+        "Profiling",
+        "Profile",
+        "Profiles",
+        "Telemetry",
+        "Evidence",
+        "Trace",
+        "Traces",
+        "Benchmark",
+        "Benchmarks",
+        "Benchmarking",
+        "Evaluation",
+        "Evaluations",
+        "Metric",
+        "Metrics",
+        "Log",
+        "Logs",
+        "Measurement",
+        "Measurements",
+    ],
+)
+def test_fix3_auxiliary_measurements_do_not_establish_a_joint_inference_goal(head, measurement):
+    paper = {
+        "title": f"{head} {measurement} for GPU Kernel Optimization",
+        "abstract": TRAINING_PROFILING_ABSTRACT,
+        "categories": ["cs.LG"],
+    }
+    assert query._paper_relevance(paper, query_plan.build_query_plan(TRAINING_PROFILING_QUERY)) == 0
+
+
+@pytest.mark.parametrize("measurement", ["Benchmarks", "Evaluations", "Metrics", "Logs"])
+def test_fix3_compound_inference_serving_measurements_remain_auxiliary(measurement):
+    paper = {
+        "title": f"Pretraining and Inference Serving {measurement} for GPU Kernel Optimization",
+        "abstract": TRAINING_PROFILING_ABSTRACT,
+        "categories": ["cs.LG"],
+    }
+    assert query._paper_relevance(paper, query_plan.build_query_plan(TRAINING_PROFILING_QUERY)) == 0
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Joint LLM Training and Inference Serving",
+        "Joint LLM Training and Inference Serving with GPU Benchmarks",
+        "Joint LLM Training and Inference Serving using Runtime Evaluations",
+        "Training-Free GPU Kernel Optimization for LLM Inference with Benchmarks",
+        "Post-training Quantization for Efficient LLM Inference with Runtime Metrics",
+    ],
+)
+def test_fix3_measurement_words_do_not_exclude_real_inference_optimization_goals(title):
+    paper = {
+        "title": title,
+        "abstract": "We optimize GPU kernel execution and KV cache management for vLLM inference serving.",
+        "categories": ["cs.LG"],
+    }
+    assert query._paper_relevance(paper, query_plan.build_query_plan(TRAINING_PROFILING_QUERY)) > 0
+
+
 @pytest.mark.parametrize("generated", [False, True])
 def test_q1_first_academic_search_includes_hardware_independent_core_mechanisms(
     generated, monkeypatch

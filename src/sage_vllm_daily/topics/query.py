@@ -416,9 +416,11 @@ def _paper_relevance(row, plan):
         maxsplit=1,
         flags=re.I,
     )[0]
+    # Auxiliary measurements are not a second optimization target.
     target = re.sub(
-        r"\b(?:inference|serving)\s+(?:(?:kernel|runtime|performance)\s+)?"
-        r"(?:profiling|profiles?|telemetry|evidence|traces?)\b",
+        r"\b(?:inference|serving)\s+(?:(?:kernel|runtime|performance|inference|serving)\s+)?"
+        r"(?:profiling|profiles?|telemetry|evidence|traces?|benchmark(?:s|ing)?|"
+        r"evaluations?|metrics?|logs?|measurements?)\b",
         "",
         target,
         flags=re.I,
