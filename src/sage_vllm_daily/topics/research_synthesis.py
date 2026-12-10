@@ -1011,11 +1011,6 @@ def _definite_fragment(text, *, previous="", following=""):
 
 
 ClauseState = Literal["complete", "fragment", "ambiguous"]
-_CHINESE_ACTION = re.compile(
-    r"优化|加速|简化|重构|改进|实现|支持|完成|扩展|调整|压缩|隔离|调度|复用|减少|降低|提升|"
-    r"缓解|编排|校准|裁剪|重排|拆分|调配|迁移|提高|增加|下降|上升|改善|保持|保留|避免|"
-    r"导致|限制|采用|采取|执行|满足|提供|创造|固定|开启|关闭"
-)
 _NOMINAL_END = re.compile(
     r"(?:tion|sion|ment|ness|ity|ance|ence|ship|hood|ism|ology|ure|acy|dom|ry|gy|cy|age)s?$", re.I
 )
@@ -1090,49 +1085,35 @@ def _english_has_predicate(text):
             return True
         # Plural subjects admit open base-form predicates: requests accumulate,
         # allocations fluctuate, waiting times diverge. No verb-name table.
-        if not determined and words[index - 1].endswith("s") and not word.endswith("ing"):
+        # A determiner qualifies that subject without changing its number.
+        if words[index - 1].endswith("s") and not word.endswith("ing"):
             return True
     return False
 
 
-def _chinese_action_split(phrase):
-    for action in _CHINESE_ACTION.finditer(phrase):
-        source, target = phrase[: action.start()].strip(), phrase[action.end() :].strip()
-        referent = re.sub(r"^(?:上述|前述|这些|该|本次|最新|现有|既有)+", "", source)
-        if not referent or not target or source.endswith("的") or target.startswith("的"):
-            continue
-        if re.fullmatch(r"(?:动态|静态|自适应|高效|异构|多卡|分层|分布式)+", referent):
-            continue  # A modifier alone is not the preposition's object.
-        if "的" in target and not re.match(r"^(?:上述|前述|这些|该|本次)", source):
-            continue  # An unlocated attributive/action boundary stays pending.
-        return True
-    return False
-
-
 def _clause_state(text, *, previous="", following="") -> ClauseState:
-    """Separate complete assertions, definite remnants and unresolved syntax.
+    """Route syntax without guessing Chinese word boundaries or missing prose.
 
-    This gate never approves evidence: numeric/citation checks remain separate.
-    An uncertain scope cannot become a conclusion merely by escaping a table.
+    Complete clauses stay; definite fragments leave with a receipt. Unsplit
+    Chinese 基于/针对/围绕/结合 clauses have no reliable noun/verb boundary
+    without POS analysis: retain them non-destructively AND require review.
+    These states never approve evidence; numeric/citation checks stay strict.
     """
+    original = text.strip()
+    if not original.endswith(("。", ".", "!", "！", "?", "？", ";", "；", ":", "：")):
+        return "fragment"
     text = text.strip(" ，,；;。.!！?？：:\n")
     if _definite_fragment(text, previous=previous, following=following):
         return "fragment"
     scope = re.sub(r"^(?:(?:此外|因此|同时|然而|但是|其中|另外)[，,\s]*)+", "", text)
     scope = re.sub(r"^(?:并且|但是|或者|并|却|则|或|但)", "", scope)
-    chinese = re.match(r"^(?:基于|针对|围绕|结合|关于)(.+)", scope)
+    chinese = re.match(r"^(?:基于|针对|围绕|结合)(.+)", scope)
     if chinese:
         phrase = chinese[1]
         if not re.search(r"[，,]", phrase):
-            return "complete" if _chinese_action_split(phrase) else "ambiguous"
+            return "ambiguous" if original.endswith("。") else "fragment"
         main = re.split(r"[，,]", phrase)[-1].strip()
-        for action in _CHINESE_ACTION.finditer(main):
-            if main[action.end() :].strip() or (
-                action.start()
-                and action[0] in {"提高", "增加", "下降", "上升", "减少", "降低", "改善"}
-            ):
-                return "complete"
-        if re.search(r"(?<!所)(?:是|为|有).+", main):
+        if _PREDICATE.search(main) and not _definite_fragment(main, previous=previous):
             return "complete"
         return "ambiguous"
     if not re.search(r"[\u3400-\u9fff]", text):
@@ -1148,12 +1129,13 @@ def _clause_state(text, *, previous="", following="") -> ClauseState:
             re.I,
         ):
             main = english.rsplit(",", 1)[-1] if "," in english else english
-            return "complete" if _english_has_predicate(main) else "ambiguous"
+            return "complete" if _english_has_predicate(main) else "fragment"
     return "complete"
 
 
 def _orphaned_sentence(text, *, previous="", following=""):
-    return _clause_state(text, previous=previous, following=following) != "complete"
+    # Ambiguity requires review, not permission to delete a possible conclusion.
+    return _clause_state(text, previous=previous, following=following) == "fragment"
 
 
 def _retain_draft(body, warnings):
@@ -1181,7 +1163,9 @@ def _retain_draft(body, warnings):
                 if state == "ambiguous"
                 else "dangling_clause_isolated",
                 "claim": original,
-                "reason": "dependent_or_incomplete_sentence_removed",
+                "reason": "unsegmented_clause_retained_pending_review"
+                if state == "ambiguous"
+                else "dependent_or_incomplete_sentence_removed",
             }
             if diagnostic not in diagnostics:
                 diagnostics.append(diagnostic)
@@ -1192,6 +1176,8 @@ def _retain_draft(body, warnings):
                 if text[start:stop].isspace():
                     retained.append(text[start:stop])
                 continue  # Formatting does not withdraw the prior assertion.
+            if sentence.strip() in {"待人工复核", "待核"}:
+                continue  # A field notice is not another unverified claim.
             if (
                 _unbalanced_expression(sentence)
                 or sentence.rstrip().endswith(("，", ","))
@@ -1215,18 +1201,22 @@ def _retain_draft(body, warnings):
             if not rejected:
                 following = next(
                     (
-                        text[lo:hi].strip()
-                        for lo, hi, _ in spans[ordinal + 1 :]
-                        if text[lo:hi].strip()
+                        text[lo:next_stop].strip()
+                        for lo, _, next_stop in spans[ordinal + 1 :]
+                        if text[lo:next_stop].strip()
                     ),
                     "",
                 )
-                state = _clause_state(sentence, previous=antecedent, following=following)
+                state = _clause_state(text[start:stop], previous=antecedent, following=following)
                 if state == "complete":
                     retained.append(text[start:stop])
                     antecedent += text[start:stop]
                 else:
+                    if state == "ambiguous":
+                        retained.append(text[start:stop])
                     record_fragment(text[start:stop], state)
+                    # A retained but unresolved boundary is not a verified
+                    # antecedent for the next dependent conclusion.
                     antecedent = ""
                 continue
             # A condition or attribution is not a standalone assertion after
@@ -1253,10 +1243,11 @@ def _retain_draft(body, warnings):
             if pieces:
                 separator = "，" if "，" in sentence else ", "
                 remainder = separator.join(pieces)
+                remainder += text[end:stop]
                 state = _clause_state(remainder, previous="")
-                if state == "complete":
-                    retained.append(remainder + text[end:stop])
-                else:
+                if state != "fragment":
+                    retained.append(remainder)
+                if state != "complete":
                     record_fragment(text[start:stop], state)
             # A deleted assertion cannot provide the antecedent of the next
             # "并/却/该数字" sentence, even if earlier background remains.

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 import test_topic_engine_p28_fix4 as fix4
+import test_topic_engine_p28_fix6 as fix6
 import test_topic_research_synthesis as fixture
 
 from sage_vllm_daily.topics import research_synthesis as synthesis
@@ -100,6 +101,18 @@ COMPLETE = list(
         ]
     )
 )
+# Fix6 preserves all unsplit Chinese boundaries and requires review, including
+# apparent action-object sentences. Definite English noun phrases are fragments.
+FRAGMENTS += [text for text in AMBIGUOUS if text in fix6.ENGLISH_NOMINALS]
+AMBIGUOUS = list(
+    dict.fromkeys(
+        [
+            *(text for text in AMBIGUOUS if text not in fix6.ENGLISH_NOMINALS),
+            *(text for text in COMPLETE if text in fix6.AMBIGUOUS),
+        ]
+    )
+)
+COMPLETE = [text for text in COMPLETE if text not in fix6.AMBIGUOUS]
 
 
 def retain(text):
@@ -120,7 +133,7 @@ def retain(text):
 @pytest.mark.parametrize("text", AMBIGUOUS)
 def test_ambiguous_nominal_phrases_are_not_complete_claims(text):
     assert synthesis._clause_state(text, previous=PREVIOUS) == "ambiguous"
-    assert synthesis._orphaned_sentence(text, previous=PREVIOUS)
+    assert not synthesis._orphaned_sentence(text, previous=PREVIOUS)
 
 
 @pytest.mark.parametrize("text", FRAGMENTS)
@@ -136,11 +149,9 @@ def test_definite_fragments_have_an_explicit_state(text):
         *[(text, "fragment", "dangling_clause_isolated") for text in FRAGMENTS],
     ],
 )
-def test_isolation_preserves_original_text_and_backward_compatible_structured_receipts(
-    text, state, code
-):
+def test_three_state_routing_preserves_original_text_and_structured_receipts(text, state, code):
     body = retain(text)
-    assert body["abstract"] == PREVIOUS + "待人工复核。"
+    assert body["abstract"] == PREVIOUS + (text if state == "ambiguous" else "") + "待人工复核。"
     receipt = next(row for row in body["needsReview"] if row.get("claim") == text)
     assert receipt["path"] == receipt["field"] == "abstract"
     assert receipt["sourceIds"] == ["p"]
@@ -160,18 +171,26 @@ def test_complete_statements_are_never_quarantined(text):
 
 
 @pytest.mark.parametrize("text", GOLD["fragments"])
-def test_all_prior_incomplete_controls_remain_isolated_with_an_original_receipt(text):
-    assert synthesis._clause_state(text, previous=PREVIOUS) in {"fragment", "ambiguous"}
-    assert synthesis._orphaned_sentence(text, previous=PREVIOUS)
+def test_all_prior_incomplete_controls_keep_the_current_routing_and_original_receipt(text):
+    ambiguous = text in fix6.AMBIGUOUS
+    assert synthesis._clause_state(text, previous=PREVIOUS) == (
+        "ambiguous" if ambiguous else "fragment"
+    )
+    assert synthesis._orphaned_sentence(text, previous=PREVIOUS) is not ambiguous
     body = retain(text)
-    assert body["abstract"] == PREVIOUS + "待人工复核。"
-    assert any(row.get("claim") == text for row in body["needsReview"])
+    assert body["abstract"] == PREVIOUS + (text if ambiguous else "") + "待人工复核。"
+    assert any(
+        row.get("claim") == text
+        and row.get("diagnosticCode")
+        == ("ambiguous_clause_needs_review" if ambiguous else "dangling_clause_isolated")
+        for row in body["needsReview"]
+    )
 
 
 @pytest.mark.parametrize("text", AMBIGUOUS[:6])
 def test_ambiguous_predecessor_cannot_supply_a_connective_conclusion(text):
     body = retain(text + "并降低开销。")
-    assert body["abstract"] == PREVIOUS + "待人工复核。"
+    assert body["abstract"] == PREVIOUS + text + "待人工复核。"
     isolated = [row for row in body["needsReview"] if row.get("diagnosticCode")]
     assert {row["diagnosticCode"] for row in isolated} == {
         "ambiguous_clause_needs_review",
@@ -235,7 +254,7 @@ def test_syntax_completeness_does_not_resurrect_a_rejected_numeric_result():
 
 
 def test_an_english_period_before_chinese_prose_is_a_real_sentence_boundary():
-    ambiguous = AMBIGUOUS[0]
+    ambiguous = fix6.ENGLISH_NOMINALS[0]
     following = "该方法仍需独立验证。"
     body = retain(ambiguous + following)
     assert body["abstract"] == PREVIOUS + following + "待人工复核。"

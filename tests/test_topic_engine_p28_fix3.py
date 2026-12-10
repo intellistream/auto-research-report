@@ -7,6 +7,7 @@ from copy import deepcopy
 
 import httpx
 import pytest
+import test_topic_engine_p28_fix6 as fix6
 import test_topic_p2b_synthesis_and_budget as p2b
 import test_topic_research_synthesis as fixture
 from pydantic import ValidationError
@@ -102,16 +103,24 @@ def retained(text):
 
 
 @pytest.mark.parametrize("text", FRAGMENTS)
-def test_audit2_fragments_are_isolated_even_with_valid_previous(text):
-    assert synthesis._orphaned_sentence(text, previous=PREVIOUS)
+def test_audit2_controls_follow_the_non_destructive_boundary_contract(text):
+    ambiguous = text in fix6.AMBIGUOUS
+    assert synthesis._clause_state(text, previous=PREVIOUS) == (
+        "ambiguous" if ambiguous else "fragment"
+    )
+    assert synthesis._orphaned_sentence(text, previous=PREVIOUS) is not ambiguous
 
 
 @pytest.mark.parametrize("text", FRAGMENTS)
-def test_audit2_fragments_leave_the_body_and_keep_the_exact_original_receipt(text):
+def test_audit2_controls_keep_the_exact_original_receipt_with_the_current_routing(text):
     result = retained(text)
-    assert result["abstract"] == PREVIOUS + "待人工复核。"
+    ambiguous = text in fix6.AMBIGUOUS
+    assert result["abstract"] == PREVIOUS + (text if ambiguous else "") + "待人工复核。"
     assert any(
-        row.get("claim") == text and row["reasonCode"] == "semantic_fragment_unverified"
+        row.get("claim") == text
+        and row["reasonCode"] == "semantic_fragment_unverified"
+        and row["diagnosticCode"]
+        == ("ambiguous_clause_needs_review" if ambiguous else "dangling_clause_isolated")
         for row in result["needsReview"]
     )
 

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+import test_topic_engine_p28_fix6 as fix6
 
 from sage_vllm_daily.lookup import arxiv
 from sage_vllm_daily.topics import paper_fulltext
@@ -98,19 +99,35 @@ def test_no_comma_is_not_itself_evidence_of_a_fragment(verb):
 
 @pytest.mark.parametrize("sentence", CHINESE_COMPLETE)
 def test_chinese_scope_then_action_object_conclusions_survive(sentence):
+    assert synthesis._clause_state(sentence, previous=PREVIOUS) == "ambiguous"
     assert not synthesis._orphaned_sentence(sentence, previous=PREVIOUS)
-    assert retain(sentence)["abstract"] == PREVIOUS + sentence + "待人工复核。"
+    body = retain(sentence)
+    assert body["abstract"] == PREVIOUS + sentence + "待人工复核。"
+    assert any(
+        row.get("claim") == sentence
+        and row.get("diagnosticCode") == "ambiguous_clause_needs_review"
+        for row in body["needsReview"]
+    )
 
 
 @pytest.mark.parametrize(
     "sentence",
     GOLD["fragments"],
 )
-def test_all_audit1_and_audit2_fragment_controls_still_isolate_exactly(sentence):
-    assert synthesis._orphaned_sentence(sentence, previous=PREVIOUS)
+def test_all_audit1_and_audit2_controls_follow_the_current_three_state_contract(sentence):
+    ambiguous = sentence in fix6.AMBIGUOUS
+    assert synthesis._clause_state(sentence, previous=PREVIOUS) == (
+        "ambiguous" if ambiguous else "fragment"
+    )
+    assert synthesis._orphaned_sentence(sentence, previous=PREVIOUS) is not ambiguous
     body = retain(sentence)
-    assert body["abstract"] == PREVIOUS + "待人工复核。"
-    assert any(row.get("claim") == sentence for row in body["needsReview"])
+    assert body["abstract"] == PREVIOUS + (sentence if ambiguous else "") + "待人工复核。"
+    assert any(
+        row.get("claim") == sentence
+        and row.get("diagnosticCode")
+        == ("ambiguous_clause_needs_review" if ambiguous else "dangling_clause_isolated")
+        for row in body["needsReview"]
+    )
 
 
 @pytest.mark.parametrize("sentence", GOLD["complete"])
