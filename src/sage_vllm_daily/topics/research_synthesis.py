@@ -108,6 +108,7 @@ class LocalWarning(StrictResult):
     field: str = ""
     claim: str = ""
     reason: str = ""
+    diagnosticCode: Literal["", "dangling_clause_isolated", "ambiguous_clause_needs_review"] = ""
     relocationStatus: Literal["matched", "unlocated"] = "matched"
 
 
@@ -421,8 +422,8 @@ def _text_spans(text, *, clauses=False):
         dot_boundary = character == "." and not (
             index + 1 < len(text)
             and index > 0
-            and re.match(r"[\w]", text[index - 1])
-            and re.match(r"[\w]", text[index + 1])
+            and re.match(r"[A-Za-z0-9_]", text[index - 1])
+            and re.match(r"[A-Za-z0-9_]", text[index + 1])
         )
         if character in (",，" if clauses else "。！？!?;；\n") or (not clauses and dot_boundary):
             yield start, index, index + 1
@@ -903,25 +904,6 @@ def _english_fragment(text):
         text,
         flags=re.I,
     )
-    # A comma-separated main clause is independent of the vocabulary of its
-    # predicate. Do not turn a missing dictionary entry into a deletion rule.
-    tail = text.rsplit(",", 1)[-1].strip()
-    function_words = {"a", "an", "the", "in", "on", "at", "for", "with", "of", "to", "and", "or"}
-    content = [
-        word
-        for word in re.findall(r"[A-Za-z][\w-]*", tail)
-        if word.casefold() not in function_words
-    ]
-    if (
-        "," in text
-        and len(content) >= 2
-        and not re.match(
-            r"^(?:under|in|on|at|for|with|without|during|regarding|where|which|that|because|if|although)\b",
-            tail,
-            re.I,
-        )
-    ):
-        return False
     scope = re.match(
         r"^(?:(?:under|on|in|at|with|without|for|from|by|during|after|before|regarding|"
         r"concerning|about|based on|relative to|compared to)\b|"
@@ -946,23 +928,7 @@ def _english_fragment(text):
     )
 
 
-def _chinese_nominal_scope(text):
-    match = re.fullmatch(r"(?:基于|关于|针对|围绕|结合)([^，,：:；;。]+)", text)
-    if not match:
-        return False
-    phrase = match[1]
-    modifier = r"(?:多节点|长上下文|混合流量|高并发|缓存一致性|运行环境|实验|测试|评估)"
-    head = r"(?:设置|场景|部署|配置|方面|条件|策略|机制|长上下文|上下文|缓存|实验|流量)"
-    nominal = rf"(?:(?:上述|前述|这些|该|本次|现有|既有))?(?:{modifier}){{0,3}}{head}"
-    # A complete nominal phrase has no residue after its prepositional
-    # object. An action/object residue is preserved even for unseen verbs.
-    return bool(
-        re.fullmatch(nominal, phrase)
-        or (not re.match(nominal, phrase) and re.fullmatch(rf"[^的]+的{nominal}", phrase))
-    )
-
-
-def _orphaned_sentence(text, *, previous="", following=""):
+def _definite_fragment(text, *, previous="", following=""):
     """Recognize dependent remnants; never invent the missing assertion."""
     text = text.strip(" ，,；;。.!！?？：:\n")
     if not text or text in {"待人工复核", "待核"}:
@@ -973,8 +939,8 @@ def _orphaned_sentence(text, *, previous="", following=""):
         return True
     scope = re.sub(r"^(?:(?:此外|因此|同时|然而|但是|其中|另外)[，,\s]*)+", "", text)
     if re.fullmatch(
-        r"(?:对于|就)[^，,：:；;。]+而言|在[^，,：:；;。]+方面", scope
-    ) or _chinese_nominal_scope(scope):
+        r"关于[^，,：:；;。]+|(?:对于|就)[^，,：:；;。]+而言|在[^，,：:；;。]+方面", scope
+    ):
         return True
     numeric_antecedent = bool(_metrics(previous) and _numbers(previous, measurements=True))
     if not numeric_antecedent and re.search(
@@ -1044,6 +1010,152 @@ def _orphaned_sentence(text, *, previous="", following=""):
     return False
 
 
+ClauseState = Literal["complete", "fragment", "ambiguous"]
+_CHINESE_ACTION = re.compile(
+    r"优化|加速|简化|重构|改进|实现|支持|完成|扩展|调整|压缩|隔离|调度|复用|减少|降低|提升|"
+    r"缓解|编排|校准|裁剪|重排|拆分|调配|迁移|提高|增加|下降|上升|改善|保持|保留|避免|"
+    r"导致|限制|采用|采取|执行|满足|提供|创造|固定|开启|关闭"
+)
+_NOMINAL_END = re.compile(
+    r"(?:tion|sion|ment|ness|ity|ance|ence|ship|hood|ism|ology|ure|acy|dom|ry|gy|cy|age)s?$", re.I
+)
+_ENGLISH_AUXILIARIES = {
+    "is",
+    "are",
+    "was",
+    "were",
+    "has",
+    "have",
+    "had",
+    "can",
+    "may",
+    "might",
+    "will",
+    "would",
+    "should",
+    "could",
+    "must",
+    "does",
+    "do",
+    "did",
+}
+_ENGLISH_DETERMINERS = {
+    "the",
+    "a",
+    "an",
+    "this",
+    "that",
+    "these",
+    "those",
+    "its",
+    "their",
+    "our",
+    "such",
+}
+
+
+def _english_has_predicate(text):
+    words = re.findall(r"[A-Za-z][\w'-]*", text.casefold())
+    determined = bool(words and words[0] in _ENGLISH_DETERMINERS)
+    if determined:
+        words = words[1:]
+    for index, word in enumerate(words):
+        if not index or word in _ENGLISH_DETERMINERS or "'" in word:
+            continue  # A subject must precede its predicate.
+        if word in _ENGLISH_AUXILIARIES:
+            return True
+        inflected = word.endswith("s") and not re.search(
+            r"(?:ss|is|[bcdfghjklmnpqrstvwxyz]us)$", word
+        )
+        if _NOMINAL_END.search(word):
+            # -ance/-ence/-ure overlap with productive verb inflections.
+            # A following object pronoun is explicit predicate evidence;
+            # an article-led nominal without it remains unresolved.
+            object_pronoun = index + 1 < len(words) and words[index + 1] in {
+                "it",
+                "them",
+                "him",
+                "her",
+                "us",
+                "itself",
+                "themselves",
+                "ourselves",
+            }
+            if not (
+                inflected
+                and (object_pronoun or (not determined and re.search(r"(?:ance|ence|ure)s$", word)))
+            ):
+                continue
+        if inflected or word.endswith("ed"):
+            return True
+        # Plural subjects admit open base-form predicates: requests accumulate,
+        # allocations fluctuate, waiting times diverge. No verb-name table.
+        if not determined and words[index - 1].endswith("s") and not word.endswith("ing"):
+            return True
+    return False
+
+
+def _chinese_action_split(phrase):
+    for action in _CHINESE_ACTION.finditer(phrase):
+        source, target = phrase[: action.start()].strip(), phrase[action.end() :].strip()
+        referent = re.sub(r"^(?:上述|前述|这些|该|本次|最新|现有|既有)+", "", source)
+        if not referent or not target or source.endswith("的") or target.startswith("的"):
+            continue
+        if re.fullmatch(r"(?:动态|静态|自适应|高效|异构|多卡|分层|分布式)+", referent):
+            continue  # A modifier alone is not the preposition's object.
+        if "的" in target and not re.match(r"^(?:上述|前述|这些|该|本次)", source):
+            continue  # An unlocated attributive/action boundary stays pending.
+        return True
+    return False
+
+
+def _clause_state(text, *, previous="", following="") -> ClauseState:
+    """Separate complete assertions, definite remnants and unresolved syntax.
+
+    This gate never approves evidence: numeric/citation checks remain separate.
+    An uncertain scope cannot become a conclusion merely by escaping a table.
+    """
+    text = text.strip(" ，,；;。.!！?？：:\n")
+    if _definite_fragment(text, previous=previous, following=following):
+        return "fragment"
+    scope = re.sub(r"^(?:(?:此外|因此|同时|然而|但是|其中|另外)[，,\s]*)+", "", text)
+    scope = re.sub(r"^(?:并且|但是|或者|并|却|则|或|但)", "", scope)
+    chinese = re.match(r"^(?:基于|针对|围绕|结合|关于)(.+)", scope)
+    if chinese:
+        phrase = chinese[1]
+        if not re.search(r"[，,]", phrase):
+            return "complete" if _chinese_action_split(phrase) else "ambiguous"
+        main = re.split(r"[，,]", phrase)[-1].strip()
+        for action in _CHINESE_ACTION.finditer(main):
+            if main[action.end() :].strip() or (
+                action.start()
+                and action[0] in {"提高", "增加", "下降", "上升", "减少", "降低", "改善"}
+            ):
+                return "complete"
+        if re.search(r"(?<!所)(?:是|为|有).+", main):
+            return "complete"
+        return "ambiguous"
+    if not re.search(r"[\u3400-\u9fff]", text):
+        english = re.sub(
+            r"^(?:however|therefore|moreover|furthermore|meanwhile|nevertheless)[,:\s]+",
+            "",
+            text,
+            flags=re.I,
+        )
+        if re.match(
+            r"^(?:under|on|in|at|with|without|for|from|by|during|after|before|regarding|concerning|about|based on|relative to|compared to)\b",
+            english,
+            re.I,
+        ):
+            main = english.rsplit(",", 1)[-1] if "," in english else english
+            return "complete" if _english_has_predicate(main) else "ambiguous"
+    return "complete"
+
+
+def _orphaned_sentence(text, *, previous="", following=""):
+    return _clause_state(text, previous=previous, following=following) != "complete"
+
+
 def _retain_draft(body, warnings):
     diagnostics = list(body.get("needsReview", []))
     by_path = {}
@@ -1059,12 +1171,15 @@ def _retain_draft(body, warnings):
         antecedent = ""
         spans = list(_text_spans(text))
 
-        def record_fragment(original):
+        def record_fragment(original, state="fragment"):
             diagnostic = {
                 "path": path,
                 "field": path,
                 "sourceIds": failures[0].get("sourceIds", []),
                 "reasonCode": "semantic_fragment_unverified",
+                "diagnosticCode": "ambiguous_clause_needs_review"
+                if state == "ambiguous"
+                else "dangling_clause_isolated",
                 "claim": original,
                 "reason": "dependent_or_incomplete_sentence_removed",
             }
@@ -1106,11 +1221,12 @@ def _retain_draft(body, warnings):
                     ),
                     "",
                 )
-                if not _orphaned_sentence(sentence, previous=antecedent, following=following):
+                state = _clause_state(sentence, previous=antecedent, following=following)
+                if state == "complete":
                     retained.append(text[start:stop])
                     antecedent += text[start:stop]
                 else:
-                    record_fragment(text[start:stop])
+                    record_fragment(text[start:stop], state)
                     antecedent = ""
                 continue
             # A condition or attribution is not a standalone assertion after
@@ -1137,10 +1253,11 @@ def _retain_draft(body, warnings):
             if pieces:
                 separator = "，" if "，" in sentence else ", "
                 remainder = separator.join(pieces)
-                if not _orphaned_sentence(remainder, previous=""):
+                state = _clause_state(remainder, previous="")
+                if state == "complete":
                     retained.append(remainder + text[end:stop])
                 else:
-                    record_fragment(text[start:stop])
+                    record_fragment(text[start:stop], state)
             # A deleted assertion cannot provide the antecedent of the next
             # "并/却/该数字" sentence, even if earlier background remains.
             antecedent = ""
