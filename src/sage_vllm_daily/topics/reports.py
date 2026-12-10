@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 from markdown_it import MarkdownIt
 
+from .pr_evidence import pr_markdown_blocks
 from .quality import _REASONS
 
 
@@ -47,8 +48,10 @@ def reader_safe_url(value):
 def reader_markdown_text(value):
     """A shared plain-text Markdown subset; renderers still escape every character."""
     lines = []
-    for token in MarkdownIt("commonmark", {"html": False}).parse(str(value)):
-        if token.type in {"fence", "code_block"}:
+    for token in MarkdownIt("commonmark", {"html": False}).parse(pr_markdown_blocks(value)):
+        if token.type == "fence" and token.info.strip().casefold() == "mermaid":
+            lines.append("作者提供了架构图，图示细节未独立核验。")
+        elif token.type in {"fence", "code_block"}:
             lines.append(token.content.rstrip())
         elif token.type == "inline":
             parts, links = [], []
@@ -65,7 +68,14 @@ def reader_markdown_text(value):
                 elif child.type == "image":
                     parts.append(child.content)
             lines.append("".join(parts))
-    return "\n".join(lines)
+    return re.sub(r"\n{2,}", "\n", "\n".join(lines)).strip()
+
+
+def reader_pr_text(progress, field, default="本次尚未形成该项总结。"):
+    text = progress.get(field) or default
+    # New fallback cards have already been transcribed before clipping. Parsing
+    # them twice would reinterpret code identifiers such as __init__ as bold.
+    return text if progress.get("textFormat") == "plain" else reader_markdown_text(text)
 
 
 def reader_quality_lines(report):
@@ -592,10 +602,8 @@ dd{margin:.15rem 0 .8rem}
             ("optimization", "优化方法"),
             ("effects_and_limits", "效果与边界"),
         ):
-            text = progress.get(field) or "本次尚未形成该项总结。"
-            chunks.append(
-                f"<dt>{label}</dt><dd>{escape(reader_markdown_text(text)).replace(chr(10), '<br>')}</dd>"
-            )
+            text = reader_pr_text(progress, field)
+            chunks.append(f"<dt>{label}</dt><dd>{escape(text).replace(chr(10), '<br>')}</dd>")
         chunks.append("</dl></section>")
     if groups is not None:
         for relevance, title in (
@@ -636,7 +644,7 @@ dd{margin:.15rem 0 .8rem}
         )
         excerpt = progress.get("optimization") or source.get("summary", "")
         if excerpt and not summarized:
-            chunks.append(p(reader_markdown_text(reader_excerpt(excerpt))))
+            chunks.append(p(reader_excerpt(reader_pr_text(progress, "optimization", excerpt))))
         chunks.append("</section>")
     chunks.append('</section><section id="papers"><h2>相关论文</h2>')
     if not report.get("papers"):

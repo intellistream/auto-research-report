@@ -1,0 +1,740 @@
+{
+  "provenance": "Read-only GOLD_R3 snapshots, 2026-12-10; no new retrieval or model calls. Reconstruction cases combine literal final prose with recorded rejected claims; they are not verbatim model drafts.",
+  "reportSha256": {
+    "q1": "b26850fbe485f9bc89cff083d0036d8c2b7a05a961c224392a878597ac27243a",
+    "q2": "1eb349438b885d027c7c73ecb6b9e77348d6ffea65abc3c2e394397d9ba7a041",
+    "q3": "e2bc90e3689394f6d0f9f90cbffbbe4c207f3f3f63ee6cd809c7f87d4c3e7f7d"
+  },
+  "plan": {
+    "version": 1,
+    "originalQuery": "在连续批处理的混合 prefill/decode 场景中，有哪些方法能降低 decode 等待或混合批次执行开销？哪些已有 vLLM 实现并适用于 Ascend？",
+    "concepts": [
+      {
+        "id": "chunked-prefill",
+        "label": "Chunked prefill",
+        "terms": [
+          "chunked prefill",
+          "prefill chunking",
+          "split prefill",
+          "partial prefill"
+        ]
+      },
+      {
+        "id": "mixed-batching",
+        "label": "Mixed prefill/decode batching",
+        "terms": [
+          "mixed batching",
+          "prefill decode co batching",
+          "continuous batching",
+          "iteration level scheduling"
+        ]
+      },
+      {
+        "id": "decode-latency",
+        "label": "Decode latency and waiting",
+        "terms": [
+          "decode latency",
+          "decode waiting",
+          "inter token latency",
+          "tail latency"
+        ]
+      },
+      {
+        "id": "batch-scheduling",
+        "label": "Batch scheduling and prioritization",
+        "terms": [
+          "batch scheduling",
+          "request prioritization",
+          "scheduling policy",
+          "admission control"
+        ]
+      },
+      {
+        "id": "vllm-ascend",
+        "label": "vLLM and Ascend backend",
+        "terms": [
+          "vLLM",
+          "Ascend NPU",
+          "vllm ascend",
+          "Ascend backend"
+        ]
+      },
+      {
+        "id": "execution-overhead",
+        "label": "Mixed-batch execution overhead",
+        "terms": [
+          "execution overhead",
+          "batch overhead",
+          "kernel launch overhead",
+          "memory overhead"
+        ]
+      }
+    ],
+    "questions": [
+      {
+        "id": "q1",
+        "text": "Which scheduling or chunking methods reduce decode waiting in continuous-batching mixed prefill/decode serving?",
+        "required": true
+      },
+      {
+        "id": "q2",
+        "text": "What mechanisms reduce mixed-batch execution overhead, e.g. kernel, memory, or synchronization costs?",
+        "required": true
+      },
+      {
+        "id": "q3",
+        "text": "Which of these methods are implemented in vLLM, and which vLLM features or plugins target Ascend NPUs?",
+        "required": true
+      },
+      {
+        "id": "q4",
+        "text": "What evidence exists on latency/throughput tradeoffs and limits of these approaches for Ascend?",
+        "required": true
+      }
+    ],
+    "requestedOutputs": [
+      "mechanism_comparison",
+      "evidence_limits",
+      "minimal_validation"
+    ],
+    "recentPaperQueries": [
+      {
+        "id": "r1",
+        "conceptIds": [
+          "chunked-prefill",
+          "mixed-batching",
+          "decode-latency"
+        ],
+        "groups": [
+          [
+            "chunked prefill",
+            "prefill chunking"
+          ],
+          [
+            "mixed batching",
+            "continuous batching"
+          ],
+          [
+            "decode latency",
+            "inter token latency"
+          ]
+        ]
+      },
+      {
+        "id": "r2",
+        "conceptIds": [
+          "vllm-ascend",
+          "execution-overhead"
+        ],
+        "groups": [
+          [
+            "vLLM",
+            "Ascend NPU"
+          ],
+          [
+            "execution overhead",
+            "kernel launch overhead"
+          ]
+        ]
+      }
+    ],
+    "backgroundPaperQueries": [
+      {
+        "id": "b1",
+        "conceptIds": [
+          "batch-scheduling",
+          "decode-latency"
+        ],
+        "groups": [
+          [
+            "batch scheduling",
+            "request prioritization"
+          ],
+          [
+            "decode latency",
+            "tail latency"
+          ]
+        ]
+      },
+      {
+        "id": "b2",
+        "conceptIds": [
+          "mixed-batching",
+          "execution-overhead"
+        ],
+        "groups": [
+          [
+            "mixed batching",
+            "prefill decode co batching"
+          ],
+          [
+            "execution overhead",
+            "memory overhead"
+          ]
+        ]
+      }
+    ],
+    "engineeringQueries": [
+      {
+        "id": "e1",
+        "conceptIds": [
+          "chunked-prefill",
+          "vllm-ascend"
+        ],
+        "terms": [
+          "vllm ascend chunked prefill",
+          "vLLM Ascend scheduler"
+        ]
+      },
+      {
+        "id": "e2",
+        "conceptIds": [
+          "mixed-batching",
+          "execution-overhead"
+        ],
+        "terms": [
+          "vLLM mixed batch overhead",
+          "Ascend NPU batching"
+        ]
+      }
+    ],
+    "requiresPapers": true,
+    "planningStatus": "generated"
+  },
+  "pullRequests": [
+    {
+      "id": "pr-vllm-41824",
+      "url": "https://github.com/vllm-project/vllm/pull/41824",
+      "repository": "vllm-project/vllm",
+      "number": 41824,
+      "title": "[Kernel] Enable in-place SSM state access for GDN chunk prefill kernel (Qwen3.5, Qwen3 Next, OLMo-Hybrid)",
+      "summary": "**This PR makes SSM state updates in-place for Triton continuous batching, removing redundant state-copy overhead from the prefill-with-decode path.**\n**Result: up to 36 GiB less per-step memory traffic, +10–13% throughput on large Qwen models (+41–56% on 0.8B).**\n## Purpose\nDuring continuous batching, each sequence's SSM state lives in a pre-allocated cache pool. Before this PR, the model layer copied state out of the pool, ran the kernel, then copied results back — doubling memory traffic per decode step **(For chunked-prefills step, eg. 1 prefill + 127 decode)**. At N=128, this is 4.5–36 GiB of redundant fp32 traffic per step across Qwen3.5-0.8B through Qwen3.6-27B.\nThis PR pushes the cache pool indices into the Triton kernel so it accesses state in-place via pointer arithmetic. For the FlashInfer backend, the new parameters are accepted but internal gather/scatter is retained (unchanged).\n```\n# Before (model layer does gather + scatter)\ninitial_state = ssm_state[indices].contiguous()     # alloc + copy\no, final_state = kernel(initial_state)              # compute\nssm_state[indices] = final_state                    # copy back\n# After (kernel accesses cache pool in-place)\no, final_state = kernel(ssm_state, ssm_state_indices, has_initial_state)\n```\n<details>\n<summary>Derivation — memory traffic saved</summary>\nState shape: `[N, H, V, K]` in float32 (`mamba_ssm_dtype: \"float32\"`), 4 bytes per element.\nEach gather+scatter reads the entire state and writes it back, …\n[…]\nDecode batches (N≥16) see **1.3–4.8×** speedup across all three model dims. Short prefill (T≤256): **1.2–1.6×**. Long prefill (T≥512): **1.0–1.2×** (compute-bound). OLMo decode_N128 regression (−11.6%) is likely register-pressure at the largest dim set — mixed scenarios unaffected.\n[…]\n| Qwen3.5-9B | **+58.5%** | **+381.8%** | **+118.0%** | **+394.7%** | **+427.9%** |\n| Qwen3.5-0.8B | **+41.4%** | **+57.8%** | **+409.0%** | **+166.6%** | **+824.9%** |\n| OLMo-Hybrid-7B | **+54.4%** | **+34.8%** | −11.6% | **+382.8%** | +0.3% |\n[…]\n| prefill_T64 | 80.9 | 52.2 | +55.0% |\n| prefill_T128 | 103.4 | 66.6 | +55.3% |\n| prefill_T256 | 131.1 | 101.4 | +29.3% |\n| prefill_T512 | 193.5 | 177.8 | +8.8% |\n| prefill_T1024 | 464.9 | 455.7 | +2.0% |\n| decode_N1 | 51.2 | 42.0 | +21.9% |\n| decode_N16 | 708.5 | 447.1 | +58.5% |\n| decode_N64 | 8732.7 | 1812.5 | +381.8% |\n| decode_N128 | 12880.9 | 5908.6 | +118.0% |\n| mixed_2pf_14d | 1169.4 | 378.9 | +208.6% |\n| mixed_4pf_28d | 4323.3 | 874.0 | …\n[…]",
+      "evidenceLevel": "GitHub PR 元数据与作者描述",
+      "state": "closed",
+      "createdAt": "2026-05-06T13:25:43Z",
+      "updatedAt": "2026-12-09T02:01:57Z",
+      "mergedAt": null,
+      "event": "closed",
+      "eventAt": "2026-12-09T02:01:57Z"
+    },
+    {
+      "id": "pr-vllm-72126",
+      "url": "https://github.com/vllm-project/vllm/pull/72126",
+      "repository": "vllm-project/vllm",
+      "number": 72126,
+      "title": "[Perf] FlashInferMLA: skip FlashInfer's auto dispatch in eager decode calls",
+      "summary": "### Motivation\nIn eager mixed prefill+decode steps (piecewise CUDA graphs), the decode slice of every MLA layer runs eagerly, so host overhead of `FlashInferMLAImpl.forward_mqa` is paid on every layer of every mixed step. On Blackwell, FlashInfer MLA is the default MLA backend, and on a CPU-bound step that host time is on the critical path.\n`trtllm_batch_decode_with_kv_cache_mla` is called with the default `backend=\"auto\"`. On every call, auto re-runs backend selection:\n- cute-dsl eligibility checks;\n- construction of every candidate runner;\n- an autotuner `choose_one` lookup.\nThis costs more host time than the kernel launch itself. Decode-only steps replay full CUDA graphs and pay it only at capture. Mixed steps pay it in every layer.\nThis overhead is the main reason splitting prefill and decode into separate steps ([#71369](https://github.com/vllm-project/vllm/pull/71369), `--pure-prefill-steps`) helps so much with FlashInfer MLA. This PR reduces that overhead without changing scheduling.\n### Modifications\n- `vllm/v1/attention/backends/mla/flashinfer_mla.py`: for eager calls on the path where trtllm-gen is eligible, pass `backend=\"trtllm-gen\"` explicitly. Graph capture (`torch.cuda.is_current_stream_capturing()`) and FlashInfer autotuning (`AutoTuner.get().is_tuning_mode`) keep `\"auto\"`, so captured graphs still bake in any tuned choice.\n### Why the kernel is unchanged\n- **vLLM doesn't tune this op by default.** The warmup's autotune dummy run treats every request as prefill, so it never exercises the MLA decode op. With the extensible KV cache, the op is also skipped explicitly (`Skipping FlashInfer autotuning for ops ('trtllm_batch_decode_mla',)`).\n- **Untuned `auto` picks the same kernel.** It falls back to trtllm-gen with its default tactic, which is exactly what this PR passes.\n- **The path is already restricted to trtllm-gen-eligible configs.** The change applies only on the branch for page size 32/64 that already passes the trtllm-gen counter buffer. DCP and head counts trtllm-gen can't tile still select cute-dsl explicitly, as before.\n- **Limitation:** where decode does get tuned (very small token budgets with a non-extensible KV cache), eager mixed-step calls now use trtllm-gen's default tactic rather than the tuned one. Graphed decode steps still use the tuned one. On GB200, a full tuning run picked trtllm-gen with tactic -1 for every batch bucket anyway.\n### Result\nDeepSeek-V2-Lite-Chat, 1x GB200, FlashInfer 0.7.6 (current pin), FLASHINFER_MLA, Python 3.14.5 (vLLM's defau …\n[…]",
+      "evidenceLevel": "GitHub PR 元数据与作者描述",
+      "state": "merged",
+      "createdAt": "2026-12-05T23:35:08Z",
+      "updatedAt": "2026-12-09T01:19:08Z",
+      "mergedAt": "2026-12-08T01:47:53Z",
+      "event": "updated",
+      "eventAt": "2026-12-09T01:19:08Z"
+    },
+    {
+      "id": "pr-vllm-ascend-20536",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/20536",
+      "repository": "vllm-project/vllm-ascend",
+      "number": 20536,
+      "title": "[Performance] Optimize GLM-5.3-Flash C8 TP8 prefill attention",
+      "summary": "### What this PR does / why we need it?\nReduce GLM-5.3-Flash C8 prefill latency on model runner V2 with projected K/V masked MHA on eligible A3 TP8 batches and FIA for admitted full-visible prefixes. Skip redundant KPool query selection while preserving compression and tail-cache updates. In PD deployments, enable the optimization only on P; routing requires pure prefill batches.\nPreserve explicit shared C8 block sizes for Mooncake transfers through the existing Mamba configuration patch. Backend-aware upstream block alignment remains its removal path.\nRefs #20486. Refs #15665.\n### Does this PR introduce _any_ user-facing change?\nYes: lower prefill latency and higher prefill-dominated throughput on supported TP8 shapes, without new configuration flags.\n### How was this patch tested?\n- Before the main merge: **634 focused CPU regressions passed**, and full `bash format.sh ci` passed.\n- After the main merge (2026-11-12): **127 isolated CPU tests passed**, plus two metadata-builder routing checks. These exercise real CPU tensor logic with vLLM/NPU import boundaries stubbed; they are not a full project UT run. Updated SFA hook fixtures, FP8 operator arguments and the TP row-sharding exclusion regression.\n- Ruff lint/format, Python syntax and PR-scope whitespace checks passed. Full project pytest was unavailable in the local Windows environment, and `bash format.sh ci` was blocked by the Git Bash sandbox startup error. CI is required for the complete checks.\n- Preserved main's TP row sharding, FP8 indexer caches and asynchronous PCP handling. Global query compaction remains disabled for TP row-sharded metadata. Hardware performance and AIME2026 accuracy were not rerun after this merge.\n- Earlier matched TP8/EP8 C8/MTP5 P/D measurements, with eager target/draft on P and `FULL_DECODE_ONLY` target/draft on D. With **1 output token**, measured input throughput improved as follows. This prefill-dominated measurement includes KV handoff and first-token decoding.\n| Input tokens | Concurrency | Input throughput change vs baseline |\n| --- | ---: | ---: |\n| 4K | 1 | +15.8% |\n| 4K | 8 | +23.1% |\n| 8K | 1 | +15.1% |\n| 8K | 8 | +7.9% |\n| 16K | 1 | +14.2% |\n| 16K | 8 | +4.3% |\n- With **1K output tokens**, the matched TTFT results were:\n| Input tokens | Concurrency | TTFT change vs baseline |\n| --- | ---: | ---: |\n| 4K | 1 | -11.9% |\n| 4K | 8 | -7.7% |\n| 8K | 1 | -14.6% |\n| 8K | 8 | -10.9% |\n| 16K | 1 | -12.8% |\n| 16K | 8 | -14.0% |\n[…]",
+      "evidenceLevel": "GitHub PR 元数据与作者描述",
+      "state": "open",
+      "createdAt": "2026-11-01T06:15:34Z",
+      "updatedAt": "2026-11-17T12:20:48Z",
+      "mergedAt": null,
+      "event": "updated",
+      "eventAt": "2026-11-17T12:20:48Z"
+    },
+    {
+      "id": "pr-vllm-ascend-25216",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/25216",
+      "repository": "vllm-project/vllm-ascend",
+      "number": 25216,
+      "title": "[Misc]feat: adapt to vLLM main (05574f85)",
+      "summary": "### What this PR does / why we need it?\nAdapt vllm-ascend to vLLM main commits up to December 08.\n### Changes\n| Files | Upstream vLLM change | vllm-ascend adaptation |\n|-------|---------------------|------------------------|\n| `vllm_ascend/attention/mla_v1.py` | [06ff18d6](https://github.com/vllm-project/vllm/commit/06ff18d69e2b295b140984d8410810d168cf3a13) — upstream 06ff18d6 (#60478) adds `_optimize_hf_multimodal_tower(...)` in `Gemma4ForConditionalGeneration.__init__` to fuse the eager vision/audio tower RMSNorm and 2D RoPE kernels, and batches the vision pooler. | the Ascend subclass now applies that tower optimizer to its vision and audio towers, importing and calling it only on the main tree under `not vllm_version_is(\"0.34.0\")`; the UT bare vision-tower mock gained an empty `modules()`\ntraversal. \"report_sha256\": \"8b7efa1817efd3ebf9b4c934f5c76ae55e838e79eb5308c0a88cfdb34aaa5154\", \"step_id\": \"step-1\", \"start_commit\": \"025fef082a7791d391c0943b8f0bce1fbe327cf4\", \"end_commit\": \"06ff18d69e2b295b140984d8410810d168cf3a13\", \"items\": [ { \"root_cause_id\": \"ebebfbd8ba3ff44d\", \"decision\": \"no_change\", \"reason\": \"SpeculativeConfig.use_dspark has an identical `use_dspark(self) -> bool` signature and body on the old and new trees; the report records no change and this step's diff does not touch vllm/config/speculative.py. The single Ascend caller already guards on\n`speculative_config is not None`.\", \"evidence\": [ \"vllm/config/speculative.py:2121\", \"vllm/config/speculative.py:2126\", \"vllm_ascend/attention/uti …\n[…]\n| `vllm_ascend/worker/v2/model_runner.py`<br>`vllm_ascend/worker/v2/aclgraph_utils.py`<br>`vllm_ascend/_310p/worker/v2/aclgraph.py`<br>`vllm_ascend/worker/worker.py`<br>`tests/ut/worker/test_model_runner_v2.py` | [ca91696c](https://github.com/vllm-project/vllm/commit/ca91696c6bf8e61c2b58723a3bc383eb60d9ec7f) — upstream #71947 unifies PP intermediate-tensor specs, moving `AsyncIntermediateTensors` from `gpu_worker` to `vllm.distributed.pp_transport`, replacing `pp_handler.broadcast_group` with per-spec `pp_handler.broadcasts`, and passing `pp_handler` into the CUDA-graph\n[…]\n| `vllm_ascend/device/hardware_profile.py` | A3 needs direct host submission while model ACL graphs are captured, which is an Ascend hardware trait rather than an upstream vLLM change. | adds `aclgraph_capture_requires_direct_host_submission` to `HardwareProfile` (default `False`, `True` for `AscendDeviceType.A3`); the helper that consumes it (`_direct_host_submission_for_aclgraph_capture`, which toggles `npu.set_task_queue_enable`) lives in `vllm_ …\n[…]",
+      "evidenceLevel": "GitHub PR 元数据与作者描述",
+      "state": "closed",
+      "createdAt": "2026-12-08T19:24:40Z",
+      "updatedAt": "2026-12-09T11:08:18Z",
+      "mergedAt": null,
+      "event": "updated",
+      "eventAt": "2026-12-09T11:08:18Z"
+    },
+    {
+      "id": "pr-vllm-ascend-25161",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/25161",
+      "repository": "vllm-project/vllm-ascend",
+      "number": 25161,
+      "title": "[Feature][Qwen4Exp] Add RecoverSSM binding and synchronous recovery graphs",
+      "summary": "### What this PR does / why we need it?\nBind the Ascend A5 TileLang GDN RecoverSSM operators (depends on #25160, merge second) to `Qwen4Exp` models (`Qwen3.8-Flash-Next`, plus `Qwen4-35B-A3B` / `Qwen4MoeForConditionalGeneration` when registered onto `vllm_ascend.models.qwen4_exp`) with synchronous recovery ACLGraphs and zero-copy decode paths.\n#### Architecture & Layering\n```mermaid\nflowchart TD\nsubgraph Platform[\"Platform & Model Layer (models/ & patch/)\"]\nP1[\"patch_replayssm_config.py (MTP draft isolation + GDN validation)\"]\nP2[\"qwen4_exp/recoverssm_config.py (Qwen4Exp/Qwen4Moe opt-in)\"]\nP3[\"qwen4_exp/model.py & ple.py (3-state layout + PLE isolation)\"]\nend\nsubgraph Worker[\"Worker & Runner Base (worker/)\"]\nW1[\"worker.py & model_runner.py (zero GDN imports)\"]\n[…]\nA4[\"gdn_recoverssm_execution.py (isolated 1-page profiling + Commit ACLGraph)\"]\n[…]\n- `vllm_ascend/compilation/acl_graph.py`: **0 diff** (isolated 1-page multi-group + `align` block-table profiling in `gdn_recoverssm_execution.py` without calling `runner.initialize_kv_cache` or `_teardown_profiling_state`).\n- `vllm_ascend/worker/worker.py` & `vllm_ascend/worker/v2/model_runner.py`: Decoupled via generic `AscendModelState` lifecycle hooks (`reserve_extra_graph_memory`, `capture_extra_graphs`, `close_extra_graphs`); `initialize_kv_cache` signature unchanged (preserving `_310p` override contract).\n[…]\nYes. Users serving Qwen4 GDN models with `--use-replayssm` and MTP speculative decoding on Ascend A5 automaticall …\n[…]\n- **Chip-specific vs shared path**: Ascend A5 (950DT) chip-specific TileLang backend + recovery ACLGraph path for Qwen4 GDN models; non-A5 hardware and `Qwen3.5` / `Qwen3.6` models use the existing Triton path unchanged.\n[…]\nObserved: **`643 passed, 0 failed`**; `ruff check` (41 files), `ruff format --check` (41 files), `mypy --follow-imports=skip` (25 source files) — **0 issues**.\n- **Single-card A5 NPU tests**: **`129/129 passed`** (`tests/e2e/nightly/single_node/ops/tilelang/test_tilelang_gdn_{metadata,commit,recoverssm}.py`).\n[…]\n- **Setup**: Ascend 950DT (8 cards), disaggregated prefill/decode (**P4+D4**: 1 prefill instance × 4 cards TP2×DP2 + 1 decode instance × 4 cards TP2×DP2, MooncakeConnectorV2, 52 GiB D4 KV budget), model `Qwen3.8-Flash-Next-w4a8-mxfp`, `MTP num_speculative_tokens=3`, `mamba_ssm_cache_dtype=bfloat16`, `FULL_DECODE_ONLY` ACLGraph, workload `16K` input / `1K` output tokens, `1000` requests (`ais_bench`).\n[…]\n| Comparison Scope | Mode / Concurrency | Throughput (tok/s) | Per-Card (tok/s/ca …\n[…]",
+      "evidenceLevel": "GitHub PR 元数据与作者描述",
+      "state": "open",
+      "createdAt": "2026-12-08T11:33:34Z",
+      "updatedAt": "2026-12-09T10:17:33Z",
+      "mergedAt": null,
+      "event": "updated",
+      "eventAt": "2026-12-09T10:17:33Z"
+    }
+  ],
+  "domainPapers": [
+    {
+      "id": "arxiv-2610.29171",
+      "title": "TrainBridge: Agentic NPU Training Optimization Guided by GPU Compilation Evidence",
+      "publishedAt": "2026-10-21T04:00:48Z",
+      "summary": "We study how to improve training efficiency on Ascend NPUs. In the NPU training programs we study, framework-level compilation optimizations such as operator fusion are only partially applied, leaving fragmented computation and avoidable execution overheads. Profiling-guided tuning can address these inefficiencies, but it often requires costly trial and error. To make training on NPUs more efficient, we propose TrainBridge, an agentic approach for transferring GPU optimization guidance to NPU training. TrainBridge uses the highly optimized execution produced by mature GPU compilation stacks as a task-specific reference for NPU tuning. It extracts optimization intents from the GPU training execution to guide NPU program rewrites and further refines the rewritten program through iterative profiling. Our GPU-to-NPU migration experiments show that TrainBridge achieves an average 1.7x speedup across four workloads covering LLM pretraining, image classification, and vision-language training, and an average speedup of nearly 2.0x across 27 Modded-NanoGPT speedrun records with highly optimized GPU implementations.",
+      "abstract": "We study how to improve training efficiency on Ascend NPUs. In the NPU training programs we study, framework-level compilation optimizations such as operator fusion are only partially applied, leaving fragmented computation and avoidable execution overheads. Profiling-guided tuning can address these inefficiencies, but it often requires costly trial and error. To make training on NPUs more efficient, we propose TrainBridge, an agentic approach for transferring GPU optimization guidance to NPU training. TrainBridge uses the highly optimized execution produced by mature GPU compilation stacks as a task-specific reference for NPU tuning. It extracts optimization intents from the GPU training execution to guide NPU program rewrites and further refines the rewritten program through iterative profiling. Our GPU-to-NPU migration experiments show that TrainBridge achieves an average 1.7x speedup across four workloads covering LLM pretraining, image classification, and vision-language training, and an average speedup of nearly 2.0x across 27 Modded-NanoGPT speedrun records with highly optimized GPU implementations.",
+      "categories": [
+        "cs.CL",
+        "cs.AI"
+      ]
+    },
+    {
+      "id": "arxiv-2510.14392",
+      "title": "FairBatching: Fairness-Aware Batch Formation for LLM Inference",
+      "publishedAt": "2025-10-16T07:43:56Z",
+      "summary": "Large language model (LLM) inference systems face a fundamental tension between minimizing Time-to-First-Token (TTFT) latency for new requests and maintaining a high, steady token generation rate (low Time-Per-Output-Token, or TPOT) for ongoing requests. Existing stall-free batching schedulers proposed by Sarathi, while effective at preventing decode stalls, introduce significant computational unfairness. They prioritize decode tasks excessively, simultaneously leading to underutilized decode slack and unnecessary prefill queuing delays, which collectively degrade the system's overall quality of service (QoS). This work identifies the root cause of this unfairness: the non-monotonic nature of Time-Between-Tokens (TBT) as a scheduling metric and the rigid decode-prioritizing policy that fails to adapt to dynamic workload bursts. We therefore propose FairBatching, a novel LLM inference scheduler that enforces fair resource allocation between prefill and decode tasks. It features an adaptive batch capacity determination mechanism, which dynamically adjusts the computational budget to improve the GPU utilization without triggering SLO violations. Its fair and dynamic batch formation algorithm breaks away from the decode-prioritizing paradigm, allowing computation resources to be reclaimed from bursting decode tasks to serve prefill surges, achieving global fairness. Furthermore, FairBatching provides a novel load estimation method, enabling more effective coordination with upper-level schedulers. Implemented and evaluated on realistic traces, FairBatching significantly reduces […]",
+      "abstract": "Large language model (LLM) inference systems face a fundamental tension between minimizing Time-to-First-Token (TTFT) latency for new requests and maintaining a high, steady token generation rate (low Time-Per-Output-Token, or TPOT) for ongoing requests. Existing stall-free batching schedulers proposed by Sarathi, while effective at preventing decode stalls, introduce significant computational unfairness. They prioritize decode tasks excessively, simultaneously leading to underutilized decode slack and unnecessary prefill queuing delays, which collectively degrade the system's overall quality of service (QoS). This work identifies the root cause of this unfairness: the non-monotonic nature of Time-Between-Tokens (TBT) as a scheduling metric and the rigid decode-prioritizing policy that fails to adapt to dynamic workload bursts. We therefore propose FairBatching, a novel LLM inference scheduler that enforces fair resource allocation between prefill and decode tasks. It features an adaptive batch capacity determination mechanism, which dynamically adjusts the computational budget to improve the GPU utilization without triggering SLO violations. Its fair and dynamic batch formation algorithm breaks away from the decode-prioritizing paradigm, allowing computation resources to be reclaimed from bursting decode tasks to serve prefill surges, achieving global fairness. Furthermore, FairBatching provides a novel load estimation method, enabling more effective coordination with upper-level schedulers. Implemented and evaluated on realistic traces, FairBatching significantly reduces TTFT tail latency by up to 2.29x while robustly maintaining TPOT SLOs, achieving overall 20.0% improvement in single-node capacity and 54.3% improvement in cluster-level capacity.",
+      "categories": [
+        "cs.DC",
+        "cs.AI"
+      ]
+    },
+    {
+      "id": "arxiv-2611.10049",
+      "title": "LoRazor: Trimming Adapter Execution for Efficient Multi-LoRA Serving",
+      "publishedAt": "2026-11-05T22:21:29Z",
+      "summary": "LoRA offers a parameter-efficient adaptation strategy, supporting multi-user workloads via customized adapters on a shared backbone. However, serving concurrent requests with different adapters introduces substantial computation and memory-management overhead. We ask the research question: Do all requests need their adapters throughout the whole generation process? Our motivational study reveals that employing LoRA adapters at every decoding step is unnecessary, releasing them early has limited impact on accuracy while substantially accelerating generation. Although skipping adapters early offers theoretical workload reduction, translating these computational savings into concrete throughput gains requires tailored GPU kernels. We present LoRazor, a multi-LoRA serving framework that combines early adapter release with active-row aware GPU kernels. LoRazor determines when to permanently release a request's adapter and continue decoding with the backbone alone. By dynamically resizing LoRA kernel launches as adapters are released, LoRazor trims idle GPU blocks. Across two backbones and four tasks, LoRazor achieves up to 3.02x request throughput and 2.53x output-token throughput over vLLM multi-LoRA, with a mean relative task-accuracy decrease of 2.89%.",
+      "abstract": "LoRA offers a parameter-efficient adaptation strategy, supporting multi-user workloads via customized adapters on a shared backbone. However, serving concurrent requests with different adapters introduces substantial computation and memory-management overhead. We ask the research question: Do all requests need their adapters throughout the whole generation process? Our motivational study reveals that employing LoRA adapters at every decoding step is unnecessary, releasing them early has limited impact on accuracy while substantially accelerating generation. Although skipping adapters early offers theoretical workload reduction, translating these computational savings into concrete throughput gains requires tailored GPU kernels. We present LoRazor, a multi-LoRA serving framework that combines early adapter release with active-row aware GPU kernels. LoRazor determines when to permanently release a request's adapter and continue decoding with the backbone alone. By dynamically resizing LoRA kernel launches as adapters are released, LoRazor trims idle GPU blocks. Across two backbones and four tasks, LoRazor achieves up to 3.02x request throughput and 2.53x output-token throughput over vLLM multi-LoRA, with a mean relative task-accuracy decrease of 2.89%.",
+      "categories": [
+        "cs.AI"
+      ]
+    },
+    {
+      "id": "arxiv-2510.13223",
+      "title": "BanaServe: Unified KV Cache and Dynamic Module Migration for Balancing Disaggregated LLM Serving in AI Infrastructure",
+      "publishedAt": "2025-10-15T07:20:14Z",
+      "summary": "Large language models (LLMs) are increasingly deployed in AI infrastructure, driving the need for high throughput, resource efficient serving systems. Disaggregated LLM serving, which separates prompt prefill from auto-regressive decode, has emerged as a promising architecture by isolating their heterogeneous compute and memory demands. However, current disaggregated systems face three key limitations: (i) static resource allocation cannot adapt to highly dynamic workloads, causing over-provisioning that wastes resources or under-provisioning that violates service level objectives (SLOs); (ii) inherent load imbalance between prefill and decode stages, where prefill is compute-bound and decode is memory-bound, causes under-utilization in one tier while the other becomes a bottleneck; and (iii) prefix cache aware routing skews load distribution, as high cache hit rate prefill nodes attract disproportionately more requests, further degrading balance and efficiency. To address these issues, we present BanaServe, a dynamic orchestration framework that continuously rebalances computational and memory resources across prefill and decode instances while eliminating hotspots induced by cache. BanaServe introduces layer level weight migration, attention level Key Value Cache (KV Cache) migration, and Global KV Cache Store sharing with layer wise overlapped transmission, enabling both coarse grained (layer level) and fine grained (attention level) load redistribution with minimal latency overhead. These mechanisms allow routers to perform purely load aware scheduling, unconstrained by […]",
+      "abstract": "Large language models (LLMs) are increasingly deployed in AI infrastructure, driving the need for high throughput, resource efficient serving systems. Disaggregated LLM serving, which separates prompt prefill from auto-regressive decode, has emerged as a promising architecture by isolating their heterogeneous compute and memory demands. However, current disaggregated systems face three key limitations: (i) static resource allocation cannot adapt to highly dynamic workloads, causing over-provisioning that wastes resources or under-provisioning that violates service level objectives (SLOs); (ii) inherent load imbalance between prefill and decode stages, where prefill is compute-bound and decode is memory-bound, causes under-utilization in one tier while the other becomes a bottleneck; and (iii) prefix cache aware routing skews load distribution, as high cache hit rate prefill nodes attract disproportionately more requests, further degrading balance and efficiency. To address these issues, we present BanaServe, a dynamic orchestration framework that continuously rebalances computational and memory resources across prefill and decode instances while eliminating hotspots induced by cache. BanaServe introduces layer level weight migration, attention level Key Value Cache (KV Cache) migration, and Global KV Cache Store sharing with layer wise overlapped transmission, enabling both coarse grained (layer level) and fine grained (attention level) load redistribution with minimal latency overhead. These mechanisms allow routers to perform purely load aware scheduling, unconstrained by cache placement. Compared to vLLM, BanaServe achieves 1.2x-3.9x higher throughput with 3.9%-78.4% lower total processing time, and outperforms DistServe by 1.1x-2.8x in throughput with 1.4%-70.1% latency reduction.",
+      "categories": [
+        "cs.DC"
+      ]
+    },
+    {
+      "id": "arxiv-2610.41160",
+      "title": "ARK: Avoiding Routing Collisions for KV Cache Transfer in Disaggregated LLM Inference",
+      "publishedAt": "2026-10-30T02:35:39Z",
+      "summary": "Disaggregated LLM inference separates the prefill and decode phases across GPU pools, generating massive KV-cache transfers. Because these transfers last hundreds of milliseconds to seconds, they behave as mega elephant flows that dominate link bandwidth utilization. In this regime, stateless ECMP can perform poorly: hash collisions may overload one spine link while leaving others idle, stretching transfer times by seconds. Yet this same persistence makes coordination practical. Since these flows are long-lived, even lightweight one-to-all coordination can be amortized over their lifetime. We present ARK, a distributed elephant-flow path reservation mechanism. ARK coordinates senders to choose source ports whose hashes map concurrent flows onto distinct spines, without requiring switch changes or receiver-side packet reordering. Packet-level RDMA simulations show that ARK reduces mean and P95 FCT by up to 27.3% and 34.0% under moderate load, and further reduces mean TTFT by up to 12.9%.",
+      "abstract": "Disaggregated LLM inference separates the prefill and decode phases across GPU pools, generating massive KV-cache transfers. Because these transfers last hundreds of milliseconds to seconds, they behave as mega elephant flows that dominate link bandwidth utilization. In this regime, stateless ECMP can perform poorly: hash collisions may overload one spine link while leaving others idle, stretching transfer times by seconds. Yet this same persistence makes coordination practical. Since these flows are long-lived, even lightweight one-to-all coordination can be amortized over their lifetime. We present ARK, a distributed elephant-flow path reservation mechanism. ARK coordinates senders to choose source ports whose hashes map concurrent flows onto distinct spines, without requiring switch changes or receiver-side packet reordering. Packet-level RDMA simulations show that ARK reduces mean and P95 FCT by up to 27.3% and 34.0% under moderate load, and further reduces mean TTFT by up to 12.9%.",
+      "categories": [
+        "cs.NI",
+        "cs.AI",
+        "cs.DC"
+      ]
+    },
+    {
+      "id": "arxiv-2601.11590",
+      "title": "EPD-Serve: A Flexible Multimodal EPD Disaggregation Inference Serving System On Ascend",
+      "publishedAt": "2026-01-05T03:17:15Z",
+      "summary": "With the widespread adoption of large multimodal models, efficient inference across text, image, audio, and video modalities has become critical. However, existing multimodal inference systems typically employ monolithic architectures that tightly couple the Encode, Prefill, and Decode stages on homogeneous hardware, neglecting the heterogeneous computational characteristics of each stage. This design leads to inefficient resource utilization and limited system throughput. To address these issues, we propose EPD-Serve, a stage-level disaggregated inference serving system for multimodal models. EPD-Serve decouples the inference pipeline into independent Encode, Prefill, and Decode stages, enabling logical isolation and flexible co-located deployment through dynamic orchestration. Leveraging the Ascend interconnect topology, EPD-Serve introduces asynchronous feature prefetching between Encode and Prefill stages and a hierarchical grouped KV cache transmission mechanism between Prefill and Decode stages to improve cross-node communication efficiency. In addition, EPD-Serve incorporates multi-route scheduling, instance-level load balancing, and multi-stage hardware co-location with spatial multiplexing to better support diverse multimodal workloads. Comprehensive experiments on multimodal understanding models demonstrate that, under high-concurrency scenarios, EPD-Serve improves end-to-end throughput by 57.37-69.48% compared to PD-disaggregated deployment, while satisfying strict SLO constraints, including TTFT below 2000 ms and TPOT below 50 ms. These results highlight the eff […]",
+      "abstract": "With the widespread adoption of large multimodal models, efficient inference across text, image, audio, and video modalities has become critical. However, existing multimodal inference systems typically employ monolithic architectures that tightly couple the Encode, Prefill, and Decode stages on homogeneous hardware, neglecting the heterogeneous computational characteristics of each stage. This design leads to inefficient resource utilization and limited system throughput. To address these issues, we propose EPD-Serve, a stage-level disaggregated inference serving system for multimodal models. EPD-Serve decouples the inference pipeline into independent Encode, Prefill, and Decode stages, enabling logical isolation and flexible co-located deployment through dynamic orchestration. Leveraging the Ascend interconnect topology, EPD-Serve introduces asynchronous feature prefetching between Encode and Prefill stages and a hierarchical grouped KV cache transmission mechanism between Prefill and Decode stages to improve cross-node communication efficiency. In addition, EPD-Serve incorporates multi-route scheduling, instance-level load balancing, and multi-stage hardware co-location with spatial multiplexing to better support diverse multimodal workloads. Comprehensive experiments on multimodal understanding models demonstrate that, under high-concurrency scenarios, EPD-Serve improves end-to-end throughput by 57.37-69.48% compared to PD-disaggregated deployment, while satisfying strict SLO constraints, including TTFT below 2000 ms and TPOT below 50 ms. These results highlight the effectiveness of stage-level disaggregation for optimizing multimodal large model inference systems.",
+      "categories": [
+        "cs.DC",
+        "cs.AI"
+      ]
+    },
+    {
+      "id": "arxiv-2412.18106",
+      "title": "Tackling the Dynamicity in a Production LLM Serving System with SOTA Optimizations via Hybrid Prefill/Decode/Verify Scheduling on Efficient Meta-kernels",
+      "url": "https://arxiv.org/abs/2412.18106v1",
+      "publishedAt": "2024-12-24T02:27:44Z",
+      "summary": "Meeting growing demands for low latency and cost efficiency in production-grade large language model (LLM) serving systems requires integrating advanced optimization techniques. However, dynamic and unpredictable input-output lengths of LLM, compounded by these optimizations, exacerbate the issues of workload variability, making it difficult to maintain high efficiency on AI accelerators, especially DSAs with tile-based programming models. To address this challenge, we introduce XY-Serve, a versatile, Ascend native, end-to-end production LLM-serving system. The core idea is an abstraction mechanism that smooths out the workload variability by decomposing computations into unified, hardware-friendly, fine-grained meta primitives. For attention, we propose a meta-kernel that computes the basic pattern of matmul-softmax-matmul with architectural-aware tile sizes. For GEMM, we introduce a virtual padding scheme that adapts to dynamic shape changes while using highly efficient GEMM primitives with assorted fixed tile sizes. XY-Serve sits harmoniously with vLLM. Experimental results show up to 89% end-to-end throughput improvement compared with current publicly available baselines on Ascend NPUs. Additionally, our approach outperforms existing GEMM (average 14.6% faster) and attention (average 21.5% faster) kernels relative to existing libraries. While the work is Ascend native, we believe the approach can be readily applicable to SIMT architectures as well.",
+      "abstract": "Meeting growing demands for low latency and cost efficiency in production-grade large language model (LLM) serving systems requires integrating advanced optimization techniques. However, dynamic and unpredictable input-output lengths of LLM, compounded by these optimizations, exacerbate the issues of workload variability, making it difficult to maintain high efficiency on AI accelerators, especially DSAs with tile-based programming models. To address this challenge, we introduce XY-Serve, a versatile, Ascend native, end-to-end production LLM-serving system. The core idea is an abstraction mechanism that smooths out the workload variability by decomposing computations into unified, hardware-friendly, fine-grained meta primitives. For attention, we propose a meta-kernel that computes the basic pattern of matmul-softmax-matmul with architectural-aware tile sizes. For GEMM, we introduce a virtual padding scheme that adapts to dynamic shape changes while using highly efficient GEMM primitives with assorted fixed tile sizes. XY-Serve sits harmoniously with vLLM. Experimental results show up to 89% end-to-end throughput improvement compared with current publicly available baselines on Ascend NPUs. Additionally, our approach outperforms existing GEMM (average 14.6% faster) and attention (average 21.5% faster) kernels relative to existing libraries. While the work is Ascend native, we believe the approach can be readily applicable to SIMT architectures as well.",
+      "categories": [
+        "cs.AI",
+        "cs.DC",
+        "cs.LG"
+      ],
+      "primary_category": "cs.AI",
+      "track": "background"
+    },
+    {
+      "id": "arxiv-2606.05868",
+      "title": "YouZhi: Towards High-Concurrency Financial LLMs via Adaptive GQA-to-MLA Transition",
+      "url": "https://arxiv.org/abs/2606.05868v1",
+      "publishedAt": "2026-06-04T08:44:37Z",
+      "summary": "Large language models (LLMs) drive significant financial innovations, yet their high-concurrency deployment is severely bottlenecked by KV cache memory overhead, which inflates infrastructure costs and throttles scalability. To address this, we propose YouZhi-LLM, a highly efficient financial LLM empowered by a comprehensive structural transition and training pipeline natively built on the Huawei Ascend ecosystem. At its algorithmic core, YouZhi-LLM features a layer-adaptive GQA-to-MLA transition framework that dynamically assigns per-layer FreqFold sizes, maximizing KV-cache compression while minimizing perplexity degradation. To recover representation capacity and inject domain expertise, the Ascend-based training pipeline seamlessly integrates generalized knowledge distillation with financial-specific supervised fine-tuning. Evaluations demonstrate the superiority of this systematic approach, with the adaptive transition reducing perplexity degradation by up to 35% over uniform baselines. Crucially, when evaluated on Ascend NPUs via vLLM-Ascend, the massive KV-cache reduction translates directly into deployment efficiency. Compared to their respective base models, YouZhi-7B yields a 12.3% improvement in average financial benchmark score alongside a 2.69$\\times$ increase in maximum concurrency; similarly, YouZhi-14B achieves a 7.0% accuracy gain and a 2.43$\\times$ concurrency boost, establishing a new paradigm for cost-effective, high-throughput financial inference.",
+      "abstract": "Large language models (LLMs) drive significant financial innovations, yet their high-concurrency deployment is severely bottlenecked by KV cache memory overhead, which inflates infrastructure costs and throttles scalability. To address this, we propose YouZhi-LLM, a highly efficient financial LLM empowered by a comprehensive structural transition and training pipeline natively built on the Huawei Ascend ecosystem. At its algorithmic core, YouZhi-LLM features a layer-adaptive GQA-to-MLA transition framework that dynamically assigns per-layer FreqFold sizes, maximizing KV-cache compression while minimizing perplexity degradation. To recover representation capacity and inject domain expertise, the Ascend-based training pipeline seamlessly integrates generalized knowledge distillation with financial-specific supervised fine-tuning. Evaluations demonstrate the superiority of this systematic approach, with the adaptive transition reducing perplexity degradation by up to 35% over uniform baselines. Crucially, when evaluated on Ascend NPUs via vLLM-Ascend, the massive KV-cache reduction translates directly into deployment efficiency. Compared to their respective base models, YouZhi-7B yields a 12.3% improvement in average financial benchmark score alongside a 2.69$\\times$ increase in maximum concurrency; similarly, YouZhi-14B achieves a 7.0% accuracy gain and a 2.43$\\times$ concurrency boost, establishing a new paradigm for cost-effective, high-throughput financial inference.",
+      "categories": [
+        "cs.CL"
+      ],
+      "primary_category": "cs.CL",
+      "track": "background"
+    },
+    {
+      "id": "arxiv-2505.17155",
+      "title": "TrimR: Verifier-based Training-Free Thinking Compression for Efficient Test-Time Scaling",
+      "url": "https://arxiv.org/abs/2505.17155v2",
+      "publishedAt": "2025-05-22T12:23:30Z",
+      "summary": "Large Reasoning Models (LRMs) demonstrate exceptional capability in tackling complex mathematical, logical, and coding tasks by leveraging extended Chain-of-Thought (CoT) reasoning. Test-time scaling methods, such as prolonging CoT with explicit token-level exploration, can push LRMs' accuracy boundaries, but they incur significant decoding overhead. A key inefficiency source is LRMs often generate redundant thinking CoTs, which demonstrate clear structured overthinking and underthinking patterns. Inspired by human cognitive reasoning processes and numerical optimization theories, we propose TrimR, a verifier-based, training-free, efficient framework for dynamic CoT compression to trim reasoning and enhance test-time scaling, explicitly tailored for production-level deployment. Our method employs a lightweight, pretrained, instruction-tuned verifier to detect and truncate redundant intermediate thoughts of LRMs without any LRM or verifier fine-tuning. We present both the core algorithm and asynchronous online system engineered for high-throughput industrial applications. Empirical evaluations on Ascend NPUs and vLLM show that our framework delivers substantial gains in inference efficiency under large-batch workloads. In particular, on the four MATH500, AIME24, AIME25, and GPQA benchmarks, the reasoning runtime of Pangu Pro MoE, Pangu-R-38B, QwQ-32B, and DeepSeek-R1-Distill-Qwen-32B is improved by up to 70% with negligible impact on accuracy.",
+      "abstract": "Large Reasoning Models (LRMs) demonstrate exceptional capability in tackling complex mathematical, logical, and coding tasks by leveraging extended Chain-of-Thought (CoT) reasoning. Test-time scaling methods, such as prolonging CoT with explicit token-level exploration, can push LRMs' accuracy boundaries, but they incur significant decoding overhead. A key inefficiency source is LRMs often generate redundant thinking CoTs, which demonstrate clear structured overthinking and underthinking patterns. Inspired by human cognitive reasoning processes and numerical optimization theories, we propose TrimR, a verifier-based, training-free, efficient framework for dynamic CoT compression to trim reasoning and enhance test-time scaling, explicitly tailored for production-level deployment. Our method employs a lightweight, pretrained, instruction-tuned verifier to detect and truncate redundant intermediate thoughts of LRMs without any LRM or verifier fine-tuning. We present both the core algorithm and asynchronous online system engineered for high-throughput industrial applications. Empirical evaluations on Ascend NPUs and vLLM show that our framework delivers substantial gains in inference efficiency under large-batch workloads. In particular, on the four MATH500, AIME24, AIME25, and GPQA benchmarks, the reasoning runtime of Pangu Pro MoE, Pangu-R-38B, QwQ-32B, and DeepSeek-R1-Distill-Qwen-32B is improved by up to 70% with negligible impact on accuracy.",
+      "categories": [
+        "cs.LG",
+        "cs.AI",
+        "cs.CL"
+      ],
+      "primary_category": "cs.LG",
+      "track": "background"
+    },
+    {
+      "id": "arxiv-2606.07665",
+      "title": "AgentCompile: An LLM-Guided Compiler for Direct CUDA Inference",
+      "url": "https://arxiv.org/abs/2606.07665v3",
+      "publishedAt": "2026-06-04T03:49:56Z",
+      "summary": "Transformer inference increasingly relies on specialized compiler and runtime support, while recent LLMs can generate nontrivial CUDA kernels. However, unconstrained generation guarantees neither correctness nor performance. We present \\textsc{AgentCompile}, an LLM-guided CUDA inference compiler that combines two complementary uses of LLMs. First, the LLM provides advisory metadata for compiler-derived region summaries and bounded candidate spaces. The compiler then instantiates template-based CUDA candidates, validates correctness, selects implementations by measured latency, and falls back when specialization is unsupported or unprofitable. Second, under compiler-defined contracts, the LLM directly generates five classes of decode-critical kernels to accelerate inference, prompted by distilled optimization principles. \\textsc{AgentCompile} integrates these kernels into a serving runtime with paged KV cache, continuous batching, preemption, chunked prefill, and bucketed full-step CUDA Graph replay. Across six evaluated model families, \\textsc{AgentCompile} achieves speedups of \\textbf{2.23--6.98$\\times$} over PyTorch eager for single-request generation, and \\textbf{1.04--1.16$\\times$} over vLLM for both single-request generation and multi-request serving. Our code is publicly available at https://github.com/veneno1213822/AgentCompile.",
+      "abstract": "Transformer inference increasingly relies on specialized compiler and runtime support, while recent LLMs can generate nontrivial CUDA kernels. However, unconstrained generation guarantees neither correctness nor performance. We present \\textsc{AgentCompile}, an LLM-guided CUDA inference compiler that combines two complementary uses of LLMs. First, the LLM provides advisory metadata for compiler-derived region summaries and bounded candidate spaces. The compiler then instantiates template-based CUDA candidates, validates correctness, selects implementations by measured latency, and falls back when specialization is unsupported or unprofitable. Second, under compiler-defined contracts, the LLM directly generates five classes of decode-critical kernels to accelerate inference, prompted by distilled optimization principles. \\textsc{AgentCompile} integrates these kernels into a serving runtime with paged KV cache, continuous batching, preemption, chunked prefill, and bucketed full-step CUDA Graph replay. Across six evaluated model families, \\textsc{AgentCompile} achieves speedups of \\textbf{2.23--6.98$\\times$} over PyTorch eager for single-request generation, and \\textbf{1.04--1.16$\\times$} over vLLM for both single-request generation and multi-request serving. Our code is publicly available at https://github.com/veneno1213822/AgentCompile.",
+      "categories": [
+        "cs.PL",
+        "cs.AI"
+      ],
+      "primary_category": "cs.PL",
+      "track": "background"
+    }
+  ],
+  "brokenParagraphs": [
+    {
+      "report": "q1",
+      "path": "sections.3.paragraphs.2",
+      "text": "动态 chunk 针对的是另一瓶颈：固定 max_num_scheduled_tokens 可能使 PP 各阶段执行时间不均。方案在启动时 profile prefill 延迟、拟合二次模型，运行时由 predict_chunk_size() 求解 chunk 大小，待人工复核，并对齐到 max(page_size, ；这些数值是方案参数，不是性能结果。其有效性取决于 profiling 模型能否代表实际 PP 执行，且需要承担启动测量和运行时预测成本。，故不能声称其收益已验证，更不能由移植来源推定当前 vLLM-Ascend 的支持状态。",
+      "warnings": [
+        {
+          "path": "sections.3.paragraphs.2",
+          "sourceIds": [
+            "pr-vllm-ascend-22751",
+            "pr-vllm-41247"
+          ],
+          "reasonCode": "numeric_binding_unverified",
+          "sourceId": "pr-vllm-ascend-22751",
+          "section": "sections.3",
+          "field": "sections.3.paragraphs.2",
+          "claim": "pr-vllm-41247则不是decode准入策略",
+          "reason": "numeric_or_performance_claim_not_bound_to_read_excerpt"
+        },
+        {
+          "path": "sections.3.paragraphs.2",
+          "sourceIds": [
+            "pr-vllm-ascend-22751",
+            "pr-vllm-41247"
+          ],
+          "reasonCode": "numeric_binding_unverified",
+          "sourceId": "pr-vllm-ascend-22751",
+          "section": "sections.3",
+          "field": "sections.3.paragraphs.2",
+          "claim": "再以默认0.8的smooth_factor做指数平滑",
+          "reason": "numeric_or_performance_claim_not_bound_to_read_excerpt"
+        },
+        {
+          "path": "sections.3.paragraphs.2",
+          "sourceIds": [
+            "pr-vllm-ascend-22751",
+            "pr-vllm-41247"
+          ],
+          "reasonCode": "numeric_binding_unverified",
+          "sourceId": "pr-vllm-ascend-22751",
+          "section": "sections.3",
+          "field": "sections.3.paragraphs.2",
+          "claim": "64)",
+          "reason": "numeric_or_performance_claim_not_bound_to_read_excerpt"
+        },
+        {
+          "path": "sections.3.paragraphs.2",
+          "sourceIds": [
+            "pr-vllm-ascend-22751",
+            "pr-vllm-41247"
+          ],
+          "reasonCode": "numeric_binding_unverified",
+          "sourceId": "pr-vllm-ascend-22751",
+          "section": "sections.3",
+          "field": "sections.3.paragraphs.2",
+          "claim": "其移植来源包括vllm-ascend PR #7896",
+          "reason": "numeric_or_performance_claim_not_bound_to_read_excerpt"
+        },
+        {
+          "path": "sections.3.paragraphs.2",
+          "sourceIds": [
+            "pr-vllm-ascend-22751",
+            "pr-vllm-41247"
+          ],
+          "reasonCode": "numeric_binding_unverified",
+          "sourceId": "pr-vllm-ascend-22751",
+          "section": "sections.3",
+          "field": "sections.3.paragraphs.2",
+          "claim": "再以默认 0.8 的 smooth_factor 做指数平滑",
+          "reason": "numeric_or_performance_claim_not_bound_to_read_excerpt"
+        },
+        {
+          "path": "sections.3.paragraphs.2",
+          "sourceIds": [
+            "pr-vllm-ascend-22751",
+            "pr-vllm-41247"
+          ],
+          "reasonCode": "numeric_binding_unverified",
+          "sourceId": "pr-vllm-ascend-22751",
+          "section": "sections.3",
+          "field": "sections.3.paragraphs.2",
+          "claim": "PR 仍建议使用启用 PP 的模型做端到端评估以验证 TTFT 改善",
+          "reason": "numeric_or_performance_claim_not_bound_to_read_excerpt"
+        }
+      ]
+    },
+    {
+      "report": "q1",
+      "path": "sections.4.paragraphs.2",
+      "text": "LoRazor 提供相邻的 GPU kernel 证据。其动机研究称，不必在每个 decode 步骤都使用 LoRA adapter，待人工复核；框架结合 early adapter release 与 active-row aware GPU kernels，随 adapter 释放动态缩小 launch，以裁减空闲 GPU block。摘要报告在两个 backbone、四个任务上，，。由于仅读摘要，且对象是 GPU multi-LoRA，。",
+      "warnings": [
+        {
+          "path": "sections.4.paragraphs.2",
+          "sourceIds": [
+            "pr-vllm-58542",
+            "arxiv-2611.10049"
+          ],
+          "reasonCode": "numeric_binding_unverified",
+          "sourceId": "pr-vllm-58542",
+          "section": "sections.4",
+          "field": "sections.4.paragraphs.2",
+          "claim": "提前释放对准确率影响有限且可显著加速生成",
+          "reason": "numeric_or_performance_claim_not_bound_to_read_excerpt"
+        },
+        {
+          "path": "sections.4.paragraphs.2",
+          "sourceIds": [
+            "pr-vllm-58542",
+            "arxiv-2611.10049"
+          ],
+          "reasonCode": "numeric_binding_unverified",
+          "sourceId": "pr-vllm-58542",
+          "section": "sections.4",
+          "field": "sections.4.paragraphs.2",
+          "claim": "相对vLLM multi-LoRA最高达到3.02×请求吞吐和2.53×输出token吞吐",
+          "reason": "numeric_or_performance_claim_not_bound_to_read_excerpt"
+        },
+        {
+          "path": "sections.4.paragraphs.2",
+          "sourceIds": [
+            "pr-vllm-58542",
+            "arxiv-2611.10049"
+          ],
+          "reasonCode": "numeric_binding_unverified",
+          "sourceId": "pr-vllm-58542",
+          "section": "sections.4",
+          "field": "sections.4.paragraphs.2",
+          "claim": "同时平均相对任务准确率下降2.89%",
+          "reason": "numeric_or_performance_claim_not_bound_to_read_excerpt"
+        },
+        {
+          "path": "sections.4.paragraphs.2",
+          "sourceIds": [
+            "pr-vllm-58542",
+            "arxiv-2611.10049"
+          ],
+          "reasonCode": "numeric_binding_unverified",
+          "sourceId": "pr-vllm-58542",
+          "section": "sections.4",
+          "field": "sections.4.paragraphs.2",
+          "claim": "这些结果不能证明混合prefill/decode等待或Ascend开销得到改善",
+          "reason": "numeric_or_performance_claim_not_bound_to_read_excerpt"
+        },
+        {
+          "path": "sections.4.paragraphs.2",
+          "sourceIds": [
+            "pr-vllm-58542",
+            "arxiv-2611.10049"
+          ],
+          "reasonCode": "numeric_binding_unverified",
+          "sourceId": "pr-vllm-58542",
+          "section": "sections.4",
+          "field": "sections.4.paragraphs.2",
+          "claim": "提前释放对准确率影响有限并可显著加速生成",
+          "reason": "numeric_or_performance_claim_not_bound_to_read_excerpt"
+        },
+        {
+          "path": "sections.4.paragraphs.2",
+          "sourceIds": [
+            "pr-vllm-58542",
+            "arxiv-2611.10049"
+          ],
+          "reasonCode": "numeric_binding_unverified",
+          "sourceId": "pr-vllm-58542",
+          "section": "sections.4",
+          "field": "sections.4.paragraphs.2",
+          "claim": "相对 vLLM multi-LoRA 最高达到 3.02×请求吞吐和 2.53×输出 token 吞吐",
+          "reason": "numeric_or_performance_claim_not_bound_to_read_excerpt"
+        },
+        {
+          "path": "sections.4.paragraphs.2",
+          "sourceIds": [
+            "pr-vllm-58542",
+            "arxiv-2611.10049"
+          ],
+          "reasonCode": "numeric_binding_unverified",
+          "sourceId": "pr-vllm-58542",
+          "section": "sections.4",
+          "field": "sections.4.paragraphs.2",
+          "claim": "同时平均相对任务准确率下降 2.89%",
+          "reason": "numeric_or_performance_claim_not_bound_to_read_excerpt"
+        },
+        {
+          "path": "sections.4.paragraphs.2",
+          "sourceIds": [
+            "pr-vllm-58542",
+            "arxiv-2611.10049"
+          ],
+          "reasonCode": "numeric_binding_unverified",
+          "sourceId": "pr-vllm-58542",
+          "section": "sections.4",
+          "field": "sections.4.paragraphs.2",
+          "claim": "这些结果不能证明混合 prefill/decode 等待或 Ascend 开销得到改善",
+          "reason": "numeric_or_performance_claim_not_bound_to_read_excerpt"
+        }
+      ]
+    },
+    {
+      "report": "q3",
+      "path": "sections.4.paragraphs.3",
+      "text": "待人工复核，，。但作者也明确限定，预测仍 confined to 完成 profiling 的那款 NPU。其实验平台为 Inferentia2 和 TPU，并非昇腾，所以这些数字只能作为误差与平台依赖的示例，不能用于预测 ACL Graph 收益。",
+      "warnings": [
+        {
+          "path": "sections.4.paragraphs.3",
+          "sourceIds": [
+            "arxiv-2604.18788",
+            "arxiv-2606.18042",
+            "arxiv-2611.23339",
+            "arxiv-2607.12839"
+          ],
+          "reasonCode": "numeric_binding_unverified",
+          "sourceId": "arxiv-2604.18788",
+          "section": "sections.4",
+          "field": "sections.4.paragraphs.3",
+          "claim": "HeteroMosaic 提供更宽泛的系统层对照：它把推理拆成保持依赖关系的 micro-batches 以暴露跨加速器重叠",
+          "reason": "numeric_or_performance_claim_not_bound_to_read_excerpt"
+        },
+        {
+          "path": "sections.4.paragraphs.3",
+          "sourceIds": [
+            "arxiv-2604.18788",
+            "arxiv-2606.18042",
+            "arxiv-2611.23339",
+            "arxiv-2607.12839"
+          ],
+          "reasonCode": "numeric_binding_unverified",
+          "sourceId": "arxiv-2604.18788",
+          "section": "sections.4",
+          "field": "sections.4.paragraphs.3",
+          "claim": "cpp 基线最高分别为 1.73×、1.78×、2.05× 加速",
+          "reason": "numeric_or_performance_claim_not_bound_to_read_excerpt"
+        },
+        {
+          "path": "sections.4.paragraphs.3",
+          "sourceIds": [
+            "arxiv-2604.18788",
+            "arxiv-2606.18042",
+            "arxiv-2611.23339",
+            "arxiv-2607.12839"
+          ],
+          "reasonCode": "numeric_binding_unverified",
+          "sourceId": "arxiv-2604.18788",
+          "section": "sections.4",
+          "field": "sections.4.paragraphs.3",
+          "claim": "并最高降低 45.3% 能耗",
+          "reason": "numeric_or_performance_claim_not_bound_to_read_excerpt"
+        },
+        {
+          "path": "sections.4.paragraphs.3",
+          "sourceIds": [
+            "arxiv-2604.18788",
+            "arxiv-2606.18042"
+          ],
+          "reasonCode": "numeric_binding_unverified",
+          "sourceId": "arxiv-2604.18788",
+          "section": "sections.4",
+          "field": "sections.4.paragraphs.3",
+          "claim": "作者测试了三个 1B–14B 模型、四种不同 SDK 和架构的 NPU、batch size 1–32 及四个真实数据集",
+          "reason": "numeric_or_performance_claim_not_bound_to_read_excerpt"
+        },
+        {
+          "path": "sections.4.paragraphs.3",
+          "sourceIds": [
+            "arxiv-2604.18788",
+            "arxiv-2606.18042"
+          ],
+          "reasonCode": "numeric_binding_unverified",
+          "sourceId": "arxiv-2604.18788",
+          "section": "sections.4",
+          "field": "sections.4.paragraphs.3",
+          "claim": "报告平均误差 2.15%、中位数 1.69%",
+          "reason": "numeric_or_performance_claim_not_bound_to_read_excerpt"
+        },
+        {
+          "path": "sections.4.paragraphs.3",
+          "sourceIds": [
+            "arxiv-2604.18788",
+            "arxiv-2606.18042"
+          ],
+          "reasonCode": "numeric_binding_unverified",
+          "sourceId": "arxiv-2604.18788",
+          "section": "sections.4",
+          "field": "sections.4.paragraphs.3",
+          "claim": "89.9% 的案例误差低于 5%",
+          "reason": "numeric_or_performance_claim_not_bound_to_read_excerpt"
+        }
+      ]
+    },
+    {
+      "report": "q3",
+      "path": "sections.5.paragraphs.3",
+      "text": "在 balanced 平台上，作者报告相对 iGPU、NPU 和 llama.待人工复核，。它既不涉及 vLLM-Ascend、CANN 或 ACL Graph，也不支持任何 ACL Graph 具体机制结论；其参照价值仅在于提醒工程验证需要记录设备争用、运行时开销和平台条件，。",
+      "warnings": [
+        {
+          "path": "sections.5.paragraphs.3",
+          "sourceIds": [
+            "arxiv-2611.23339",
+            "arxiv-2607.12839"
+          ],
+          "reasonCode": "numeric_binding_unverified",
+          "sourceId": "arxiv-2611.23339",
+          "section": "sections.5",
+          "field": "sections.5.paragraphs.3",
+          "claim": "cpp 基线最高分别为 1.73×、1.78×、2.05× 加速",
+          "reason": "numeric_or_performance_claim_not_bound_to_read_excerpt"
+        },
+        {
+          "path": "sections.5.paragraphs.3",
+          "sourceIds": [
+            "arxiv-2611.23339",
+            "arxiv-2607.12839"
+          ],
+          "reasonCode": "numeric_binding_unverified",
+          "sourceId": "arxiv-2611.23339",
+          "section": "sections.5",
+          "field": "sections.5.paragraphs.3",
+          "claim": "并最高降低 45.3% 能耗",
+          "reason": "numeric_or_performance_claim_not_bound_to_read_excerpt"
+        },
+        {
+          "path": "sections.5.paragraphs.3",
+          "sourceIds": [
+            "arxiv-2611.23339",
+            "arxiv-2607.12839"
+          ],
+          "reasonCode": "numeric_binding_unverified",
+          "sourceId": "arxiv-2611.23339",
+          "section": "sections.5",
+          "field": "sections.5.paragraphs.3",
+          "claim": "不能把其他平台的加速比迁移到昇腾",
+          "reason": "numeric_or_performance_claim_not_bound_to_read_excerpt"
+        }
+      ]
+    }
+  ]
+}

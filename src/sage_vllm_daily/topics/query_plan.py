@@ -186,6 +186,16 @@ minimal_validation等简短标识。近期和背景学术查询各最多2个，�
 
 # Deterministic vocabulary also works when translation/planning is unavailable.
 VOCABULARY = (
+    (
+        r"continuous[ -]batch|连续批处理|iteration[ -]level[ -]schedul",
+        "Continuous batching",
+        list(MECHANISM_SYNONYMS[0]),
+    ),
+    (
+        r"mixed.*prefill|混合.*prefill|混合批次|prefill.*decode.*mix",
+        "Mixed prefill decode",
+        list(MECHANISM_SYNONYMS[1]),
+    ),
     (r"(?:offload|卸载)", "MoE offloading", ["MoE offloading", "expert offloading"]),
     (
         r"(?:cuda\s*graph|static\s*graph|acl\s*graph|ascend\s*graph|静态图)",
@@ -272,7 +282,7 @@ def build_query_plan(query: str, model=None, deadline=None, *, requires_papers=T
     """Use only the caller's client; caller policy cannot be changed by a model."""
     if progress:
         progress("searching")
-    fallback = _fallback_plan(query, requires_papers)
+    fallback = ensure_mechanism_recall(_fallback_plan(query, requires_papers))
     if model is None or (query.isascii() and len(query.split()) <= 4):
         return fallback
     try:
@@ -291,15 +301,54 @@ def build_query_plan(query: str, model=None, deadline=None, *, requires_papers=T
             or not result.backgroundPaperQueries
         ):
             return fallback
-        return result.model_copy(
-            update={
-                "originalQuery": query,
-                "requiresPapers": requires_papers,
-                "planningStatus": "generated",
-            }
+        return ensure_mechanism_recall(
+            result.model_copy(
+                update={
+                    "originalQuery": query,
+                    "requiresPapers": requires_papers,
+                    "planningStatus": "generated",
+                }
+            )
         )
     except (HarnessError, httpx.HTTPError, ValueError, ResearchDeadline):
         return fallback
+
+
+def ensure_mechanism_recall(plan: QueryPlanV1) -> QueryPlanV1:
+    """Reserve a first-pass academic query for portable batching mechanisms.
+
+    Platform attribution remains an evidence question, rather than an AND
+    restriction on every paper. Keep the existing four-query HTTP budget.
+    """
+    text = " ".join([plan.originalQuery, *(term for c in plan.concepts for term in c.terms)])
+    if not re.search(r"\b(?:vllm|ascend|npu)\b", text, re.I) or not re.search(
+        r"continuous[ -]batch|chunked[ -]prefill|mixed[ -](?:prefill|batch)|"
+        r"decode[ -](?:stall|waiting)|连续批处理|混合.*prefill",
+        text,
+        re.I,
+    ):
+        return plan
+    terms = [
+        "continuous batching",
+        "chunked prefill",
+        "mixed prefill decode",
+        "iteration level scheduling",
+        "decode stall",
+    ]
+    ids = [c.id for c in plan.concepts if matches_mechanism(" ".join(c.terms), terms)]
+    ids = ids or [c.id for c in plan.concepts[:1]]
+    if not ids:
+        return plan
+    updates = {}
+    for field in ("recentPaperQueries", "backgroundPaperQueries"):
+        queries = getattr(plan, field)
+        broad = PaperQuery(
+            id=queries[0].id if queries else f"{field[:6]}-mechanism",
+            conceptIds=ids,
+            groups=[terms, list(SYSTEM_ANCHORS)],
+        )
+        updates[field] = [broad, *queries[1:]]
+    return plan.model_copy(update=updates)
 
 
 def compile_arxiv_query(query: PaperQuery | list[list[str]], start=None, end=None) -> str:

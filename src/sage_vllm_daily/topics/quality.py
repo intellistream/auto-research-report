@@ -387,7 +387,15 @@ def evaluate_research_quality(report: dict, *, requires_papers: bool = True) -> 
     # events. Preserve real failed calls even if evidence binding also failed.
     model_failed |= any(
         row.get("status")
-        in {"failed", "error", "unavailable", "budget_exceeded", "budget_exhausted"}
+        in {
+            "failed",
+            "error",
+            "unavailable",
+            "budget_exceeded",
+            "budget_exhausted",
+            "remote_protocol_error",
+            "transport_error",
+        }
         for row in [*process.get("modelCalls", []), *process.get("modelAttempts", [])]
     )
     model_failed |= any(

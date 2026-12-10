@@ -251,6 +251,9 @@ _RESULT_ASSERTION = re.compile(
     r"measured|observed|reported|results?\s+show)\b",
     re.I,
 )
+_STRUCTURAL_EXPRESSION = re.compile(
+    r"\b(?:max|min|ceil|floor)\s*\((?=[^)]*\b(?:page_size|chunk_size)\b)[\w\s,().+*/-]+\)"
+)
 
 
 def _configuration_matches(text):
@@ -297,11 +300,46 @@ def _metrics(text):
     return found
 
 
+def _text_spans(text, *, clauses=False):
+    """Split prose only outside paired expressions and dotted identifiers."""
+    pairs = {"(": ")", "（": "）", "[": "]", "【": "】", "{": "}"}
+    stack, start = [], 0
+    code = False
+    for index, character in enumerate(text):
+        if character == "`":
+            code = not code
+        if code:
+            continue
+        if character in pairs:
+            stack.append(pairs[character])
+        elif stack and character == stack[-1]:
+            stack.pop()
+        if stack:
+            continue
+        dot_boundary = character == "." and not (
+            index + 1 < len(text)
+            and index > 0
+            and re.match(r"[\w]", text[index - 1])
+            and re.match(r"[\w]", text[index + 1])
+        )
+        if character in (",，" if clauses else "。！？!?;；\n") or (not clauses and dot_boundary):
+            yield start, index, index + 1
+            start = index + 1
+    if start < len(text):
+        yield start, len(text), len(text)
+
+
 def _claims(text):
-    for sentence in re.split(r"[。！？!?;；\n]|\.(?!\d)", text):
-        for clause in re.split(r"[,，]|\b(?:but|while|whereas)\b|但是|而且", sentence, flags=re.I):
-            if clause.strip():
-                yield clause.strip(), sentence
+    for start, end, _ in _text_spans(text):
+        sentence = text[start:end]
+        for lo, hi, _ in _text_spans(sentence, clauses=True):
+            # Contrast boundaries still belong to the same grammatical clause
+            # for isolation, but each assertion must pass its own evidence gate.
+            for clause in re.split(
+                r"\b(?:but|while|whereas)\b|但是|而且", sentence[lo:hi], flags=re.I
+            ):
+                if clause.strip():
+                    yield clause.strip(), sentence
 
 
 def _conditions(text):
@@ -435,6 +473,15 @@ def _supported_claim(claim, context, sentence):
         exact = " ".join(claim.casefold().split()) == " ".join(source.casefold().split())
         if not metrics:
             if quantities and exact:
+                return True
+            if (
+                exact
+                and not _GAIN.search(claim)
+                and _STRUCTURAL_EXPRESSION.search(claim)
+                and not _numbers(_STRUCTURAL_EXPRESSION.sub("", claim))
+            ):
+                # Literal architecture expressions must still match the read
+                # source exactly; this is never a numeric/result exemption.
                 return True
             # Settings are allowed verbatim, but unknown performance metrics
             # cannot bypass the same-metric check via an exact quotation.
@@ -615,13 +662,12 @@ def _validate_required_outputs(body, query_plan):
 def _check_repair_preserves_sentences(body, repair, warnings):
     failed = {" ".join(row["context"].split()) for row in warnings if row["path"] == repair["path"]}
     original = _get_text(body, repair["path"])
-    boundary = r"[。！？!?;；\n]|\.(?!\d)"
     # Consume whole sentences in order, including repeated untouched sentences.
     repaired_sentences = iter(
-        " ".join(sentence.split()) for sentence in re.split(boundary, repair["text"])
+        " ".join(repair["text"][lo:hi].split()) for lo, hi, _ in _text_spans(repair["text"])
     )
-    for sentence in re.split(boundary, original):
-        context = " ".join(sentence.split())
+    for lo, hi, _ in _text_spans(original):
+        context = " ".join(original[lo:hi].split())
         if not context or context in failed:
             continue
         if context not in repaired_sentences:
@@ -629,29 +675,79 @@ def _check_repair_preserves_sentences(body, repair, warnings):
 
 
 def _retain_draft(body, warnings):
-    notice = "待人工复核"
     diagnostics = list(body.get("needsReview", []))
-    marked_paths = set()
+    by_path = {}
     for warning in warnings:
-        path = warning["path"]
-        text, claim = _get_text(body, path), warning.get("claim") or warning["context"]
-        count = text.count(claim)
-        if count:
-            available = (MAX_TEXT_LENGTH - len(text.replace(claim, ""))) // count
-            # A notice must not overflow a previously valid paragraph and lose
-            # the whole retained draft. The structured diagnostic always remains.
-            marker = (
-                ""
-                if path in marked_paths
-                else next(
-                    item for item in (notice, "待人工复核", "待核", "") if len(item) <= available
-                )
-            )
-            _set_text(body, path, text.replace(claim, marker, 1).replace(claim, ""))
-            marked_paths.add(path)
+        by_path.setdefault(warning["path"], []).append(warning)
         diagnostic = {key: value for key, value in warning.items() if key != "context"}
         if diagnostic not in diagnostics:
             diagnostics.append(diagnostic)
+    for path, failures in by_path.items():
+        text = _get_text(body, path)
+        claims = [row.get("claim") or row["context"] for row in failures]
+        retained = []
+        for start, end, stop in _text_spans(text):
+            sentence = text[start:end]
+            if (
+                any(
+                    sentence.count(left) != sentence.count(right)
+                    for left, right in (("(", ")"), ("（", "）"), ("[", "]"))
+                )
+                or sentence.rstrip().endswith(("，", ","))
+                or (
+                    text[stop:].startswith("待人工复核")
+                    and re.search(r"[A-Za-z_]\.$", text[start:stop])
+                )
+            ):
+                # Previously retained drafts can already contain a truncated
+                # expression/attribution. Quarantine the damaged sentence;
+                # never guess the missing code or resurrect rejected numbers.
+                continue
+            clauses = list(_text_spans(sentence, clauses=True))
+            rejected = {
+                index
+                for index, (lo, hi, _) in enumerate(clauses)
+                if any(claim in sentence[lo:hi] for claim in claims)
+            }
+            if not rejected:
+                retained.append(text[start:stop])
+                continue
+            # A condition or attribution is not a standalone assertion after
+            # its result disappears ("在…上，…", "摘要报告在…上，…").
+            for index in sorted(rejected):
+                previous = index - 1
+                while previous >= 0 and previous not in rejected:
+                    lo, hi, _ = clauses[previous]
+                    if not re.search(
+                        r"(?:在.+(?:上|下)|相对.+|相比.+|.*(?:报告|研究|作者)(?:称|指出|表明)?|"
+                        r".*(?:对齐到|为|是|以及|和|与))\s*$|"
+                        r"^\s*(?:on|under|relative to|compared to)\b",
+                        sentence[lo:hi],
+                        re.I,
+                    ):
+                        break
+                    rejected.add(previous)
+                    previous -= 1
+            pieces = [
+                sentence[lo:hi].strip()
+                for index, (lo, hi, _) in enumerate(clauses)
+                if index not in rejected and sentence[lo:hi].strip()
+            ]
+            if pieces:
+                separator = "，" if "，" in sentence else ", "
+                retained.append(separator.join(pieces) + text[end:stop])
+        cleaned = "".join(retained)
+        # Mark once per field, as a complete sentence instead of splicing a
+        # label into a formula, identifier or dependent phrase.
+        cleaned = re.sub(r"待人工复核[。；，,;\s]*", "", cleaned)
+        cleaned = re.sub(r"[，,；;]+\s*([。！？!?])", r"\1", cleaned)
+        cleaned = re.sub(r"[，,；;]{2,}", "；", cleaned).strip("，,；; \n")
+        marker = "待人工复核。"
+        if cleaned and cleaned[-1] not in "。！？!?.;；" and len(cleaned) < MAX_TEXT_LENGTH:
+            cleaned += "。"
+        available = MAX_TEXT_LENGTH - len(cleaned)
+        marker = next(item for item in (marker, "待核。", "") if len(item) <= available)
+        _set_text(body, path, cleaned + marker)
     body["needsReview"] = diagnostics
     return body
 

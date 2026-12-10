@@ -13,11 +13,11 @@ from sage_vllm_daily.topics.reports import (
     reader_gap_label,
     reader_gaps,
     reader_inventory_reason,
-    reader_markdown_text,
     reader_metadata,
     reader_pr_coverage,
     reader_pr_entries,
     reader_pr_groups,
+    reader_pr_text,
     reader_quality_lines,
     reader_research_sections,
     reader_safe_url,
@@ -177,8 +177,7 @@ def render_pdf(report, path, font_path=None):
             ("optimization", "优化方法"),
             ("effects_and_limits", "效果与边界"),
         ):
-            text = progress.get(field) or "本次尚未形成该项总结。"
-            story.append(p(f"{label}　{reader_markdown_text(text)}"))
+            story.append(p(f"{label}　{reader_pr_text(progress, field)}"))
     if groups is not None:
         for relevance, title in (
             ("pending", "待筛选 PR"),
@@ -203,7 +202,7 @@ def render_pdf(report, path, font_path=None):
         story.append(linked_title(source["url"], source["title"]))
         story.append(p(metadata, "metaLead" if excerpt else "meta"))
         if excerpt:
-            story.append(p(reader_markdown_text(reader_excerpt(excerpt))))
+            story.append(p(reader_excerpt(reader_pr_text(progress, "optimization", excerpt))))
     story.append(p("相关论文", "heading"))
     if not report.get("papers"):
         story.append(p("本次检索范围内没有可展示的论文。"))
