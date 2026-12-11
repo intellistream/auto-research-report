@@ -99,7 +99,8 @@ def test_r3_reconstructed_claim_isolation_keeps_complete_clauses(text, claims, r
         row for row in retained["needsReview"] if row["reasonCode"] == "numeric_binding_unverified"
     ]
     assert "待人工复核" in result and len(numeric_warnings) == len(claims)
-    assert text.split("。")[-2] in result or "其他平台仍需单独核查。" in result
+    boundary = text.split("。")[-2].replace("这些结果", "现有摘录")
+    assert boundary in result or "其他平台仍需单独核查。" in result
 
 
 @pytest.mark.parametrize(
@@ -556,7 +557,8 @@ def test_transport_retry_is_once_counted_and_usage_unknown_survives_report(
     ) as client:
         flow = workflow(client)
         budget = harness.Budget("topic-research-synthesis", max_tokens=96000)
-        if recovers:
+        safe = error_type is httpx.ConnectError
+        if recovers and safe:
             assert (
                 flow.model.complete("research", [], budget).message["content"]
                 == '{"answer": "recovered"}'
@@ -570,11 +572,12 @@ def test_transport_retry_is_once_counted_and_usage_unknown_survives_report(
             if error_type is httpx.RemoteProtocolError
             else "transport_error"
         )
-        assert len(calls) == len(flow.model.attempts) == 2 and sleeps == [0.25]
+        assert len(calls) == len(flow.model.attempts) == (2 if safe else 1)
+        assert sleeps == ([0.25] if safe else [])
         assert flow.model.attempts[0]["status"] == code
         process = flow.receipts()["researchProcess"]
         failed = [row for row in process["modelCalls"] if row["status"] == code]
-        assert len(failed) == (1 if recovers else 2)
+        assert len(failed) == (1 if recovers and safe else 2 if safe else 1)
         assert all(row["usage_unknown"] is True and row["tokens"] is None for row in failed)
         assert all(row["status"] != "budget_exceeded" for row in process["modelCalls"])
         assert (
@@ -641,7 +644,7 @@ def test_nested_job_and_query_counters_share_one_transport_retry(monkeypatch):
 
     def upstream(request):
         calls.append(request)
-        raise httpx.RemoteProtocolError("private disconnect", request=request)
+        raise httpx.ConnectError("private failure before send", request=request)
 
     with harness.LLMClient(
         ModelConfig(base_url="https://offline.invalid/v1", model="offline"),

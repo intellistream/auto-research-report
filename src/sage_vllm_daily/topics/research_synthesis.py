@@ -103,7 +103,7 @@ class LocalWarning(StrictResult):
     ] = "numeric_binding_unverified"
     sourceIds: list[Text] = Field(max_length=6)
     sourceId: str = ""
-    matchedSourceId: str = ""
+    matchedSourceId: str | None = None
     section: str = ""
     field: str = ""
     claim: str = ""
@@ -227,6 +227,55 @@ def _read_sources(readings, papers, pull_requests):
 def _binding(ids, allowed):
     if not ids or len(ids) != len(set(ids)) or not set(ids) <= allowed:
         raise CitationError("Research prose requires distinct, actually read source IDs")
+
+
+def verified_evidence_fallback(plan, readings, papers, pull_requests, pr_review=None):
+    """A local evidence digest after synthesis failure; no generated conclusions."""
+    verified = _read_sources(readings, papers, pull_requests)
+    originals = {row["id"]: row for row in [*papers, *pull_requests]}
+    for assessment in (pr_review or {}).get("prAssessments", []):
+        source_id = assessment["sourceId"]
+        if (
+            assessment["verdict"] == "supported"
+            and assessment["relevanceSupported"]
+            and source_id in originals
+        ):
+            summary = originals[source_id].get("summary", "")
+            if summary.strip():
+                verified.setdefault(source_id, {"excerpts": [{"text": summary}]})
+    if not verified:
+        return None
+    sections, ids, references = [], [], []
+    for source_id, reading in list(verified.items())[:6]:
+        source = originals[source_id]
+        paragraphs = ["以下仅列出已通过原文切片校验的证据；模型综合未完成，尚未形成综合结论。"]
+        for excerpt in reading["excerpts"][:3]:
+            paragraphs.append("原文摘录：" + excerpt["text"][:1800])
+        sections.append(
+            {
+                "title": "已验证证据：" + source["title"][:300],
+                "paragraphs": paragraphs,
+                "sourceIds": [source_id],
+            }
+        )
+        ids.append(source_id)
+        references.append(
+            {
+                **{key: source[key] for key in ("id", "title", "url", "evidenceLevel")},
+                "kind": "pr" if source.get("repository") else "paper",
+            }
+        )
+    return {
+        "abstract": "模型综合暂不可用（synthesis_unavailable）。下文保留已验证的原文摘录及来源，供继续核查；这些材料不代表综合或独立审阅已经通过。",
+        "abstractSourceIds": ids,
+        "researchQuestions": [row["text"] for row in plan.get("questions", [])],
+        "sections": sections,
+        "taxonomy": [],
+        "gaps": [],
+        "references": references,
+        "needsReview": [],
+        "synthesisBoundary": "synthesis_unavailable",
+    }
 
 
 _METRICS = {
@@ -769,22 +818,13 @@ def _research_bindings(candidate, readings, papers, pull_requests=(), *, allow_l
                         # candidate has the same metric/value pair. An arbitrary
                         # first citation is never evidence of ownership.
                         numbers = [(n.value, n.unit) for n in _numbers(claim, measurements=True)]
-                        candidates = {
-                            excerpt["sourceId"]
-                            for excerpt in excerpts
-                            for part, _ in _claims(excerpt["text"])
-                            if _metrics(part) == _metrics(claim)
-                            and numbers
-                            and numbers
-                            == [(n.value, n.unit) for n in _numbers(part, measurements=True)]
-                        }
-                        matched = next(iter(candidates)) if len(candidates) == 1 else ""
+                        matched = _matched_numeric_source(claim, context, excerpts, numbers)
                         warning = {
                             "path": path,
                             "sourceIds": ids,
                             "reasonCode": "numeric_binding_unverified",
                             "context": context,
-                            "sourceId": matched,
+                            "sourceId": matched or "",
                             "matchedSourceId": matched,
                             "section": prefix.rstrip(".") or "abstract",
                             "field": path,
@@ -794,6 +834,54 @@ def _research_bindings(candidate, readings, papers, pull_requests=(), *, allow_l
                         if warning not in warnings:
                             warnings.append(warning)
     return body, warnings
+
+
+def _technical_entities(text):
+    # Preserve identifiers/method names while excluding generic prose and digits.
+    words = re.findall(r"[A-Za-z][A-Za-z0-9_]*(?:[-.][A-Za-z0-9_]+)*", text.casefold())
+    generic = set(
+        "the a an on at in of to is are was were and or for with by from this that "
+        "it its under when while using use uses value values set mode size batch "
+        "latency throughput speedup result results increases decreases reduces "
+        "improves baseline compared tokens token ms gpu npu".split()
+    )
+    return {word for word in words if len(word) > 2 and word not in generic}
+
+
+def _matched_numeric_source(claim, context, excerpts, numbers):
+    entities = _technical_entities(claim)
+    scores = {}
+    for excerpt in excerpts:
+        for part, _ in _claims(excerpt["text"]):
+            if (
+                not numbers
+                or _metrics(part) != _metrics(claim)
+                or numbers != [(n.value, n.unit) for n in _numbers(part, measurements=True)]
+            ):
+                continue
+            source_entities = _technical_entities(part)
+            overlap = entities & source_entities
+            # Configuration names are binding even for small integers. Hardware
+            # differences can instead be the very condition failure being
+            # attributed by a translated, same-metric measurement warning.
+            identifiers = {word for word in entities if "_" in word}
+            if identifiers and not identifiers & source_entities:
+                continue
+            # Generic small integers need a named entity/identifier in THIS
+            # source sentence; neighboring citations cannot lend one to it.
+            if not overlap and not _metrics(claim):
+                continue
+            score = sum(
+                3 if "_" in word or any(c.isdigit() for c in word) else 1 for word in overlap
+            )
+            scores[excerpt["sourceId"]] = max(
+                scores.get(excerpt["sourceId"], 0), score + bool(_metrics(claim))
+            )
+    if not scores:
+        return None
+    best = max(scores.values())
+    winners = [source_id for source_id, score in scores.items() if score == best]
+    return winners[0] if len(winners) == 1 else None
 
 
 def validate_research_bindings(candidate, readings, papers, pull_requests=(), *, allow_local=False):
@@ -992,13 +1080,7 @@ def _definite_fragment(text, *, previous="", following=""):
             r"尚无|没有|缺少|未见|证据不足|未(?:经)?[^。；]{0,20}(?:验证|复现)", premise
         ):
             return True
-    if re.search(r"(?:若|如果)[^，,]*$", core) and not re.search(r"则|那么", core):
-        return not (
-            following.startswith("则")
-            and _condition_context(core)
-            and not _orphaned_sentence(following, previous=core)
-        )
-    condition = r"(?:在.+(?:中|下|时|上)|.+(?:场景|部署|流量|负载)(?:中|下)|[^，,]+后)"
+    condition = r"(?:在[^，,]+(?:中|下|时|上)|[^，,]+(?:场景|部署|流量|负载)(?:中|下)|[^，,]+后)"
     if re.fullmatch(condition, core):
         return not (
             following.startswith("则")
@@ -1119,6 +1201,231 @@ def _english_clause_state(text) -> ClauseState:
     return "fragment"
 
 
+_CONDITION_HEAD = re.compile(
+    r"(?P<zh>如果|若(?!干)|只要|仅当|当(?!前)|在(?=.+(?:时|时候)(?:[，,]|$)))|"
+    r"(?P<en>if|when|whenever|unless|while|only if|as long as)\b",
+    re.I,
+)
+# Lexical atoms, not paper entities: never split a result marker out of a word.
+_CONDITION_COMPOUNDS = re.compile(
+    "|".join(
+        "规则 原则 法则 准则 细则 守则 否则 总则 通则 附则 分则 定则 实则 正则 "
+        "成就 就业 就绪 就地 就近 方便 便捷 即便 顺便 便于 便利".split()
+    )
+)
+_EN_FUNCTION_WORDS = frozenset(
+    "the a an this that these those my our its your their his her of to for with and or "
+    "on in at by from into under over without as if when then".split()
+)
+_ZH_FUNCTION_WORDS = frozenset("该此这那其之的了着过并且或及和与而但则就便那么以会")
+_ZH_CONDITION_NOUN = r"(?:(?:该|本|此|当前|调度|执行|工作)?(?:规则|原则|法则|准则|细则|守则|总则|通则|附则|分则|定则|策略|缓存|队列|内存|掩码|变量|名|标签|图|请求|任务|线程|缓冲区|系统|模型|负载))+"
+_TECHNICAL_SUBJECT = rf"(?:{_ZH_CONDITION_NOUN}|[A-Z][A-Za-z0-9_./-]*)"
+
+
+def _only_function_words(text):
+    words = re.findall(r"[A-Za-z]+|[\u3400-\u9fff]", text)
+    residue = re.sub(r"[A-Za-z]+|[\u3400-\u9fff]|\s", "", text).strip(
+        "。.,，；;:：!?！？'\"“”‘’`()[]（）"
+    )
+    return (
+        not text.strip()
+        or bool(words)
+        and not residue
+        and all(
+            word.casefold() in _EN_FUNCTION_WORDS or word in _ZH_FUNCTION_WORDS for word in words
+        )
+    )
+
+
+def _condition_surface(text):
+    """Treat paired expressions as opaque objects, never as extra predicates."""
+    surface, stack, code = [], [], False
+    for index, character in enumerate(text):
+        if character == "`":
+            code = not code
+            if code:
+                surface.append(" \ufffc ")
+            continue
+        if code:
+            continue
+        nested = bool(stack)
+        _delimiter_step(stack, text, index)
+        if stack and not nested:
+            surface.append(" \ufffc ")
+        if not stack and not nested:
+            surface.append(character)
+    return "".join(surface)
+
+
+def _inline_condition_result(text):
+    if not _CONDITION_HEAD.match(text) or _unbalanced_expression(text):
+        return None
+    stack, code, word_end = [], False, 0
+    marker = re.compile(r"\bthen\b|那么|才会|就会|则|就|便", re.I)
+    for index, character in enumerate(text):
+        if character == "`":
+            code = not code
+        if code:
+            continue
+        _delimiter_step(stack, text, index)
+        if stack or index < word_end:
+            continue
+        if word := _CONDITION_COMPOUNDS.match(text, index):
+            word_end = word.end()
+            continue
+        if match := marker.match(text, index):
+            return text[match.end() :].strip()
+    return None
+
+
+def _single_english_condition(body):
+    if re.search(r"[\u3400-\u9fff]", body):
+        return False  # Mixed-language clause boundaries need review, not guessing.
+    words = re.findall(r"[A-Za-z][\w'-]*", body)
+    if not words or _only_function_words(body):
+        return True
+    if _english_clause_state(body) == "ambiguous":
+        return False
+    auxiliary = re.search(
+        r"\b(?:is|are|was|were|has|have|had|can|could|will|would|may|might|must|should)\b",
+        body,
+        re.I,
+    )
+    if auxiliary:
+        if _english_clause_state(body[: auxiliary.start()]) != "fragment":
+            return False  # The auxiliary may belong to a second, main clause.
+        tail = body[auxiliary.end() :]
+        parts = re.split(r"\b(?:and|or)\b", tail, flags=re.I)
+        # A copula with a single adjective/participle (or opaque quoted value)
+        # proves one condition. Longer unsegmented tails can contain a main
+        # predicate or imperative, so absence of a known verb proves nothing.
+        parts = [
+            re.sub(r"^\s*(?:(?:not|already|still|fully|yet|being|been|be)\s+)+", "", p, flags=re.I)
+            for p in parts
+        ]
+        if (
+            words[-1].casefold() in _EN_FUNCTION_WORDS
+            and _english_clause_state(tail.rsplit(words[-1], 1)[0]) != "complete"
+        ):
+            return True
+        return all(len(re.findall(r"[A-Za-z][\w'-]*", p)) <= 1 for p in parts)
+    if _english_clause_state(body) != "complete":
+        return False
+    terminal_predicate = words[-1].casefold() in _ENGLISH_FINITE_VERBS or (
+        re.search(r"(?:s|ed)$", words[-1], re.I) and not _NOMINAL_END.search(words[-1])
+    )
+    if terminal_predicate and _english_clause_state(" ".join(words[:-1])) == "fragment":
+        return True  # Subject + terminal finite predicate; no result follows.
+    for index, word in enumerate(words[1:], 1):
+        finite = (
+            word.casefold() in _ENGLISH_FINITE_VERBS
+            or re.search(r"(?:s|ed)$", word, re.I)
+            and not _NOMINAL_END.search(word)
+        )
+        tail = " ".join(words[index + 1 :])
+        if (
+            finite
+            and index + 1 < len(words)
+            and words[index + 1].casefold() in _ENGLISH_DETERMINERS
+        ):
+            if (
+                _english_clause_state(" ".join(words[:index])) != "complete"
+                and _english_clause_state(tail) == "fragment"
+            ):
+                return True  # One transitive predicate with a determiner-led object.
+    return False
+
+
+def _single_chinese_condition(body):
+    # Positive lexical grammar for short, pure conditions. Unknown segmentation
+    # is deliberately not permission to delete an unmarked Chinese main clause.
+    action = re.fullmatch(rf"{_TECHNICAL_SUBJECT}\s*(?:不|未|没有)?(?:进行|执行|发起)\s+(.+)", body)
+    if action and re.fullmatch(
+        r"(?:(?:[A-Za-z-]+ing|[A-Z][A-Za-z0-9_./-]*)\s+)+[a-z][a-z-]*", action[1]
+    ):
+        return True  # One action with a technical noun phrase, not a main clause.
+    body = "".join(body.split())
+    noun = _ZH_CONDITION_NOUN
+    state = r"(?:空|满|真|假|就绪|可用|成功|失败|超时|耗尽|完成|固定|不变|开启|关闭|\ufffc)"
+    if re.fullmatch(noun, body):
+        return True
+    if re.fullmatch(rf"{noun}(?:为|是|已|尚未|未|没有){state}(?:(?:或|且|和|与){state})*", body):
+        return True
+    if re.fullmatch(rf"{noun}(?:允许|遵守|符合|满足)(?:{noun})?", body):
+        return True
+    scope = re.fullmatch(rf"(?:{noun})?在(.+)(?:时|下|中)$", body)
+    return bool(scope and not re.search(r"时|后|下|中", scope[1]))
+
+
+def _condition_result_state(result, stop, previous, following):
+    if _only_function_words(result):
+        return "fragment"
+    state = _clause_state(result + stop, previous=previous, following=following)
+    if state == "complete" and not re.search(r"[\u3400-\u9fff]", result):
+        return "complete" if _english_clause_state(result) == "complete" else "ambiguous"
+    return state
+
+
+def _conditional_clause_state(text, stop, previous, following):
+    text = re.sub(
+        r"^(?:(?:PR\s*)?作者(?:报告|称|指出)|摘要(?:报告|称|指出)|报告|指出)[，,：:\s]*",
+        "",
+        text,
+    )
+    subject_first = re.fullmatch(rf"({_TECHNICAL_SUBJECT})\s*(若(?!干)|如果)(.+)", text)
+    if subject_first:
+        # Chinese permits the subject before the conditional conjunction.
+        # Normalize only the parsing view; reader prose stays byte-for-byte.
+        text = subject_first[2] + subject_first[1] + subject_first[3]
+    head = _CONDITION_HEAD.match(text)
+    if not head:
+        return None
+    result = _inline_condition_result(text)
+    if result is not None:
+        return _condition_result_state(result, stop, previous, following)
+    if _english_fragment(text) or _truncated_end(text):
+        return "fragment"
+    if (
+        following.startswith("则")
+        and _condition_context(text)
+        and not _orphaned_sentence(following, previous=text)
+    ):
+        return "complete"
+    clauses = [text[lo:hi].strip() for lo, hi, _ in _text_spans(text, clauses=True)]
+    if len(clauses) > 1:
+        if _definite_fragment(text, previous=previous, following=following):
+            return "fragment"  # Preserve existing dependent scope/coordinator proofs.
+        main = [
+            part
+            for part in clauses[1:]
+            if not re.match(r"^(?:或|并且|且)|^(?:and|or)\b", part, re.I)
+        ]
+        if not main:
+            return "fragment"
+        if (
+            head["zh"] in {"在", "当"}
+            and text.endswith(("时", "时候"))
+            and not clauses[0].endswith(("时", "时候"))
+        ):
+            return "fragment"  # Platform/shape scopes close only at the last clause.
+        return _condition_result_state(main[0], stop, previous, following)
+    body = _condition_surface(text[head.end() :]).strip()
+    if _only_function_words(body):
+        return "fragment"
+    if head["en"]:
+        return "fragment" if _single_english_condition(body) else "ambiguous"
+    if head["zh"] in {"在", "当"} and body.endswith(("时", "时候")):
+        if not re.search(r"(?:时|时候|后).+", body[:-1]):
+            return "fragment"
+    if (
+        _single_chinese_condition(body)
+        or body[-1:] in _ZH_FUNCTION_WORDS
+        and _single_chinese_condition(body[:-1])
+    ):
+        return "fragment"
+    return "ambiguous"
+
+
 def _clause_state(text, *, previous="", following="") -> ClauseState:
     """Route syntax without guessing Chinese word boundaries or missing prose.
 
@@ -1131,6 +1438,11 @@ def _clause_state(text, *, previous="", following="") -> ClauseState:
     if not original.endswith(("。", ".", "!", "！", "?", "？", ";", "；", ":", "：")):
         return "fragment"
     text = text.strip(" ，,；;。.!！?？：:\n")
+    if _unbalanced_expression(text) or _only_function_words(text):
+        return "fragment"
+    conditional = _conditional_clause_state(text, original[-1], previous, following)
+    if conditional is not None:
+        return conditional
     if _definite_fragment(text, previous=previous, following=following):
         return "fragment"
     scope = re.sub(r"^(?:(?:此外|因此|同时|然而|但是|其中|另外)[，,\s]*)+", "", text)
@@ -1166,6 +1478,76 @@ def _orphaned_sentence(text, *, previous="", following=""):
     return _clause_state(text, previous=previous, following=following) == "fragment"
 
 
+def _withdrawal_remnant(text, previous, removed, *, detached=False):
+    """Extra coherence checks apply only after a real claim withdrawal in this field.
+
+    The three-state grammar classifier stays non-destructive. These checks use
+    the retained paragraph as the antecedent, never the withdrawn assertion.
+    """
+    if not removed:
+        return False
+    core = text.strip(" ，,；;。.!！?？：:\n")
+    core = re.sub(r"^(?:摘要|作者|报告)(?:称|指出|报告)[，,：:\s]*", "", core)
+    clauses = [core[lo:hi].strip() for lo, hi, _ in _text_spans(core, clauses=True)]
+    # A following main clause needs no particular consequence word in either
+    # language. Only an absent clause or a list of coordinated conditions is
+    # definitely incomplete; all other syntax stays with the three-state guard.
+    if _CONDITION_HEAD.match(core):
+        return False  # One three-state authority; never override ambiguity here.
+    # The last clause can close a time scope containing commas (e.g. platform,
+    # tensor shape, ...时). An earlier closed time clause plus later prose has
+    # a possible main clause and must not be deleted for ending in 计时.
+    if re.search(r"(?:在|^当).+(?:时|时候)$", core) and not any(
+        re.search(r"(?:时|时候)$", clause) for clause in clauses[:-1]
+    ):
+        return True
+    if re.fullmatch(r"(?:另一|一)方面|同时|此外|然而|因此|相反", core):
+        return True
+    # Coordinated scopes and predicate tails lost their governing assertion.
+    if re.match(r"^(?:针对|基于|围绕|结合).+?[，,]\s*(?:并|以及|同时)", core):
+        return True
+    if re.match(r"^以及.+的(?:做法|方法|策略|方式)$", core):
+        return True
+    if (detached or not previous.strip()) and re.match(
+        r"^(?:同时以|直接(?:消除|减少|降低|提高|避免)|导致|从而|进而)", core
+    ):
+        return True
+    numbers = _numbers(previous, measurements=True)
+    if re.search(r"(?:两|[二三四多]|\d+)组(?:数字|数值)", core) and len(numbers) < 2:
+        return True
+    if (
+        re.search(r"(?:该|这个|这些|上述|前述)(?:系统级)?(?:数字|数值|数量|比例)", core)
+        and not numbers
+    ):
+        return True
+    if re.search(r"(?:这些|上述|前述)结果", core) and not (
+        numbers
+        or re.search(r"(?:测试|实验|评估|测量|结果).{0,30}(?:显示|表明|得到|发现|证明)", previous)
+    ):
+        return True
+    if re.search(r"(?:该|这项|上述)检查|所述场景", core) and not re.search(
+        r"(?:检查|测试|对照|校验|验证).{0,40}(?:通过|一致|相同|无误|成功)", previous
+    ):
+        return True
+    if re.search(r"(?:胜过|优于|劣于|超过|不如)它", core) and not re.search(
+        r"(?:策略|基线|对照|控制器)|(?:baseline|policy|controller)", previous, re.I
+    ):
+        return True
+    return False
+
+
+def _withdrawal_boundary(text, previous, removed):
+    """Keep negative scope boundaries without referring to missing results."""
+    if (
+        not removed
+        or _numbers(previous, measurements=True)
+        or re.search(r"(?:测试|实验|评估|测量|结果).{0,30}(?:显示|表明|得到|发现|证明)", previous)
+    ):
+        return text
+    text = re.sub(r"(?:这些|上述|前述)结果不是", "现有摘录不能证明", text)
+    return re.sub(r"(?:这些|上述|前述)结果(?=不能|不足以|不支持|不代表)", "现有摘录", text)
+
+
 def _retain_draft(body, warnings):
     diagnostics = list(body.get("needsReview", []))
     by_path = {}
@@ -1179,6 +1561,8 @@ def _retain_draft(body, warnings):
         claims = [row.get("claim") or row["context"] for row in failures]
         retained = []
         antecedent = ""
+        removed = []
+        paragraph = ""
         spans = list(_text_spans(text))
 
         def record_fragment(original, state="fragment"):
@@ -1235,10 +1619,16 @@ def _retain_draft(body, warnings):
                     ),
                     "",
                 )
-                state = _clause_state(text[start:stop], previous=antecedent, following=following)
+                candidate = _withdrawal_boundary(text[start:stop], paragraph, removed)
+                if candidate != text[start:stop]:
+                    record_fragment(text[start:stop])
+                state = _clause_state(candidate, previous=antecedent, following=following)
+                if _withdrawal_remnant(candidate, paragraph, removed, detached=not antecedent):
+                    state = "fragment"
                 if state == "complete":
-                    retained.append(text[start:stop])
-                    antecedent += text[start:stop]
+                    retained.append(candidate)
+                    antecedent += candidate
+                    paragraph += candidate
                 else:
                     if state == "ambiguous":
                         retained.append(text[start:stop])
@@ -1249,6 +1639,7 @@ def _retain_draft(body, warnings):
                 continue
             # A condition or attribution is not a standalone assertion after
             # its result disappears ("在…上，…", "摘要报告在…上，…").
+            removed.extend(sentence[clauses[i][0] : clauses[i][1]] for i in sorted(rejected))
             for index in sorted(rejected):
                 previous = index - 1
                 while previous >= 0 and previous not in rejected:
@@ -1272,9 +1663,18 @@ def _retain_draft(body, warnings):
                 separator = "，" if "，" in sentence else ", "
                 remainder = separator.join(pieces)
                 remainder += text[end:stop]
+                boundary = _withdrawal_boundary(remainder, paragraph, removed)
+                if boundary != remainder:
+                    record_fragment(remainder)
+                remainder = boundary
                 state = _clause_state(remainder, previous="")
+                if _withdrawal_remnant(remainder, paragraph, removed, detached=True):
+                    state = "fragment"
                 if state != "fragment":
                     retained.append(remainder)
+                    paragraph += remainder
+                if state == "fragment":
+                    record_fragment(remainder)
                 if state != "complete":
                     record_fragment(text[start:stop], state)
             # A deleted assertion cannot provide the antecedent of the next

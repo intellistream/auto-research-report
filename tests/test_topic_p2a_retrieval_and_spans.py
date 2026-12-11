@@ -44,7 +44,7 @@ def test_second_github_page_recalls_noncontinuous_mechanism_and_counts_funnel():
     ]
 
     def respond(request):
-        page = int(request.url.params.get("page", "1"))
+        page = 2 if request.url.params.get("sort") == "updated" else 1
         calls.append(page)
         return httpx.Response(
             200,
@@ -91,7 +91,7 @@ def test_pagination_never_exceeds_two_pages_or_global_http_budget(http_limit, ex
 
     def respond(request):
         calls.append(request)
-        page = int(request.url.params.get("page", "1"))
+        page = 2 if request.url.params.get("sort") == "updated" else 1
         return httpx.Response(
             200,
             json={
@@ -248,7 +248,7 @@ def test_paper_mechanism_words_across_title_and_abstract_are_recalled():
 
 def test_failed_second_page_keeps_completed_page_and_explicit_stop_reason():
     def respond(request):
-        if request.url.params["page"] == "2":
+        if request.url.params.get("sort") == "updated":
             return httpx.Response(503)
         return httpx.Response(
             200,
@@ -574,6 +574,7 @@ def test_saturated_initial_sources_reach_reading_draft_and_research_review(monke
             for request in requests
             if request.url.params.get("start", "0") == "0"
             and request.url.params.get("page", "1") == "1"
+            and request.url.params.get("sort") != "updated"
         ]
         assert len(first_pages) == 8  # Two recent, two background, four PR expressions.
         assert requests[:8] == first_pages

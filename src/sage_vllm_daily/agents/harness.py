@@ -14,6 +14,7 @@ import json
 import math
 import re
 import time
+import traceback
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -94,9 +95,29 @@ class ModelRateLimited(HarnessError):
 class ModelTransportError(HarnessError):
     """A request with no response/usage; never expose exception text or URLs."""
 
-    def __init__(self, code="transport_error"):
+    def __init__(self, code="transport_error", *, retry_safe=False, context=None):
         self.code = code
+        self.retry_safe = retry_safe
+        self.error_context = dict(context or {})
         super().__init__(f"Model transport failed: {code}; usage unknown")
+
+
+def _safe_error_context(error, phase, state):
+    """Keep locations and a fixed message, never exception text, locals or URLs."""
+    return {
+        "exception_type": type(error).__name__,
+        "message": "request construction failed"
+        if phase == "request_build"
+        else "transport operation failed"
+        if phase == "transport"
+        else "response protocol validation failed",
+        "phase": phase,
+        **state,
+        "frames": [
+            {"file": Path(frame.filename).name, "function": frame.name, "line": frame.lineno}
+            for frame in traceback.extract_tb(error.__traceback__)[-6:]
+        ],
+    }
 
 
 @dataclass
@@ -512,6 +533,16 @@ class LLMClient:
         invalid_json_error = None
         reply_sha256 = None
         protocol_stage = "request_build"
+        transport_state = {"send_started": False, "body_started": False}
+        wire_started = False
+
+        def transport_trace(name, info):
+            nonlocal wire_started
+            if ".send_request_headers.started" in name or ".send_request_body.started" in name:
+                wire_started = True
+            if ".receive_response_body.started" in name:
+                transport_state["body_started"] = True
+
         try:
             request = self._client.build_request(
                 "POST",
@@ -521,11 +552,15 @@ class LLMClient:
                 timeout=min(config.timeout_seconds, budget.remaining_seconds),
             )
             protocol_stage = "transport"
+            request.extensions["trace"] = transport_trace
+            transport_state["send_started"] = True
             if deadline is None:
                 response = self._client.send(request, follow_redirects=False)
+                transport_state["body_started"] = True
             else:
                 request_deadline = min(deadline, time.monotonic() + budget.remaining_seconds)
                 with stream_before(self._client, request, request_deadline) as (response, chunks):
+                    transport_state["body_started"] = True
                     content = b"".join(chunks)
                 # Preserve the buffered Response interface for all existing protocol checks.
                 response = httpx.Response(
@@ -708,13 +743,34 @@ class LLMClient:
                 if isinstance(error, httpx.RemoteProtocolError)
                 else "transport_error"
             )
+            context = _safe_error_context(error, protocol_stage, transport_state)
+            # Connect/pool failures are known to precede the request body.
+            # Read/write/protocol failures can have a billed result; never resend.
+            retry_safe = (
+                isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
+                and not wire_started
+                and not transport_state["body_started"]
+            )
+            opencode_usage.update(error_context=context, retry_safe=retry_safe)
             # A concurrent deadline cannot turn a broken connection into a
             # token budget failure. Retry eligibility is a separate gate.
-            raise ModelTransportError(status) from None
+            raise ModelTransportError(
+                status, retry_safe=retry_safe, context=context
+            ) from HarnessError(context["message"])
         except (KeyError, IndexError, TypeError, ValueError, AttributeError) as error:
             opencode_usage["protocol_error"] = type(error).__name__
             opencode_usage["protocol_stage"] = protocol_stage
-            raise HarnessError("Model output failed JSON or protocol validation") from None
+            context = _safe_error_context(error, protocol_stage, transport_state)
+            opencode_usage["error_context"] = context
+            if protocol_stage == "transport":
+                usage_unknown = True
+            failure = HarnessError(
+                "Model request construction or transport operation failed"
+                if protocol_stage in {"request_build", "transport"}
+                else "Model output failed JSON or protocol validation"
+            )
+            failure.error_context = context
+            raise failure from HarnessError(context["message"])
         finally:
             # Topic receipts distinguish missing usage from measured zero.
             # Legacy daily consumers require numeric counters; keep that
