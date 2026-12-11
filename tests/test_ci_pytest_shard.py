@@ -2,14 +2,18 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from copy import deepcopy
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+import reportlab
 import yaml
 
+from scripts import ci_windows_pdf_font as font_probe
 from scripts.ci_pytest_shard import (
     SCHEMA_VERSION,
     _identity,
@@ -30,9 +34,183 @@ def test_checks_has_cancellable_dependency_failure_guard():
     checks = workflow["jobs"]["checks"]
     assert checks["if"] == "${{ !cancelled() }}"
     assert checks["needs"] == ["test-shards"]
-    verify = next(step for step in checks["steps"] if step.get("name", "").startswith("Verify"))
+    verify = next(step for step in checks["steps"] if "SHARD_JOB_RESULT" in step.get("env", {}))
     assert verify["env"]["SHARD_JOB_RESULT"] == "${{ needs.test-shards.result }}"
     assert '--job-result "$SHARD_JOB_RESULT"' in verify["run"]
+
+
+@pytest.mark.parametrize("job", ["test-shards", "checks"])
+def test_windows_font_step_verifies_after_install_and_before_tests_or_gate(job):
+    workflow = yaml.load(
+        (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader
+    )
+    steps = workflow["jobs"][job]["steps"]
+    install = next(
+        i for i, step in enumerate(steps) if step.get("run", "").startswith("python -m pip")
+    )
+    font = next(
+        i for i, step in enumerate(steps) if step.get("name") == "Verify Windows CJK TrueType font"
+    )
+    target = next(
+        i
+        for i, step in enumerate(steps)
+        if step.get("name", "").startswith(
+            "Run file-affine" if job == "test-shards" else "Verify every"
+        )
+    )
+    assert install < font < target
+    assert steps[font]["if"] == "runner.os == 'Windows'"
+    assert steps[font]["run"] == "python scripts/ci_windows_pdf_font.py"
+
+
+def test_windows_font_priority_then_sorted_fallback_without_duplicates(tmp_path, monkeypatch):
+    preferred = (
+        "simhei.ttf",
+        "msyh.ttc",
+        "simsun.ttc",
+        "msjh.ttc",
+        "mingliub.ttc",
+        "YuGothM.ttc",
+        "YuGothR.ttc",
+        "malgun.ttf",
+    )
+    assert font_probe.PREFERRED_FONTS == preferred
+    assert font_probe.FONT_DIRECTORY.as_posix() == "C:/Windows/Fonts"
+    for name in reversed((*preferred, "zeta.TTC", "Alpha.TTF", "notes.txt")):
+        (tmp_path / name).touch()
+    (tmp_path / "directory.ttf").mkdir()
+    visited = []
+
+    def validate(path):
+        visited.append(path.name)
+        if path.name != "zeta.TTC":
+            raise ValueError("unsupported font")
+
+    monkeypatch.setattr(font_probe, "validate_font", validate)
+    assert font_probe.find_font(tmp_path) == (tmp_path / "zeta.TTC").resolve()
+    assert visited == [*preferred, "Alpha.TTF", "zeta.TTC"]
+
+
+def test_windows_font_stops_at_first_verified_candidate(tmp_path, monkeypatch):
+    for name in ("simsun.ttc", "msyh.ttc", "simhei.ttf", "fallback.ttf"):
+        (tmp_path / name).touch()
+    visited = []
+
+    def validate(path):
+        visited.append(path.name)
+        if path.name == "simhei.ttf":
+            raise RuntimeError("unreadable font")
+
+    monkeypatch.setattr(font_probe, "validate_font", validate)
+    assert font_probe.find_font(tmp_path).name == "msyh.ttc"
+    assert visited == ["simhei.ttf", "msyh.ttc"]
+
+
+@pytest.mark.parametrize("glyph", [None, 0, -1])
+def test_windows_font_rejects_missing_or_invalid_chinese_glyph_before_render(glyph, monkeypatch):
+    cmap = {ord(char): index + 1 for index, char in enumerate(font_probe.PROBE_TEXT)}
+    if glyph is None:
+        del cmap[ord("报")]
+    else:
+        cmap[ord("报")] = glyph
+    loaded = []
+
+    def load(name, path):
+        loaded.append(path)
+        return SimpleNamespace(face=SimpleNamespace(charToGlyph=cmap))
+
+    monkeypatch.setattr(font_probe, "TTFont", load)
+    monkeypatch.setattr(
+        font_probe.pdfmetrics, "registerFont", lambda font: pytest.fail("must not render")
+    )
+    with pytest.raises(ValueError, match="Missing nonzero Chinese glyphs"):
+        font_probe.validate_font(Path("candidate.ttf"))
+    assert loaded == ["candidate.ttf"]
+
+
+def mock_font_render(monkeypatch, data):
+    cmap = {ord(char): index + 1 for index, char in enumerate(font_probe.PROBE_TEXT)}
+    monkeypatch.setattr(
+        font_probe, "TTFont", lambda *args: SimpleNamespace(face=SimpleNamespace(charToGlyph=cmap))
+    )
+    monkeypatch.setattr(font_probe.pdfmetrics, "registerFont", lambda font: None)
+    monkeypatch.setattr(
+        font_probe.canvas,
+        "Canvas",
+        lambda buffer, **kwargs: SimpleNamespace(
+            setFont=lambda *args: None,
+            drawString=lambda *args: None,
+            showPage=lambda: None,
+            save=lambda: buffer.write(data),
+        ),
+    )
+
+
+@pytest.mark.parametrize("data", [b"", b"not PDF\n%%EOF", b"%PDF-1.7\ntruncated"])
+def test_windows_font_rejects_incomplete_pdf_bytes(data, monkeypatch):
+    mock_font_render(monkeypatch, data)
+    with pytest.raises(ValueError, match="complete PDF bytes"):
+        font_probe.validate_font(Path("candidate.ttf"))
+
+
+@pytest.mark.parametrize(
+    "text,count", [("中文", 1), (font_probe.PROBE_TEXT, 0), (font_probe.PROBE_TEXT, 2)]
+)
+def test_windows_font_requires_all_probe_text_on_one_pdf_page(text, count, monkeypatch):
+    mock_font_render(monkeypatch, b"%PDF-1.7\n%%EOF\n")
+    pages = [SimpleNamespace(extract_text=lambda: text) for _ in range(count)]
+    monkeypatch.setattr(font_probe, "PdfReader", lambda stream: SimpleNamespace(pages=pages))
+    with pytest.raises(ValueError, match="preserve all probe characters"):
+        font_probe.validate_font(Path("candidate.ttf"))
+
+
+def test_windows_font_rejects_real_latin_font():
+    latin = Path(reportlab.__file__).parent / "fonts/Vera.ttf"
+    with pytest.raises(ValueError, match="Missing nonzero Chinese glyphs"):
+        font_probe.validate_font(latin)
+
+
+def test_windows_font_appends_verified_path_to_github_env(tmp_path, monkeypatch):
+    verified = tmp_path / "verified font.ttc"
+    monkeypatch.setattr(font_probe, "find_font", lambda directory: verified)
+    github_env = tmp_path / "github-env"
+    github_env.write_bytes(b"KEEP=existing\n")
+    assert font_probe.configure_font(tmp_path, github_env) == verified
+    assert (
+        github_env.read_bytes() == f"KEEP=existing\nTOPIC_PDF_FONT={verified.as_posix()}\n".encode()
+    )
+
+
+@pytest.mark.parametrize("directory_state", ["missing", "empty", "latin-only"])
+def test_windows_font_failure_lists_directory_and_never_exports_env(tmp_path, directory_state):
+    directory = tmp_path / "Fonts"
+    if directory_state != "missing":
+        directory.mkdir()
+    if directory_state == "latin-only":
+        latin = Path(reportlab.__file__).parent / "fonts/Vera.ttf"
+        shutil.copyfile(latin, directory / "latin.ttf")
+    github_env = tmp_path / "github-env"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts/ci_windows_pdf_font.py"),
+            "--fonts-dir",
+            str(directory),
+            "--github-env",
+            str(github_env),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+    )
+    assert result.returncode != 0
+    assert str(directory) in result.stderr
+    assert "Font directory entries:" in result.stderr
+    if directory_state == "latin-only":
+        assert "latin.ttf" in result.stderr and "Missing nonzero Chinese glyphs" in result.stderr
+    assert not github_env.exists()
 
 
 def receipts(directory, ids=IDS, count=3):
