@@ -26,6 +26,7 @@ from sage_vllm_daily.daily_report.publication import (
     project_candidate_outcomes,
     receipt_from_native,
 )
+from sage_vllm_daily.daily_report.reader_notes import pending_reader_notes
 from sage_vllm_daily.daily_report.render import markdown, verify_exports, word
 
 
@@ -1404,14 +1405,6 @@ def run_daily_report(
             ):
                 batch.reader_ready_ids = [row.item_id for row in publication.ready_items]
                 manifest["selected_cards"] = len(adapt_cards(batch))
-                if publication.missing_items:
-                    missing = "；".join(
-                        f"{row.item_id}（{row.status.value}：{','.join(category.value for category in row.categories)}）"
-                        for row in publication.missing_items
-                    )
-                    batch.coverage_notice = "\n\n".join(
-                        filter(None, [batch.coverage_notice, "读者稿缺项：" + missing + "。"])
-                    )
         if paper_selection_checkpoint is not None and "paper_coverage" in manifest:
             selected_papers = set(paper_selection["selected_card_ids"])
             ready_papers = (
@@ -1577,10 +1570,6 @@ def run_daily_report(
         if checklist:
             manifest["review_status"] = "needs_review"
             manifest["publication_ready"] = False
-            notice = "待人工审稿签字（以下待核不代表已核实）：" + "；".join(
-                row["card_id"] + "（" + row["reason"] + "）" for row in checklist
-            )
-            batch.coverage_notice = "\n\n".join(filter(None, [batch.coverage_notice, notice]))
         if direct_reader_writing:
             from sage_vllm_daily.daily_report.draft_delivery import (
                 require_written_drafts,
@@ -1631,19 +1620,8 @@ def run_daily_report(
             if not draft_readiness["can_continue"]:
                 stage("reader_projection")
             require_written_drafts(manifest, draft_readiness)
-            if checklist:
-                batch.coverage_notice = "\n\n".join(
-                    filter(
-                        None,
-                        [
-                            batch.coverage_notice,
-                            "待人工审稿："
-                            + "；".join(
-                                row["card_id"] + "（" + row["reason"] + "）" for row in checklist
-                            ),
-                        ],
-                    )
-                )
+        if checklist:
+            batch.reader_notes = pending_reader_notes(batch)
         manifest["review_status"] = "needs_review" if checklist else "awaiting_human_signoff"
         manifest["publication_ready"] = False
         write_json(output / "review-checklist.json", checklist)
@@ -1765,14 +1743,14 @@ def run_daily_report(
                 manifest["review_checklist"] = checklist
                 manifest["pending_review_items"] = len(checklist)
             write_json(output / "review-checklist.json", checklist)
+            report.reader_notes = pending_reader_notes(report)
         write_json(output / "report.json", report.model_dump(mode="json"))
         write_json(output / "responses.json", responses)
         validate_report(report, cards)
         if reader_writer is not None:
             from sage_vllm_daily.daily_report.reader import PLACEHOLDER
 
-            # Diagnostics may honestly say "需要人工核查". Check only draft prose,
-            # not the coverage notice that records those unresolved findings.
+            # Reader notes disclose pending review separately from the draft prose.
             prose = [report.summary, *(chapter.intro for chapter in report.chapters)]
             prose.extend(
                 text

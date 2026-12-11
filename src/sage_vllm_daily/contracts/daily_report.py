@@ -1,12 +1,42 @@
 """Provisional upstream display handoff; does not replace evidence/claim models."""
 
+import re
+import unicodedata
 from datetime import date
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from pydantic import Field, HttpUrl, model_validator
+from pydantic import AfterValidator, Field, HttpUrl, PlainSerializer, model_validator
 
 from sage_vllm_daily.schemas import Contract, NonEmptyText, Repository
+
+
+def public_reader_text(value):
+    """Reader notices may describe scope, never an internal review queue."""
+    compact = "".join(unicodedata.normalize("NFKC", value).split()).casefold()
+    if not compact:
+        raise ValueError("reader notices must not be blank")
+    if re.search(
+        r"待人工审稿(?:签字|:)|读者稿缺项:|upstream_alert_unresolved|claim_not_supported"
+        r"|reader_receipt_missing|needs_revision|github:pull:|arxiv:[a-z0-9./_-]+@v\d+",
+        compact,
+    ):
+        raise ValueError("internal review details are not allowed in reader notices")
+    return value
+
+
+PublicReaderText = Annotated[
+    NonEmptyText,
+    AfterValidator(public_reader_text),
+    PlainSerializer(public_reader_text, return_type=str),
+]
+ReaderNote = Annotated[
+    NonEmptyText,
+    Field(max_length=160, pattern=r"^[^\r\n]+$"),
+    AfterValidator(public_reader_text),
+    PlainSerializer(public_reader_text, return_type=str),
+]
+ReaderNotes = Annotated[list[ReaderNote], Field(max_length=2)]
 
 Chapter = Literal[
     "startup",
@@ -166,7 +196,12 @@ class DailyReportInput(Contract):
     schema_version: Literal["daily-report-input/0.2"]
     day: date
     synthetic: bool
-    coverage_notice: NonEmptyText | None
+    coverage_notice: PublicReaderText | None
+    reader_notes: ReaderNotes = Field(
+        default_factory=list,
+        exclude_if=lambda notes: not notes,
+        description="Short reader-facing scope and review notices; internal queues stay in run artifacts.",
+    )
     # Preserve the original Card in full. Only the adapter reads its shape.
     cards: list[dict]
     pr_outcomes: list[PROutcome] | None = Field(
@@ -228,7 +263,12 @@ class DailyReport(Contract):
     schema_version: Literal["daily-report/0.4"] = "daily-report/0.4"
     day: date
     synthetic: bool
-    coverage_notice: NonEmptyText | None
+    coverage_notice: PublicReaderText | None
+    reader_notes: ReaderNotes = Field(
+        default_factory=list,
+        exclude_if=lambda notes: not notes,
+        description="Short reader-facing scope and review notices; never card IDs or machine reasons.",
+    )
     summary: str
     chapters: list[DailyChapter]
     numbers: dict[str, str]

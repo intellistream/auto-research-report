@@ -529,7 +529,10 @@ def test_real_isolation_keeps_ready_pr_and_precise_binding_failure(pipeline, tmp
     assert issue["blocked_items"][0]["categories"] == ["binding"]
     report = json.loads((output / "report.json").read_bytes())
     assert set(report["numbers"]) == {card.card_id for card in cards}
-    assert cards[1].card_id in report["coverage_notice"]
+    assert cards[1].card_id not in (report["coverage_notice"] or "")
+    assert "部分条目仍待复核。" in "".join(report["reader_notes"])
+    checklist = json.loads((output / "review-checklist.json").read_bytes())
+    assert cards[1].card_id in {row["card_id"] for row in checklist}
     rows = json.loads((output / "candidate-outcomes.json").read_bytes())
     assert [row["status"] for row in rows] == ["included", "pending"]
 
@@ -577,7 +580,10 @@ def test_real_twenty_ready_plus_hardware_evidence_and_binding_omissions(pipeline
     rows = json.loads((output / "candidate-outcomes.json").read_bytes())
     assert sum(row["status"] == "included" for row in rows) == 20
     assert sum(row["status"] == "pending" for row in rows) == 3
-    assert all(identity in report["coverage_notice"] for identity in failing)
+    assert all(identity not in (report["coverage_notice"] or "") for identity in failing)
+    assert "部分条目仍待复核。" in "".join(report["reader_notes"])
+    checklist = json.loads((output / "review-checklist.json").read_bytes())
+    assert set(failing) <= {row["card_id"] for row in checklist}
 
 
 def test_real_budget_failure_is_retryable_and_retains_complete_drafts(

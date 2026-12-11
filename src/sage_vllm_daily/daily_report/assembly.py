@@ -192,6 +192,7 @@ def assemble(batch, generator, *, checkpoint=None, reader_mode=False, summary_me
         day=batch.day,
         synthetic=batch.synthetic,
         coverage_notice=batch.coverage_notice,
+        reader_notes=batch.reader_notes,
         summary=summary,
         chapters=chapters,
         numbers=numbers,
