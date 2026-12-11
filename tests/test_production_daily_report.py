@@ -1272,9 +1272,12 @@ def test_writer_failure_included_as_draft_with_diagnostics_and_raw_bytes(
     assert (tmp_path / "cards.jsonl").read_bytes() == (out / "cards.jsonl").read_bytes()
     assert [c.model_dump(mode="json") for c in batch["cards"]] == original
     assert failed.card_id in (out / "diagnostics.json").read_text("utf-8")
+    checklist = json.loads((out / "review-checklist.json").read_bytes())
+    assert failed.card_id in {row["card_id"] for row in checklist}
     with ZipFile(out / "report.docx") as archive:
         text = "".join(ET.fromstring(archive.read("word/document.xml")).itertext())
-        assert failed.card_id in text and "truncated_primary_evidence" not in text
+        assert failed.card_id not in text and "truncated_primary_evidence" not in text
+        assert "部分条目仍待复核。" in text
         assert "正文生成失败" not in text and "需要人工核查。" in text
         if mixed:
             content = batch["cards"][0].report_content

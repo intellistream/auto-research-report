@@ -449,6 +449,18 @@
       ],
       "title": "Coverage Notice"
     },
+    "reader_notes": {
+      "description": "Short reader-facing scope and review notices; internal queues stay in run artifacts.",
+      "items": {
+        "maxLength": 160,
+        "minLength": 1,
+        "pattern": "^[^\\r\\n]+$",
+        "type": "string"
+      },
+      "maxItems": 2,
+      "title": "Reader Notes",
+      "type": "array"
+    },
     "cards": {
       "items": {
         "additionalProperties": true,

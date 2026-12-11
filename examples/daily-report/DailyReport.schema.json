@@ -539,6 +539,18 @@
       ],
       "title": "Coverage Notice"
     },
+    "reader_notes": {
+      "description": "Short reader-facing scope and review notices; never card IDs or machine reasons.",
+      "items": {
+        "maxLength": 160,
+        "minLength": 1,
+        "pattern": "^[^\\r\\n]+$",
+        "type": "string"
+      },
+      "maxItems": 2,
+      "title": "Reader Notes",
+      "type": "array"
+    },
     "summary": {
       "title": "Summary",
       "type": "string"

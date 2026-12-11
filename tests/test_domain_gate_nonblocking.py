@@ -221,7 +221,10 @@ def test_nine_screen_pending_reach_real_manifest_and_exports(pipeline, tmp_path,
     assert manifest["paper_selection"]["pending"] == manifest["paper_screen_pending"] == 9
     assert manifest["pending_cards"] == 9 and manifest["status"] == "complete_with_pending"
     assert len(manifest["review_checklist"]) == 9
-    assert all(cid in report["coverage_notice"] for cid in pending_ids)
+    assert all(cid not in (report["coverage_notice"] or "") for cid in pending_ids)
+    assert "部分条目仍待复核。" in "".join(report["reader_notes"])
+    checklist = json.loads((output / "review-checklist.json").read_bytes())
+    assert set(pending_ids) <= {row["card_id"] for row in checklist}
     assert (
         json.loads((output / "paper-selection.json").read_bytes())["pending_card_ids"]
         == pending_ids
@@ -329,7 +332,11 @@ def test_real_export_retains_warnings_and_review_contract(pipeline, tmp_path, pe
     assert manifest["completion_ratio"] == 1
     from sage_vllm_daily.daily_report.render import escape
 
-    assert all(escape(cid) in (output / "report.md").read_text(encoding="utf8") for cid in flagged)
+    markdown = (output / "report.md").read_text(encoding="utf8")
+    assert all(escape(cid) not in markdown for cid in flagged)
+    assert "部分条目仍待复核。" in markdown and "需要人工核查。" in markdown
+    checklist = json.loads((output / "review-checklist.json").read_bytes())
+    assert flagged <= {row["card_id"] for row in checklist}
     receipts = json.loads((output / "reader-delivery.json").read_bytes())
     assert all(receipts[cid]["receipt"]["status"] != "verified" for cid in flagged)
     from test_daily_report_deployment import scheduler

@@ -8,6 +8,7 @@ from pathlib import Path
 from zipfile import ZipFile
 
 from sage_vllm_daily.daily_report.assembly import GROUP_FALLBACK_INTRO, GROUP_FALLBACK_TITLE
+from sage_vllm_daily.daily_report.reader_notes import reader_messages
 
 TITLE = "vLLM 与 vLLM Ascend 性能优化日报"
 INTRO = "本报告按推理流程整理 vLLM 与 vLLM Ascend 的性能优化，重点说明已有开销、改动位置，以及实验能支持的收益和适用边界。"
@@ -82,8 +83,8 @@ def blocks(report):
         Block("date", f"{report.day.year} 年 {report.day.month} 月 {report.day.day} 日"),
         Block("text", INTRO),
     ]
-    if report.coverage_notice:
-        result.append(Block("text", report.coverage_notice))
+    notices = reader_messages(report)
+    result.extend(Block("text", notice) for notice in notices)
     result.append(Block("h1", "一 本日归纳"))
     if report.summary:
         result.append(Block("summary", report.summary))
@@ -101,7 +102,7 @@ def blocks(report):
             ),
         ]
     )
-    if report.coverage_notice and report.coverage_notice.startswith("【未审核预览】"):
+    if any(notice.startswith("【未审核预览】") for notice in notices):
         positions = [
             chapter.title
             + "："
@@ -151,7 +152,7 @@ def blocks(report):
                 if chapter.key == "papers"
                 else "本日未收录该环节的新优化。"
             )
-            if report.coverage_notice:
+            if notices:
                 text = "本次交付范围内未收录该章条目；来源范围见报告开头说明。"
             result.append(Block("text", text))
         for i, group in enumerate(chapter.groups, 1):

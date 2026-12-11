@@ -6,7 +6,12 @@ import os
 import stat
 from pathlib import Path
 
-from sage_vllm_daily.contracts.daily_report import DailyReport, DailyReportInput, GroupReply
+from sage_vllm_daily.contracts.daily_report import (
+    DailyReport,
+    DailyReportInput,
+    GroupReply,
+    public_reader_text,
+)
 from sage_vllm_daily.contracts.stages import AnalysisFailure
 from sage_vllm_daily.daily_report.adapter import adapt_cards
 from sage_vllm_daily.daily_report.assembly import assemble, validate_report
@@ -19,6 +24,7 @@ from sage_vllm_daily.daily_report.draft_delivery import (
 from sage_vllm_daily.daily_report.production import production_input
 from sage_vllm_daily.daily_report.publication import project_candidate_outcomes
 from sage_vllm_daily.daily_report.reader import FIELDS, reader_source_hash
+from sage_vllm_daily.daily_report.reader_notes import pending_reader_notes
 from sage_vllm_daily.orchestration.daily_report import (
     DailyReportFailed,
     export_report,
@@ -59,6 +65,17 @@ class CheckpointGenerator:
         if self.prior_report is not None:
             return self.prior_report.summary
         return f"本期从既有检查点续装 {len(entries)} 条草稿。正文与原自动审读记录一并保留，待人工核对签字；本次未调用模型。"
+
+
+def _legacy_reader_projection(value):
+    """Isolate old queue-contaminated notices; original bytes remain hash-bound."""
+    result = dict(value)
+    if notice := result.get("coverage_notice"):
+        try:
+            public_reader_text(notice)
+        except ValueError:
+            result["coverage_notice"] = "本期仅覆盖检查点中保留的材料。"
+    return result
 
 
 def _checkpoint_title_inputs(source, reference, blobs):
@@ -148,7 +165,7 @@ def assemble_from_checkpoint(checkpoint, output, *, day, font_files=None):
         raise ValueError("Checkpoint day differs from requested date")
     projection = read("projection-input.json", read("input.json"))
     if projection is not None:
-        batch = DailyReportInput.model_validate(projection)
+        batch = DailyReportInput.model_validate(_legacy_reader_projection(projection))
     else:
         from sage_vllm_daily.schemas import EvidenceCard, EvidenceCardV2
 
@@ -186,7 +203,7 @@ def assemble_from_checkpoint(checkpoint, output, *, day, font_files=None):
     prior_report = None
     if prior_json := read("report.json"):
         try:
-            prior = DailyReport.model_validate(prior_json)
+            prior = DailyReport.model_validate(_legacy_reader_projection(prior_json))
             prior_cards = [
                 entry.card
                 for chapter in prior.chapters
@@ -432,16 +449,7 @@ def assemble_from_checkpoint(checkpoint, output, *, day, font_files=None):
             structure_coverage_originals_numbers_intros="passed",
             reader_overview_sources="not_assessed",
         )
-        batch.coverage_notice = "\n\n".join(
-            filter(
-                None,
-                [
-                    batch.coverage_notice,
-                    "本期为检查点续装待审稿，未新增模型审读。待核条目："
-                    + "；".join(row["card_id"] + "（" + row["reason"] + "）" for row in checklist),
-                ],
-            )
-        )
+        batch.reader_notes = pending_reader_notes(batch, checkpoint=True)
         write_json(output / "input.json", batch.model_dump(mode="json"))
         manifest["input_sha256"] = input_hash(batch)
         write_json(output / "publication-decisions.json", publication)
