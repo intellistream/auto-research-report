@@ -1080,12 +1080,6 @@ def _definite_fragment(text, *, previous="", following=""):
             r"尚无|没有|缺少|未见|证据不足|未(?:经)?[^。；]{0,20}(?:验证|复现)", premise
         ):
             return True
-    if re.search(r"(?:若|如果)[^，,]*$", core) and not re.search(r"则|那么", core):
-        return not (
-            following.startswith("则")
-            and _condition_context(core)
-            and not _orphaned_sentence(following, previous=core)
-        )
     condition = r"(?:在[^，,]+(?:中|下|时|上)|[^，,]+(?:场景|部署|流量|负载)(?:中|下)|[^，,]+后)"
     if re.fullmatch(condition, core):
         return not (
@@ -1207,24 +1201,229 @@ def _english_clause_state(text) -> ClauseState:
     return "fragment"
 
 
+_CONDITION_HEAD = re.compile(
+    r"(?P<zh>如果|若(?!干)|只要|仅当|当(?!前)|在(?=.+(?:时|时候)(?:[，,]|$)))|"
+    r"(?P<en>if|when|whenever|unless|while|only if|as long as)\b",
+    re.I,
+)
+# Lexical atoms, not paper entities: never split a result marker out of a word.
+_CONDITION_COMPOUNDS = re.compile(
+    "|".join(
+        "规则 原则 法则 准则 细则 守则 否则 总则 通则 附则 分则 定则 实则 正则 "
+        "成就 就业 就绪 就地 就近 方便 便捷 即便 顺便 便于 便利".split()
+    )
+)
+_EN_FUNCTION_WORDS = frozenset(
+    "the a an this that these those my our its your their his her of to for with and or "
+    "on in at by from into under over without as if when then".split()
+)
+_ZH_FUNCTION_WORDS = frozenset("该此这那其之的了着过并且或及和与而但则就便那么以会")
+_ZH_CONDITION_NOUN = r"(?:(?:该|本|此|当前|调度|执行|工作)?(?:规则|原则|法则|准则|细则|守则|总则|通则|附则|分则|定则|策略|缓存|队列|内存|掩码|变量|名|标签|图|请求|任务|线程|缓冲区|系统|模型|负载))+"
+_TECHNICAL_SUBJECT = rf"(?:{_ZH_CONDITION_NOUN}|[A-Z][A-Za-z0-9_./-]*)"
+
+
+def _only_function_words(text):
+    words = re.findall(r"[A-Za-z]+|[\u3400-\u9fff]", text)
+    residue = re.sub(r"[A-Za-z]+|[\u3400-\u9fff]|\s", "", text).strip(
+        "。.,，；;:：!?！？'\"“”‘’`()[]（）"
+    )
+    return (
+        not text.strip()
+        or bool(words)
+        and not residue
+        and all(
+            word.casefold() in _EN_FUNCTION_WORDS or word in _ZH_FUNCTION_WORDS for word in words
+        )
+    )
+
+
+def _condition_surface(text):
+    """Treat paired expressions as opaque objects, never as extra predicates."""
+    surface, stack, code = [], [], False
+    for index, character in enumerate(text):
+        if character == "`":
+            code = not code
+            if code:
+                surface.append(" \ufffc ")
+            continue
+        if code:
+            continue
+        nested = bool(stack)
+        _delimiter_step(stack, text, index)
+        if stack and not nested:
+            surface.append(" \ufffc ")
+        if not stack and not nested:
+            surface.append(character)
+    return "".join(surface)
+
+
 def _inline_condition_result(text):
-    if not re.match(
-        r"^(?:若|如果|只要|仅当)|^(?:if|when|whenever|unless|while|only if|as long as)\b",
-        text,
-        re.I,
-    ) or _unbalanced_expression(text):
+    if not _CONDITION_HEAD.match(text) or _unbalanced_expression(text):
         return None
-    stack, code = [], False
-    marker = re.compile(r"\bthen\b|那么|才会|就会|则|就(?!绪)|便", re.I)
+    stack, code, word_end = [], False, 0
+    marker = re.compile(r"\bthen\b|那么|才会|就会|则|就|便", re.I)
     for index, character in enumerate(text):
         if character == "`":
             code = not code
         if code:
             continue
         _delimiter_step(stack, text, index)
-        if not stack and (match := marker.match(text, index)):
+        if stack or index < word_end:
+            continue
+        if word := _CONDITION_COMPOUNDS.match(text, index):
+            word_end = word.end()
+            continue
+        if match := marker.match(text, index):
             return text[match.end() :].strip()
     return None
+
+
+def _single_english_condition(body):
+    if re.search(r"[\u3400-\u9fff]", body):
+        return False  # Mixed-language clause boundaries need review, not guessing.
+    words = re.findall(r"[A-Za-z][\w'-]*", body)
+    if not words or _only_function_words(body):
+        return True
+    if _english_clause_state(body) == "ambiguous":
+        return False
+    auxiliary = re.search(
+        r"\b(?:is|are|was|were|has|have|had|can|could|will|would|may|might|must|should)\b",
+        body,
+        re.I,
+    )
+    if auxiliary:
+        if _english_clause_state(body[: auxiliary.start()]) != "fragment":
+            return False  # The auxiliary may belong to a second, main clause.
+        tail = body[auxiliary.end() :]
+        parts = re.split(r"\b(?:and|or)\b", tail, flags=re.I)
+        # A copula with a single adjective/participle (or opaque quoted value)
+        # proves one condition. Longer unsegmented tails can contain a main
+        # predicate or imperative, so absence of a known verb proves nothing.
+        parts = [
+            re.sub(r"^\s*(?:(?:not|already|still|fully|yet|being|been|be)\s+)+", "", p, flags=re.I)
+            for p in parts
+        ]
+        if (
+            words[-1].casefold() in _EN_FUNCTION_WORDS
+            and _english_clause_state(tail.rsplit(words[-1], 1)[0]) != "complete"
+        ):
+            return True
+        return all(len(re.findall(r"[A-Za-z][\w'-]*", p)) <= 1 for p in parts)
+    if _english_clause_state(body) != "complete":
+        return False
+    terminal_predicate = words[-1].casefold() in _ENGLISH_FINITE_VERBS or (
+        re.search(r"(?:s|ed)$", words[-1], re.I) and not _NOMINAL_END.search(words[-1])
+    )
+    if terminal_predicate and _english_clause_state(" ".join(words[:-1])) == "fragment":
+        return True  # Subject + terminal finite predicate; no result follows.
+    for index, word in enumerate(words[1:], 1):
+        finite = (
+            word.casefold() in _ENGLISH_FINITE_VERBS
+            or re.search(r"(?:s|ed)$", word, re.I)
+            and not _NOMINAL_END.search(word)
+        )
+        tail = " ".join(words[index + 1 :])
+        if (
+            finite
+            and index + 1 < len(words)
+            and words[index + 1].casefold() in _ENGLISH_DETERMINERS
+        ):
+            if (
+                _english_clause_state(" ".join(words[:index])) != "complete"
+                and _english_clause_state(tail) == "fragment"
+            ):
+                return True  # One transitive predicate with a determiner-led object.
+    return False
+
+
+def _single_chinese_condition(body):
+    # Positive lexical grammar for short, pure conditions. Unknown segmentation
+    # is deliberately not permission to delete an unmarked Chinese main clause.
+    action = re.fullmatch(rf"{_TECHNICAL_SUBJECT}\s*(?:不|未|没有)?(?:进行|执行|发起)\s+(.+)", body)
+    if action and re.fullmatch(
+        r"(?:(?:[A-Za-z-]+ing|[A-Z][A-Za-z0-9_./-]*)\s+)+[a-z][a-z-]*", action[1]
+    ):
+        return True  # One action with a technical noun phrase, not a main clause.
+    body = "".join(body.split())
+    noun = _ZH_CONDITION_NOUN
+    state = r"(?:空|满|真|假|就绪|可用|成功|失败|超时|耗尽|完成|固定|不变|开启|关闭|\ufffc)"
+    if re.fullmatch(noun, body):
+        return True
+    if re.fullmatch(rf"{noun}(?:为|是|已|尚未|未|没有){state}(?:(?:或|且|和|与){state})*", body):
+        return True
+    if re.fullmatch(rf"{noun}(?:允许|遵守|符合|满足)(?:{noun})?", body):
+        return True
+    scope = re.fullmatch(rf"(?:{noun})?在(.+)(?:时|下|中)$", body)
+    return bool(scope and not re.search(r"时|后|下|中", scope[1]))
+
+
+def _condition_result_state(result, stop, previous, following):
+    if _only_function_words(result):
+        return "fragment"
+    state = _clause_state(result + stop, previous=previous, following=following)
+    if state == "complete" and not re.search(r"[\u3400-\u9fff]", result):
+        return "complete" if _english_clause_state(result) == "complete" else "ambiguous"
+    return state
+
+
+def _conditional_clause_state(text, stop, previous, following):
+    text = re.sub(
+        r"^(?:(?:PR\s*)?作者(?:报告|称|指出)|摘要(?:报告|称|指出)|报告|指出)[，,：:\s]*",
+        "",
+        text,
+    )
+    subject_first = re.fullmatch(rf"({_TECHNICAL_SUBJECT})\s*(若(?!干)|如果)(.+)", text)
+    if subject_first:
+        # Chinese permits the subject before the conditional conjunction.
+        # Normalize only the parsing view; reader prose stays byte-for-byte.
+        text = subject_first[2] + subject_first[1] + subject_first[3]
+    head = _CONDITION_HEAD.match(text)
+    if not head:
+        return None
+    result = _inline_condition_result(text)
+    if result is not None:
+        return _condition_result_state(result, stop, previous, following)
+    if _english_fragment(text) or _truncated_end(text):
+        return "fragment"
+    if (
+        following.startswith("则")
+        and _condition_context(text)
+        and not _orphaned_sentence(following, previous=text)
+    ):
+        return "complete"
+    clauses = [text[lo:hi].strip() for lo, hi, _ in _text_spans(text, clauses=True)]
+    if len(clauses) > 1:
+        if _definite_fragment(text, previous=previous, following=following):
+            return "fragment"  # Preserve existing dependent scope/coordinator proofs.
+        main = [
+            part
+            for part in clauses[1:]
+            if not re.match(r"^(?:或|并且|且)|^(?:and|or)\b", part, re.I)
+        ]
+        if not main:
+            return "fragment"
+        if (
+            head["zh"] in {"在", "当"}
+            and text.endswith(("时", "时候"))
+            and not clauses[0].endswith(("时", "时候"))
+        ):
+            return "fragment"  # Platform/shape scopes close only at the last clause.
+        return _condition_result_state(main[0], stop, previous, following)
+    body = _condition_surface(text[head.end() :]).strip()
+    if _only_function_words(body):
+        return "fragment"
+    if head["en"]:
+        return "fragment" if _single_english_condition(body) else "ambiguous"
+    if head["zh"] in {"在", "当"} and body.endswith(("时", "时候")):
+        if not re.search(r"(?:时|时候|后).+", body[:-1]):
+            return "fragment"
+    if (
+        _single_chinese_condition(body)
+        or body[-1:] in _ZH_FUNCTION_WORDS
+        and _single_chinese_condition(body[:-1])
+    ):
+        return "fragment"
+    return "ambiguous"
 
 
 def _clause_state(text, *, previous="", following="") -> ClauseState:
@@ -1239,14 +1438,11 @@ def _clause_state(text, *, previous="", following="") -> ClauseState:
     if not original.endswith(("。", ".", "!", "！", "?", "？", ";", "；", ":", "：")):
         return "fragment"
     text = text.strip(" ，,；;。.!！?？：:\n")
-    result = _inline_condition_result(text)
-    if result is not None:
-        state = _clause_state(result + original[-1], previous=previous, following=following)
-        if state == "complete" and not re.search(r"[\u3400-\u9fff]", result):
-            # Uncertain English predicates remain visible with review; a
-            # single imperative is not an absent result merely for lacking a subject.
-            return "complete" if _english_clause_state(result) == "complete" else "ambiguous"
-        return state
+    if _unbalanced_expression(text) or _only_function_words(text):
+        return "fragment"
+    conditional = _conditional_clause_state(text, original[-1], previous, following)
+    if conditional is not None:
+        return conditional
     if _definite_fragment(text, previous=previous, following=following):
         return "fragment"
     scope = re.sub(r"^(?:(?:此外|因此|同时|然而|但是|其中|另外)[，,\s]*)+", "", text)
@@ -1296,16 +1492,8 @@ def _withdrawal_remnant(text, previous, removed, *, detached=False):
     # A following main clause needs no particular consequence word in either
     # language. Only an absent clause or a list of coordinated conditions is
     # definitely incomplete; all other syntax stays with the three-state guard.
-    if re.match(
-        r"^(?:若|如果|只要|仅当)|^(?:if|when|whenever|unless|while|only if|as long as)\b",
-        core,
-        re.I,
-    ):
-        if _inline_condition_result(core) is not None:
-            return False  # The result already went through the three-state guard.
-        return len(clauses) < 2 or all(
-            re.match(r"^(?:或者|或|并且|且)|^(?:and|or)\b", clause, re.I) for clause in clauses[1:]
-        )
+    if _CONDITION_HEAD.match(core):
+        return False  # One three-state authority; never override ambiguity here.
     # The last clause can close a time scope containing commas (e.g. platform,
     # tensor shape, ...时). An earlier closed time clause plus later prose has
     # a possible main clause and must not be deleted for ending in 计时.
