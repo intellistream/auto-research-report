@@ -8,18 +8,18 @@ from sage_vllm_daily.agents.harness import BudgetExceeded, HarnessError, ModelTr
 READING_STAGE_TOKENS = 320000
 
 
-def transport_retry_reserve(messages, max_output_tokens):
-    """Reserve two responses, including unknown usage, without counting UTF-8 bytes as tokens.
+def transport_retry_reserve(messages, max_output_tokens, *, attempts=1):
+    """Estimate admission for the remaining sends, never report it as measured usage.
 
-    Half a token per ASCII character and 1.25 per Unicode character include
-    headroom over ordinary English/Chinese prose. Framing/schema get a separate
-    allowance. This is a retry admission estimate, never reported as usage.
+    Ordinary prose is estimated at four ASCII characters or one Unicode
+    character per token, plus framing. A definitely unsent failure consumes no
+    response reservation: admission needs one send, not two full payloads.
     """
     serialized = json.dumps(messages, ensure_ascii=False)
     ascii_chars = sum(character.isascii() for character in serialized)
     unicode_chars = len(serialized) - ascii_chars
-    estimated_input = (ascii_chars + 1) // 2 + (5 * unicode_chars + 3) // 4 + 1024
-    return 2 * (estimated_input + max_output_tokens)
+    estimated_input = (ascii_chars + 3) // 4 + unicode_chars + 1024
+    return attempts * (estimated_input + max_output_tokens)
 
 
 class ModelAttemptLimit(HarnessError):
@@ -77,21 +77,21 @@ class CountedModel:
         for attempt in range(2):
             try:
                 return self._complete(role, messages, budget, **kwargs)
-            except ModelTransportError:
+            except ModelTransportError as error:
                 delay = 0.25
                 output = (
                     self.stage_policy.route(research_stage(budget.card_id)).max_tokens
                     if self.stage_policy
                     else self.client.config.max_tokens
                 )
-                # Leave room for both the unknown first response and a retry.
-                # Usage remains unknown in the trace, never a measured zero.
+                # Only failures known to be safe can reach a second send.
                 reserve = transport_retry_reserve(messages, output)
                 remaining = min(budget.remaining_seconds, self.deadline.remaining)
                 if kwargs.get("deadline") is not None:
                     remaining = min(remaining, kwargs["deadline"] - time.monotonic())
                 if (
                     attempt
+                    or not error.retry_safe
                     or not retry_transport
                     or remaining <= delay + 1
                     or budget.max_tokens - budget.tokens < reserve
@@ -131,17 +131,32 @@ class CountedModel:
             route = self.stage_policy.route(stage)
             # The opted-in policy supplies larger stage limits, still bounded by
             # the shared deadline. A partially used Budget keeps its consumption.
-            budget.max_seconds = route.timeout_seconds
+            child = getattr(budget, "stage", None) is not None
+            budget.check()
+            budget.max_seconds = (
+                min(budget.max_seconds, route.timeout_seconds) if child else route.timeout_seconds
+            )
             stage_tokens = (
                 max(route.stage_tokens, READING_STAGE_TOKENS)
                 if stage == "reading"
                 else route.stage_tokens
             )
-            budget.max_tokens = min(stage_tokens, getattr(budget, "token_share", stage_tokens))
+            budget.max_tokens = (
+                min(budget.max_tokens, stage_tokens, budget.token_share) if child else stage_tokens
+            )
             kwargs["research_stage"] = stage
         budget.max_seconds = min(
             budget.max_seconds, budget.used["seconds"] + self.deadline.remaining
         )
+        parent = getattr(budget, "stage", None)
+        if parent is not None:
+            budget.max_seconds = min(
+                budget.max_seconds, budget.used["seconds"] + parent.remaining_seconds
+            )
+            budget.max_tokens = min(
+                budget.max_tokens, budget.tokens + max(0, parent.max_tokens - parent.tokens)
+            )
+        budget.before_llm()
         record = {"stage": budget.card_id, "role": role, "status": "failed", "researchStage": stage}
         self.attempts.append(record)
         try:

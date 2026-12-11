@@ -215,7 +215,7 @@ def test_full_offline_pagination_span_repair_chinese_synthesis_and_independent_r
 
     def retrieve(request):
         if request.url.host == "api.github.com":
-            page = int(request.url.params["page"])
+            page = 2 if request.url.params.get("sort") == "updated" else 1
             pages.append(("github", page))
             relevant = fixture.frozen_sources(request).json()["items"][0]
             unrelated = [

@@ -171,6 +171,7 @@ def parse_fixed_version_source(
             raise ArxivError("invalid_html") from None
         parser = {"parser": FIXED_HTML_PARSER, "parser_version": "1"}
         headings = [_text(node) for node in root.walk() if node.tag == "h1"]
+        title_candidates = _document_titles(root) if title_normalizer is not None else []
         # Head metadata can be copied onto an unrelated page. A body document
         # heading is required, including for the topic typography policy.
         declared = re.findall(r"arXiv:\s*(" + re.escape(base) + r"v[1-9]\d*)", visible)
@@ -208,7 +209,22 @@ def parse_fixed_version_source(
     else:
         normalize, expected_title = title_normalizer, title_normalizer(title)
         if format == "html":
-            mismatch = not any(expected_title == normalize(heading) for heading in headings)
+            title_diagnostics = [
+                {
+                    "candidateType": kind,
+                    "normalizedSha256": hashlib.sha256(normalize(heading).encode()).hexdigest(),
+                    "difference": "match"
+                    if expected_title == normalize(heading)
+                    else "words_differ",
+                }
+                for kind, heading in title_candidates
+            ]
+            if not title_diagnostics:
+                title_diagnostics = [
+                    {"candidateType": "none", "difference": "missing_document_title"}
+                ]
+            parser["titleDiagnostics"] = title_diagnostics
+            mismatch = not any(row["difference"] == "match" for row in title_diagnostics)
         else:
             first = next(iter(pages.values()), "")
             title_present = (
@@ -226,7 +242,9 @@ def parse_fixed_version_source(
                 metadata_title and normalize(metadata_title) != expected_title
             )
     if mismatch:
-        raise ArxivSourceIntegrityError("paper_screen_fulltext_title_mismatch")
+        error = ArxivSourceIntegrityError("paper_screen_fulltext_title_mismatch")
+        error.title_diagnostics = parser.get("titleDiagnostics", [])
+        raise error
     if time.monotonic() >= deadline:
         raise ArxivBudgetExceeded("source_parse_budget")
     return [_item(kind, loc, text, 1) for kind, loc, text in units if text.strip()], parser
@@ -376,6 +394,8 @@ def fetch_fixed_version_sources(
                         receipt["error"] = "no_usable_body"
                     except ArxivSourceIntegrityError as error:
                         receipt["error"] = str(error)
+                        if getattr(error, "title_diagnostics", None) is not None:
+                            receipt["titleDiagnostics"] = error.title_diagnostics
                         error.acquired = {
                             "items": [],
                             "documents": documents,
@@ -564,6 +584,64 @@ class _HTML(HTMLParser):
 
     def handle_data(self, data):
         self.current.children.append(data)
+
+
+def _document_titles(root):
+    """Topic-only identity candidates; head metadata is never a body identity.
+
+    Keep both literal inline rendering and word boundaries: LaTeX uses inline
+    nodes both inside a word/math expression and between separate title words.
+    Notes are removed only by explicit semantic markup, never fuzzy substrings.
+    """
+
+    def render(node, spaced):
+        classes = set((node.attrs.get("class") or "").split())
+        if (
+            node.tag in {"script", "style", "annotation"}
+            or classes
+            & {"ltx_note", "ltx_note_mark", "ltx_note_outer", "ltx_note_content", "ltx_thanks"}
+            or node.attrs.get("role") in {"doc-footnote", "doc-noteref"}
+        ):
+            return ""
+        if node.tag in {"br", "wbr"}:
+            return " "
+        parts = [
+            child if isinstance(child, str) else render(child, spaced and node.tag != "math")
+            for child in node.children
+        ]
+        if node.tag == "math":
+            return "".join(parts)
+        return (" " if spaced else "").join(part for part in parts if part)
+
+    nodes = []
+    for node in root.walk():
+        ancestors = list(node.ancestors())
+        if any(ancestor.tag in {"head", "nav"} for ancestor in ancestors):
+            continue
+        classes = set((node.attrs.get("class") or "").split())
+        document = (
+            bool(classes & {"ltx_title_document", "document-title"})
+            or node.attrs.get("role") == "doc-title"
+        )
+        if node.tag == "h1" or document:
+            primary = document and any(ancestor.tag == "article" for ancestor in ancestors)
+            kind = (
+                "article_document_title" if primary else "document_title" if document else "body_h1"
+            )
+            nodes.append((0 if primary else 1 if document else 2, kind, node))
+    candidates = []
+    if nodes:
+        priority = min(row[0] for row in nodes)
+        for rank, kind, node in nodes:
+            if rank == priority:
+                for spaced in (False, True):
+                    candidate = (
+                        kind + ("_spaced" if spaced else "_literal"),
+                        " ".join(render(node, spaced).split()),
+                    )
+                    if candidate not in candidates:
+                        candidates.append(candidate)
+    return candidates
 
 
 def _text(node: _Node, *, skip_sections=False, skip_tables=False) -> str:

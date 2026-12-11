@@ -483,6 +483,9 @@ def apply_research_quality(report: dict, *, requires_papers: bool = True) -> dic
     """Apply compatibility statuses in place; preserve all collected material."""
     quality = evaluate_research_quality(report, requires_papers=requires_papers)
     synthesis_status, review_status = _STATUS[quality["status"]]
+    if report.get("synthesisBoundary") == "synthesis_unavailable":
+        # A useful local evidence digest is not a successful model synthesis.
+        synthesis_status, review_status = "unavailable", "unavailable"
     report["researchContractVersion"] = 1
     report["quality"] = quality
     report["synthesisStatus"] = synthesis_status

@@ -103,7 +103,7 @@ class LocalWarning(StrictResult):
     ] = "numeric_binding_unverified"
     sourceIds: list[Text] = Field(max_length=6)
     sourceId: str = ""
-    matchedSourceId: str = ""
+    matchedSourceId: str | None = None
     section: str = ""
     field: str = ""
     claim: str = ""
@@ -227,6 +227,55 @@ def _read_sources(readings, papers, pull_requests):
 def _binding(ids, allowed):
     if not ids or len(ids) != len(set(ids)) or not set(ids) <= allowed:
         raise CitationError("Research prose requires distinct, actually read source IDs")
+
+
+def verified_evidence_fallback(plan, readings, papers, pull_requests, pr_review=None):
+    """A local evidence digest after synthesis failure; no generated conclusions."""
+    verified = _read_sources(readings, papers, pull_requests)
+    originals = {row["id"]: row for row in [*papers, *pull_requests]}
+    for assessment in (pr_review or {}).get("prAssessments", []):
+        source_id = assessment["sourceId"]
+        if (
+            assessment["verdict"] == "supported"
+            and assessment["relevanceSupported"]
+            and source_id in originals
+        ):
+            summary = originals[source_id].get("summary", "")
+            if summary.strip():
+                verified.setdefault(source_id, {"excerpts": [{"text": summary}]})
+    if not verified:
+        return None
+    sections, ids, references = [], [], []
+    for source_id, reading in list(verified.items())[:6]:
+        source = originals[source_id]
+        paragraphs = ["以下仅列出已通过原文切片校验的证据；模型综合未完成，尚未形成综合结论。"]
+        for excerpt in reading["excerpts"][:3]:
+            paragraphs.append("原文摘录：" + excerpt["text"][:1800])
+        sections.append(
+            {
+                "title": "已验证证据：" + source["title"][:300],
+                "paragraphs": paragraphs,
+                "sourceIds": [source_id],
+            }
+        )
+        ids.append(source_id)
+        references.append(
+            {
+                **{key: source[key] for key in ("id", "title", "url", "evidenceLevel")},
+                "kind": "pr" if source.get("repository") else "paper",
+            }
+        )
+    return {
+        "abstract": "模型综合暂不可用（synthesis_unavailable）。下文保留已验证的原文摘录及来源，供继续核查；这些材料不代表综合或独立审阅已经通过。",
+        "abstractSourceIds": ids,
+        "researchQuestions": [row["text"] for row in plan.get("questions", [])],
+        "sections": sections,
+        "taxonomy": [],
+        "gaps": [],
+        "references": references,
+        "needsReview": [],
+        "synthesisBoundary": "synthesis_unavailable",
+    }
 
 
 _METRICS = {
@@ -769,22 +818,13 @@ def _research_bindings(candidate, readings, papers, pull_requests=(), *, allow_l
                         # candidate has the same metric/value pair. An arbitrary
                         # first citation is never evidence of ownership.
                         numbers = [(n.value, n.unit) for n in _numbers(claim, measurements=True)]
-                        candidates = {
-                            excerpt["sourceId"]
-                            for excerpt in excerpts
-                            for part, _ in _claims(excerpt["text"])
-                            if _metrics(part) == _metrics(claim)
-                            and numbers
-                            and numbers
-                            == [(n.value, n.unit) for n in _numbers(part, measurements=True)]
-                        }
-                        matched = next(iter(candidates)) if len(candidates) == 1 else ""
+                        matched = _matched_numeric_source(claim, context, excerpts, numbers)
                         warning = {
                             "path": path,
                             "sourceIds": ids,
                             "reasonCode": "numeric_binding_unverified",
                             "context": context,
-                            "sourceId": matched,
+                            "sourceId": matched or "",
                             "matchedSourceId": matched,
                             "section": prefix.rstrip(".") or "abstract",
                             "field": path,
@@ -794,6 +834,54 @@ def _research_bindings(candidate, readings, papers, pull_requests=(), *, allow_l
                         if warning not in warnings:
                             warnings.append(warning)
     return body, warnings
+
+
+def _technical_entities(text):
+    # Preserve identifiers/method names while excluding generic prose and digits.
+    words = re.findall(r"[A-Za-z][A-Za-z0-9_]*(?:[-.][A-Za-z0-9_]+)*", text.casefold())
+    generic = set(
+        "the a an on at in of to is are was were and or for with by from this that "
+        "it its under when while using use uses value values set mode size batch "
+        "latency throughput speedup result results increases decreases reduces "
+        "improves baseline compared tokens token ms gpu npu".split()
+    )
+    return {word for word in words if len(word) > 2 and word not in generic}
+
+
+def _matched_numeric_source(claim, context, excerpts, numbers):
+    entities = _technical_entities(claim)
+    scores = {}
+    for excerpt in excerpts:
+        for part, _ in _claims(excerpt["text"]):
+            if (
+                not numbers
+                or _metrics(part) != _metrics(claim)
+                or numbers != [(n.value, n.unit) for n in _numbers(part, measurements=True)]
+            ):
+                continue
+            source_entities = _technical_entities(part)
+            overlap = entities & source_entities
+            # Configuration names are binding even for small integers. Hardware
+            # differences can instead be the very condition failure being
+            # attributed by a translated, same-metric measurement warning.
+            identifiers = {word for word in entities if "_" in word}
+            if identifiers and not identifiers & source_entities:
+                continue
+            # Generic small integers need a named entity/identifier in THIS
+            # source sentence; neighboring citations cannot lend one to it.
+            if not overlap and not _metrics(claim):
+                continue
+            score = sum(
+                3 if "_" in word or any(c.isdigit() for c in word) else 1 for word in overlap
+            )
+            scores[excerpt["sourceId"]] = max(
+                scores.get(excerpt["sourceId"], 0), score + bool(_metrics(claim))
+            )
+    if not scores:
+        return None
+    best = max(scores.values())
+    winners = [source_id for source_id, score in scores.items() if score == best]
+    return winners[0] if len(winners) == 1 else None
 
 
 def validate_research_bindings(candidate, readings, papers, pull_requests=(), *, allow_local=False):
@@ -1166,6 +1254,72 @@ def _orphaned_sentence(text, *, previous="", following=""):
     return _clause_state(text, previous=previous, following=following) == "fragment"
 
 
+def _withdrawal_remnant(text, previous, removed, *, detached=False):
+    """Extra coherence checks apply only after a real claim withdrawal in this field.
+
+    The three-state grammar classifier stays non-destructive. These checks use
+    the retained paragraph as the antecedent, never the withdrawn assertion.
+    """
+    if not removed:
+        return False
+    core = text.strip(" ，,；;。.!！?？：:\n")
+    core = re.sub(r"^(?:摘要|作者|报告)(?:称|指出|报告)[，,：:\s]*", "", core)
+    # A time/condition clause that ends at its condition has no consequent.
+    if re.search(r"(?:在|当).+(?:时|时候)$", core):
+        return True
+    if re.match(r"^(?:若|如果|只要|仅当)", core):
+        main = re.split(r"[，,]", core)[-1].strip()
+        if re.match(r"^(?:或|或者|且|并且)", main) or not re.search(
+            r"[，,](?:[^，,]{0,20})?(?:则|那么|就|应|只能|会|将|导致|说明|需要|不得|不能)", core
+        ):
+            return True
+    if re.fullmatch(r"(?:另一|一)方面|同时|此外|然而|因此|相反", core):
+        return True
+    # Coordinated scopes and predicate tails lost their governing assertion.
+    if re.match(r"^(?:针对|基于|围绕|结合).+?[，,]\s*(?:并|以及|同时)", core):
+        return True
+    if re.match(r"^以及.+的(?:做法|方法|策略|方式)$", core):
+        return True
+    if (detached or not previous.strip()) and re.match(
+        r"^(?:同时以|直接(?:消除|减少|降低|提高|避免)|导致|从而|进而)", core
+    ):
+        return True
+    numbers = _numbers(previous, measurements=True)
+    if re.search(r"(?:两|[二三四多]|\d+)组(?:数字|数值)", core) and len(numbers) < 2:
+        return True
+    if (
+        re.search(r"(?:该|这个|这些|上述|前述)(?:系统级)?(?:数字|数值|数量|比例)", core)
+        and not numbers
+    ):
+        return True
+    if re.search(r"(?:这些|上述|前述)结果", core) and not (
+        numbers
+        or re.search(r"(?:测试|实验|评估|测量|结果).{0,30}(?:显示|表明|得到|发现|证明)", previous)
+    ):
+        return True
+    if re.search(r"(?:该|这项|上述)检查|所述场景", core) and not re.search(
+        r"(?:检查|测试|对照|校验|验证).{0,40}(?:通过|一致|相同|无误|成功)", previous
+    ):
+        return True
+    if re.search(r"(?:胜过|优于|劣于|超过|不如)它", core) and not re.search(
+        r"(?:策略|基线|对照|控制器)|(?:baseline|policy|controller)", previous, re.I
+    ):
+        return True
+    return False
+
+
+def _withdrawal_boundary(text, previous, removed):
+    """Keep negative scope boundaries without referring to missing results."""
+    if (
+        not removed
+        or _numbers(previous, measurements=True)
+        or re.search(r"(?:测试|实验|评估|测量|结果).{0,30}(?:显示|表明|得到|发现|证明)", previous)
+    ):
+        return text
+    text = re.sub(r"(?:这些|上述|前述)结果不是", "现有摘录不能证明", text)
+    return re.sub(r"(?:这些|上述|前述)结果(?=不能|不足以|不支持|不代表)", "现有摘录", text)
+
+
 def _retain_draft(body, warnings):
     diagnostics = list(body.get("needsReview", []))
     by_path = {}
@@ -1179,6 +1333,8 @@ def _retain_draft(body, warnings):
         claims = [row.get("claim") or row["context"] for row in failures]
         retained = []
         antecedent = ""
+        removed = []
+        paragraph = ""
         spans = list(_text_spans(text))
 
         def record_fragment(original, state="fragment"):
@@ -1235,10 +1391,16 @@ def _retain_draft(body, warnings):
                     ),
                     "",
                 )
-                state = _clause_state(text[start:stop], previous=antecedent, following=following)
+                candidate = _withdrawal_boundary(text[start:stop], paragraph, removed)
+                if candidate != text[start:stop]:
+                    record_fragment(text[start:stop])
+                state = _clause_state(candidate, previous=antecedent, following=following)
+                if _withdrawal_remnant(candidate, paragraph, removed, detached=not antecedent):
+                    state = "fragment"
                 if state == "complete":
-                    retained.append(text[start:stop])
-                    antecedent += text[start:stop]
+                    retained.append(candidate)
+                    antecedent += candidate
+                    paragraph += candidate
                 else:
                     if state == "ambiguous":
                         retained.append(text[start:stop])
@@ -1249,6 +1411,7 @@ def _retain_draft(body, warnings):
                 continue
             # A condition or attribution is not a standalone assertion after
             # its result disappears ("在…上，…", "摘要报告在…上，…").
+            removed.extend(sentence[clauses[i][0] : clauses[i][1]] for i in sorted(rejected))
             for index in sorted(rejected):
                 previous = index - 1
                 while previous >= 0 and previous not in rejected:
@@ -1272,9 +1435,18 @@ def _retain_draft(body, warnings):
                 separator = "，" if "，" in sentence else ", "
                 remainder = separator.join(pieces)
                 remainder += text[end:stop]
+                boundary = _withdrawal_boundary(remainder, paragraph, removed)
+                if boundary != remainder:
+                    record_fragment(remainder)
+                remainder = boundary
                 state = _clause_state(remainder, previous="")
+                if _withdrawal_remnant(remainder, paragraph, removed, detached=True):
+                    state = "fragment"
                 if state != "fragment":
                     retained.append(remainder)
+                    paragraph += remainder
+                if state == "fragment":
+                    record_fragment(remainder)
                 if state != "complete":
                     record_fragment(text[start:stop], state)
             # A deleted assertion cannot provide the antecedent of the next

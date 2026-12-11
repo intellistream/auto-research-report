@@ -13,6 +13,7 @@ from sage_vllm_daily.agents.tools import untrusted_source
 
 from .model_budget import READING_STAGE_TOKENS
 from .paper_fulltext import acquire_paper_fulltext
+from .paper_scope import paper_scope_rejection
 from .verification import CitationError, ResearchDeadline, StrictResult
 
 READING_PROMPT = """有限证据阅读。按 queryPlan 判断每个来源的直接、相关或背景作用。
@@ -83,11 +84,18 @@ class _ReadingBudget(Budget):
     """Each initial batch and its repairs have a protected share of the stage pool."""
 
     def __init__(self, stage, token_share):
+        remaining_seconds = stage.remaining_seconds
+        if remaining_seconds < 1:
+            raise BudgetExceeded("seconds", stage.used)
+        if token_share <= 0 or stage.tokens >= stage.max_tokens:
+            raise BudgetExceeded("tokens", stage.used)
+        token_share = min(token_share, stage.max_tokens - stage.tokens)
         super().__init__(
             stage.card_id,
             max_tokens=token_share,
-            max_seconds=stage.remaining_seconds,
+            max_seconds=remaining_seconds,
             preserve_completed=True,
+            clock=stage.clock,
         )
         self.stage = stage
         self.token_share = token_share
@@ -313,6 +321,9 @@ def validate_excerpt_bindings(readings, papers, pull_requests=()):
                 "evidence_reading_model_unavailable",
                 "evidence_reading_budget_exhausted",
                 "evidence_reading_downstream_reserved",
+                "reading_stage_budget_exhausted",
+                "paper_outside_inference_systems",
+                "paper_training_only",
             }
         ):
             metadata["reasonCode"] = raw["reasonCode"]
@@ -446,7 +457,7 @@ def _select_sources(papers, pull_requests, plan, decisions, *, paper_limit=6, pr
         return chosen
 
     return [
-        *choose(papers, paper_limit),
+        *choose([row for row in papers if not paper_scope_rejection(row, plan)], paper_limit),
         *choose(
             [
                 row
@@ -588,6 +599,10 @@ def read_evidence(
                 try:
                     resolved = _resolve_spans(rows[0], source, catalogs[source["id"]], span_index)
                     validated = validate_excerpt_bindings([resolved], [source])[0]
+                    scope_error = paper_scope_rejection({**source, **validated}, query_plan)
+                    if not source.get("repository") and scope_error:
+                        _fail_reading(record, scope_error)
+                        continue
                     record.clear()
                     record.update(validated)
                     acquisition = source.get("fullTextAcquisition", {})
@@ -620,7 +635,7 @@ def read_evidence(
                 budget.max_tokens - budget.tokens,
                 max(estimate, tokens * estimate // sum(estimates)),
             )
-            read_batch(batch, _ReadingBudget(budget, max(1, share)))
+            read_batch(batch, _ReadingBudget(budget, share))
         # A model may select only an abstract even after successful download.
         # Try at most the four remaining candidates, sharing the same stage
         # clock, tokens and downstream-attempt reservation as initial batches.
@@ -645,11 +660,11 @@ def read_evidence(
             records.append(record)
             by_record[source["id"]] = record
             selected.append(source)
-            read_batch([source], _ReadingBudget(budget, max(1, budget.max_tokens - budget.tokens)))
-    except ResearchDeadline:
+            read_batch([source], _ReadingBudget(budget, budget.max_tokens - budget.tokens))
+    except (ResearchDeadline, BudgetExceeded):
         for record in records:
             if record["readStatus"] == "skipped":
-                _fail_reading(record, "evidence_reading_budget_exhausted")
+                _fail_reading(record, "reading_stage_budget_exhausted")
     by_id = {row["id"]: row for row in selected}
     for record in records:
         by_id[record["sourceId"]].update(record)

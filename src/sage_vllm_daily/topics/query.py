@@ -28,6 +28,7 @@ from sage_vllm_daily.retrieval.arxiv_http import API_URL, MINIMUM_INTERVAL_SECON
 
 from .evidence_reading import BINDING_FAILURE_CODES, read_evidence
 from .model_budget import CountedModel, ModelAttemptLimit
+from .paper_scope import paper_scope_rejection
 from .pr_evidence import pr_excerpt
 from .quality import apply_research_quality
 from .query_plan import (
@@ -55,7 +56,12 @@ from .query_plan import (
 from .query_plan import PLAN_PROMPT as PLAN_PROMPT
 from .report_title import fallback_short_title, generate_short_title
 from .reports import digest, reader_markdown_text
-from .research_synthesis import isolate_research_citations, review_research, synthesize_research
+from .research_synthesis import (
+    isolate_research_citations,
+    review_research,
+    synthesize_research,
+    verified_evidence_fallback,
+)
 from .verification import (
     MAX_SUPPLEMENT_ROUNDS,
     PROSE_FIELDS,
@@ -400,6 +406,8 @@ def _paper_relevance(row, plan):
     concepts = [concept.terms for concept in plan.concepts]
     question = plan.originalQuery + " " + " ".join(term for group in concepts for term in group)
     system_question = has_inference_system_intent(plan)
+    if paper_scope_rejection(row, plan):
+        return 0
     if (
         re.search(r"\b(?:acl\s*graph|aclgraph|ascend\s+graph)\b", plan.originalQuery, re.I)
         and not re.search(
@@ -656,6 +664,45 @@ def _safe_model_metadata(call):
         value = call.get(key)
         if isinstance(value, str) and value in allowed:
             result[key] = value
+    context = call.get("error_context")
+    if (
+        isinstance(context, dict)
+        and isinstance(context.get("phase"), str)
+        and context["phase"] in enums["protocol_stage"]
+    ):
+        phase = context["phase"]
+        safe = {
+            "phase": phase,
+            "message": "request construction failed"
+            if phase == "request_build"
+            else "transport operation failed"
+            if phase == "transport"
+            else "response protocol validation failed",
+            **{
+                key: context[key]
+                for key in ("send_started", "body_started")
+                if type(context.get(key)) is bool
+            },
+        }
+        exception_type = context.get("exception_type")
+        if (
+            isinstance(exception_type, str)
+            and exception_type in enums["protocol_error"] | enums["transport_error"]
+        ):
+            safe["exception_type"] = exception_type
+        frames = context.get("frames")
+        safe["frames"] = [
+            {"file": frame["file"], "function": frame["function"], "line": frame["line"]}
+            for frame in (frames if isinstance(frames, list) else [])[:6]
+            if isinstance(frame, dict)
+            and re.fullmatch(r"[\w.-]+\.py", str(frame.get("file", "")))
+            and re.fullmatch(r"\w+|<module>|<lambda>", str(frame.get("function", "")))
+            and type(frame.get("line")) is int
+            and frame["line"] > 0
+        ]
+        result["errorContext"] = safe
+    if type(call.get("retry_safe")) is bool:
+        result["retrySafe"] = call["retry_safe"]
     return result
 
 
@@ -681,13 +728,15 @@ def _request(
     client: httpx.Client,
     url: str,
     *,
-    params: dict,
+    params: dict | None = None,
     headers: dict,
     deadline=None,
     budget=None,
     progress=None,
 ) -> bytes:
-    if url not in {API_URL, "https://api.github.com/search/issues"}:
+    if url not in {API_URL, "https://api.github.com/search/issues"} and not re.fullmatch(
+        r"https://api\.github\.com/repos/vllm-project/(?:vllm|vllm-ascend)/pulls/[1-9]\d{0,7}", url
+    ):
         raise ValueError("Unsupported public search endpoint")
     if progress:
         progress()
@@ -1089,7 +1138,7 @@ def _pr_row(item, repository, term, start, end, *, receipt=None):
             receipt["dateRejected"] += 1
         return None
     terms = [term] if isinstance(term, str) else term
-    if not _matches(title + " " + body, terms):
+    if terms and not _matches(title + " " + body, terms):
         if receipt is not None:
             receipt["phraseRejected"] += 1
         return None
@@ -1147,6 +1196,49 @@ def _search_prs(
     candidates = {}
     queries = []
     origins = {}
+    # Explicit identities share the existing HTTP pool; at most two, never an
+    # unbounded sweep through issue numbers. Terms cannot veto a named PR.
+    explicit = re.findall(
+        r"(?<![\w])#([1-9]\d{0,7})\b|github\.com/"
+        + re.escape(repository)
+        + r"/pull/([1-9]\d{0,7})\b",
+        query_plan.originalQuery if query_plan else "",
+    )
+    for number in list(dict.fromkeys(a or b for a, b in explicit))[:2]:
+        receipt = _search_receipt(
+            f"{repository}-{number}", "engineering", f"identity:{repository}#{number}", start, end
+        )
+        receipt["retrievalStrategies"] = ["explicit_identity"]
+        queries.append(receipt)
+        try:
+            budget.expression()
+            raw = _request(
+                client,
+                f"https://api.github.com/repos/{repository}/pulls/{number}",
+                headers=headers,
+                deadline=deadline,
+                budget=budget,
+                progress=progress,
+            )
+            item = json.loads(raw)
+            if item["number"] != int(number) or item["base"]["repo"]["full_name"] != repository:
+                raise ValueError("Invalid PR identity")
+            item = {
+                **item,
+                "repository_url": f"https://api.github.com/repos/{repository}",
+                "pull_request": {"html_url": item["html_url"], "merged_at": item.get("merged_at")},
+            }
+            receipt.update(pageFetched=1, fetched=1, total=1, upstreamTotal=1)
+            row = _pr_row(item, repository, [], start, end, receipt=receipt)
+            if row:
+                candidates[row["workId"]] = row
+                origins[row["workId"]] = receipt
+            _finish_search_receipt(receipt, int(row is not None))
+        except SOURCE_ERRORS as error:
+            _search_failure(receipt, error)
+            if receipt.get("reasonCode") == "github_rate_limited":
+                budget.blocked_reason = "github_rate_limited"
+                break
     # Every generated query is independently budgeted. Precision alternatives
     # precede word-group variants, and all results share the PR identity pool.
     pending = sorted(
@@ -1166,6 +1258,8 @@ def _search_prs(
         }.values()
     )[::-1]
     for index, (priority, spec, expression) in enumerate(pending, 1):
+        if budget.blocked_reason == "github_rate_limited":
+            break
         if progress:
             progress()
         receipt = _search_receipt(
@@ -1185,15 +1279,16 @@ def _search_prs(
                     budget.expression()
                 incomplete = False
                 for page in range(1, SEARCH_MAX_PAGES + 1):
+                    strategy = "relevance" if page == 1 else "recent_updated"
+                    receipt.setdefault("retrievalStrategies", []).append(strategy)
                     raw = _request(
                         client,
                         "https://api.github.com/search/issues",
                         params={
                             "q": expression,
-                            "sort": "updated",
-                            "order": "desc",
+                            **({"sort": "updated", "order": "desc"} if page > 1 else {}),
                             "per_page": PR_PAGE_SIZE,
-                            "page": page,
+                            "page": 1,
                         },
                         headers=headers,
                         deadline=deadline,
@@ -1287,7 +1382,9 @@ def _search_prs(
     def result():
         totals = [row["total"] for row in queries if row["pageFetched"]]
         limited = False
-        rate_limited = any(row["reasonCode"] == "github_rate_limited" for row in queries)
+        rate_limited = budget.blocked_reason == "github_rate_limited" or any(
+            row["reasonCode"] == "github_rate_limited" for row in queries
+        )
 
         terms = [term for spec in specs for term in spec.terms]
         rows = _prefer_title(
@@ -1319,7 +1416,7 @@ def _search_prs(
         note = (
             "GitHub 搜索触发率限，已停止同一额度池的后续请求，本次覆盖受限。"
             if rate_limited
-            else f"搜索近期更新的公开 PR，每仓最多保留 {PR_LIMIT} 条，优先纳入标题明确命中的条目。"
+            else f"在固定请求额度内组合相关性优先与近期更新检索，每仓最多保留 {PR_LIMIT} 条。"
             "更新时间可能来自元数据修改。" + ("部分检索失败或超过采样上限。" if limited else "")
             if totals
             else "GitHub 来源暂时不可用。"
@@ -1705,6 +1802,9 @@ class _ResearchWorkflow:
         self.review_status = "unavailable"
         self.publication_check = None
         self.diagnostics = []
+        self.repair_history = []
+        self.current_diagnostics = []
+        self.pr_revision = 0
         self.stage = "searching"
         self.pr_decisions = []
         self.pr_batches = []
@@ -2042,6 +2142,14 @@ class _ResearchWorkflow:
         self.issues = result["issues"]
         self.gap_assessments = result["gapAssessments"]
         self.pr_assessments = result.get("prAssessments", [])
+        supported = {
+            row["sourceId"]
+            for row in self.pr_assessments
+            if row["verdict"] == "supported" and row["relevanceSupported"]
+        }
+        self._set_pr_diagnostics(
+            [row for row in self.current_diagnostics if row.get("sourceId") not in supported]
+        )
         self.checks.append(
             {
                 "pass": len(self.checks) + 1,
@@ -2126,8 +2234,28 @@ class _ResearchWorkflow:
             self.stop_reason = "partial_review" if not review["approved"] else "partial_coverage"
         return published
 
+    def _set_pr_diagnostics(self, rows):
+        """Current findings are a revision snapshot; repair events are append-only."""
+
+        def key(row):
+            return row.get("sourceId"), row.get("field"), row["code"]
+
+        repairs = [
+            row for row in rows if row["code"] in {"numeric_claim_unbound", "pr_field_unavailable"}
+        ]
+        current = {key(row): {**row, "revision": self.pr_revision} for row in repairs}
+        for row in self.current_diagnostics:
+            if key(row) not in current:
+                self.repair_history.append({**row, "revision": self.pr_revision, "resolved": True})
+        for row in current.values():
+            event = {**row, "resolved": False}
+            if event not in self.repair_history:
+                self.repair_history.append(event)
+        self.current_diagnostics = list(current.values())
+
     def _draft(self, previous=None, issues=None):
         self._checkpoint()
+        self.pr_revision += 1
         try:
             candidate = _synthesize(
                 self.query,
@@ -2142,11 +2270,14 @@ class _ResearchWorkflow:
         except PRBatchFailure as error:
             self.pr_decisions = error.decisions
             self.pr_batches.extend(error.receipts)
-            self.diagnostics.extend(error.diagnostics)
+            self._set_pr_diagnostics(error.diagnostics)
+            self.diagnostics.extend(row for row in error.diagnostics if not row.get("field"))
             raise
         self.pr_decisions = candidate.get("prDecisions", [])
         self.pr_batches.extend(candidate.pop("_batchReceipts", []))
-        self.diagnostics.extend(candidate.pop("_batchDiagnostics", []))
+        diagnostics = candidate.pop("_batchDiagnostics", [])
+        self._set_pr_diagnostics(diagnostics)
+        self.diagnostics.extend(row for row in diagnostics if not row.get("field"))
         return candidate
 
     def _run_pr(self):
@@ -2285,7 +2416,7 @@ class _ResearchWorkflow:
                 row.get("reasonCode") in BINDING_FAILURE_CODES for row in self.evidence_readings
             ):
                 self.research_synthesis["reasonCodes"].append("evidence_binding_failed")
-            return published
+            return self._fallback_research(plan, published)
         if not any(row["relevance"] == "direct" for row in read):
             self.research_synthesis["reasonCodes"] = ["no_direct_evidence"]
         prior_body = None
@@ -2425,6 +2556,27 @@ class _ResearchWorkflow:
             "approved": False,
             "issues": [],
         }
+        if prior_body is None:
+            published = self._fallback_research(plan, published)
+        return published
+
+    def _fallback_research(self, plan, published):
+        fallback = verified_evidence_fallback(
+            plan, self.evidence_readings, self.papers, self.pull_requests, self.pr_review
+        )
+        if not fallback:
+            return published
+        references = {row["id"]: row for row in (published or {}).get("references", [])}
+        references.update({row["id"]: row for row in fallback["references"]})
+        fallback["references"] = list(references.values())
+        fallback["gaps"] = deepcopy((published or {}).get("gaps", []))
+        published = {**(published or {}), **fallback}
+        reasons = [*self.research_synthesis.get("reasonCodes", []), "synthesis_unavailable"]
+        self.research_synthesis.update(
+            status="unavailable", reasonCodes=list(dict.fromkeys(reasons))
+        )
+        self.stop_reason = "synthesis_unavailable"
+        self._save_stage("research_evidence_fallback", published)
         return published
 
     def _pr_review_receipt(self):
@@ -2446,7 +2598,9 @@ class _ResearchWorkflow:
             "evidenceIds": self.checks[-1]["evidenceIds"] if self.checks else [],
             "notice": notices[self.review_status],
             "publicationCitationCheck": self.publication_check,
-            "diagnostics": self.diagnostics,
+            "diagnostics": [*self.diagnostics, *self.current_diagnostics],
+            "currentDiagnostics": deepcopy(self.current_diagnostics),
+            "repairHistory": deepcopy(self.repair_history),
         }
 
     def receipts(self):
@@ -2770,7 +2924,11 @@ def _assemble_report(
             "references": [],
         }
     else:
-        status = "generated"
+        status = (
+            "unavailable"
+            if synthesis.get("synthesisBoundary") == "synthesis_unavailable"
+            else "generated"
+        )
         limitations.append(
             f"核心来源取至多{SYNTHESIS_LIMIT}条作有限阅读，全部已检索PR逐批筛选；"
             + (

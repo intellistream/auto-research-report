@@ -93,10 +93,14 @@ def test_dotted_appendix_labels_do_not_collide_with_main_tables(monkeypatch):
     assert [entry.locator for entry in selected] == [url + "#T1"]
 
 
-def test_duplicate_appendix_labels_still_fail():
+def test_duplicate_appendix_labels_keep_unique_locators_and_original_anchors():
     root = arxiv._HTML(table("A.1", "A1.T1") + table("A.1", "A2.T1")).root
-    with pytest.raises(arxiv.ArxivError, match="duplicate_table_number"):
-        list(arxiv._tables(root, "https://arxiv.org/html/2612.00001v1"))
+    url = "https://arxiv.org/html/2612.00001v1"
+    entries = list(arxiv._tables(root, url))
+    # Released 77acdb0 retains repeated display labels with unique locators.
+    assert [locator for locator, _ in entries] == [url + "#TA.1", url + "#TA.1-2"]
+    assert "HTML anchor: " + url + "#A1.T1" in entries[0][1]
+    assert "HTML anchor: " + url + "#A2.T1" in entries[1][1]
 
 
 def pdf_bytes(

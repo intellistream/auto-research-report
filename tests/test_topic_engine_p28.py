@@ -39,14 +39,14 @@ def test_realistic_chinese_retry_reserve_admits_exactly_one_retry(
         byte_count - 40 < len(json.dumps(messages, ensure_ascii=False).encode()) < byte_count + 60
     )
     reserve = transport_retry_reserve(messages, 16384)
-    assert 2 * 16384 < reserve < 96000
+    assert 16384 < reserve < 96000  # Only the remaining safe send is reserved.
     calls, sleeps = [], []
     monkeypatch.setattr("sage_vllm_daily.topics.model_budget.time.sleep", sleeps.append)
 
     def respond(request):
         calls.append(request)
         if len(calls) == 1 or not recovers:
-            raise httpx.RemoteProtocolError("offline disconnection", request=request)
+            raise httpx.ConnectError("offline disconnection before send", request=request)
         return fixture.response({"answer": "修补成功"})
 
     with harness.LLMClient(
@@ -69,7 +69,7 @@ def test_realistic_chinese_retry_reserve_admits_exactly_one_retry(
         assert len(calls) == len(flow.model.attempts) == 2
         assert sleeps == [0.25]
         records = flow.receipts()["researchProcess"]["modelCalls"]
-        failed = [row for row in records if row["status"] == "remote_protocol_error"]
+        failed = [row for row in records if row["status"] == "transport_error"]
         assert len(failed) == (1 if recovers else 2)
         assert all(row["usage_unknown"] and row["tokens"] is None for row in failed)
         assert not any(row["status"] == "budget_exceeded" for row in records)
@@ -103,7 +103,7 @@ def test_slow_draft_gets_fresh_repair_window_and_large_chinese_patch_recovers(
         assert 40000 <= message_bytes <= 70000
         assert transport_retry_reserve(wire["messages"], 16384) < 96000
         if len(calls) == 2:
-            raise httpx.RemoteProtocolError("offline", request=request)
+            raise httpx.ConnectError("offline before send", request=request)
         return fixture.response(
             {"repairs": [{"path": "sections.1.paragraphs.1", "text": "在 A100 上，吞吐提升 20%。"}]}
         )
@@ -144,7 +144,7 @@ def test_large_prompt_true_shortfalls_do_not_retry(limit, monkeypatch):
 
     def respond(request):
         calls.append(request)
-        raise httpx.RemoteProtocolError("offline", request=request)
+        raise httpx.ConnectError("offline before send", request=request)
 
     with harness.LLMClient(
         ModelConfig(base_url="https://offline.invalid/v1", model="offline", max_tokens=16384),
@@ -256,7 +256,7 @@ def test_multi_source_warning_has_actual_metric_candidate_not_first_citation():
     assert warning["sourceIds"] == [other["id"], paper["id"]]
     assert warning["matchedSourceId"] == warning["sourceId"] == paper["id"]
     fabricated = next(row for row in warnings if row["path"] != "abstract")
-    assert fabricated["sourceId"] == fabricated["matchedSourceId"] == ""
+    assert fabricated["sourceId"] == "" and fabricated["matchedSourceId"] is None
 
 
 def test_revision_reconciles_resolved_and_deleted_warning_paths():

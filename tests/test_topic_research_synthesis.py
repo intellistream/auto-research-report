@@ -622,7 +622,9 @@ def test_budget_exhaustion_retains_material_and_never_fake_approves(monkeypatch,
     assert len(calls) <= limit
     assert report["researchProcess"]["model_attempts"] == len(calls)
     if limit in {2, 4}:
-        assert report["researchProcess"]["stopReason"] == "synthesis_skipped_no_verified_evidence"
+        assert report["researchProcess"]["stopReason"] == "synthesis_unavailable"
+        assert report["synthesisBoundary"] == "synthesis_unavailable"
+        assert report["synthesisStatus"] == "unavailable" and report["sections"]
         assert report["evidenceReadings"]
         assert all(
             row["readStatus"] == "skipped"

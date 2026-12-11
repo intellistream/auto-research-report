@@ -147,7 +147,10 @@ def test_threshold_response_is_validated_and_saved_before_next_call_is_blocked(
         assert raw.trace.records[0]["status"] == "validated"
     assert len(calls) == 1
     assert readings[0]["readStatus"] == papers[0]["readStatus"] == "read"
-    assert all(row["reasonCode"] == "evidence_reading_budget_exhausted" for row in readings[1:])
+    assert all(
+        row["reasonCode"] in {"evidence_reading_budget_exhausted", "reading_stage_budget_exhausted"}
+        for row in readings[1:]
+    )
     saved = tmp_path / "readings.json"
     saved.write_text(json.dumps(readings), encoding="utf-8")
     restored = json.loads(saved.read_text(encoding="utf-8"))
