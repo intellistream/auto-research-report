@@ -1207,6 +1207,26 @@ def _english_clause_state(text) -> ClauseState:
     return "fragment"
 
 
+def _inline_condition_result(text):
+    if not re.match(
+        r"^(?:若|如果|只要|仅当)|^(?:if|when|whenever|unless|while|only if|as long as)\b",
+        text,
+        re.I,
+    ) or _unbalanced_expression(text):
+        return None
+    stack, code = [], False
+    marker = re.compile(r"\bthen\b|那么|才会|就会|则|就(?!绪)|便", re.I)
+    for index, character in enumerate(text):
+        if character == "`":
+            code = not code
+        if code:
+            continue
+        _delimiter_step(stack, text, index)
+        if not stack and (match := marker.match(text, index)):
+            return text[match.end() :].strip()
+    return None
+
+
 def _clause_state(text, *, previous="", following="") -> ClauseState:
     """Route syntax without guessing Chinese word boundaries or missing prose.
 
@@ -1219,6 +1239,14 @@ def _clause_state(text, *, previous="", following="") -> ClauseState:
     if not original.endswith(("。", ".", "!", "！", "?", "？", ";", "；", ":", "：")):
         return "fragment"
     text = text.strip(" ，,；;。.!！?？：:\n")
+    result = _inline_condition_result(text)
+    if result is not None:
+        state = _clause_state(result + original[-1], previous=previous, following=following)
+        if state == "complete" and not re.search(r"[\u3400-\u9fff]", result):
+            # Uncertain English predicates remain visible with review; a
+            # single imperative is not an absent result merely for lacking a subject.
+            return "complete" if _english_clause_state(result) == "complete" else "ambiguous"
+        return state
     if _definite_fragment(text, previous=previous, following=following):
         return "fragment"
     scope = re.sub(r"^(?:(?:此外|因此|同时|然而|但是|其中|另外)[，,\s]*)+", "", text)
@@ -1273,6 +1301,8 @@ def _withdrawal_remnant(text, previous, removed, *, detached=False):
         core,
         re.I,
     ):
+        if _inline_condition_result(core) is not None:
+            return False  # The result already went through the three-state guard.
         return len(clauses) < 2 or all(
             re.match(r"^(?:或者|或|并且|且)|^(?:and|or)\b", clause, re.I) for clause in clauses[1:]
         )
