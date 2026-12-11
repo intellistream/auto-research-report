@@ -13,11 +13,12 @@ from sage_vllm_daily.schemas import Contract, NonEmptyText, Repository
 
 def public_reader_text(value):
     """Reader notices may describe scope, never an internal review queue."""
-    if not value.strip():
+    text = "".join(ch for ch in value if unicodedata.category(ch) != "Cf")
+    if not text.strip():
         raise ValueError("reader notices must not be blank")
     # Source URLs and explicitly named titles/technical terms are reader content,
     # even when their paths or names happen to contain a review-code spelling.
-    text = re.sub(r"https?://[^\s<>\"'“”‘’《》，；。]+", " ", value, flags=re.IGNORECASE)
+    text = re.sub(r"https?://[^\s<>\"'“”‘’《》，；。]+", " ", text, flags=re.IGNORECASE)
     text = unicodedata.normalize("NFKC", text).casefold()
     text = re.sub(r"\s*_\s*", "_", text)
     # Assignments and Chinese queue headings remain internal even inside quotes;
