@@ -1,0 +1,19 @@
+{
+  "source_commit": "c4a4677cdf30066376573ad0ad58a667595b6468",
+  "notices": [
+    {
+      "day": "2026-12-07",
+      "source_path": "public/word-reports/2026-12-07/5e5cd9a257e73775ea47b75e1d920c5800e7a05d14b47fe0304ff674f77f177b/report.json",
+      "length": 204,
+      "sha256": "0492135c12239fd209d84b9ba1e9e4934b5882cd51d9e93c4b2e9f1467ef4d68",
+      "coverage_notice": "本期为离线预清洗待审稿，未新增模型审读。本版保留 vLLM 工程 PR 16 条、vLLM Ascend 工程 PR 15 条，论文由 31 篇清洗为 8 篇；23 篇移入逐篇对照清单。工程条目和保留论文的正文、来源、待核原因原样保留；原有自动审读不等于人工签字，详细问题见 review-checklist.json（共 7 项）。原候选档案与历史筛选数字仅保存在原件和本次来源记录中，不代表本版正文篇数。"
+    },
+    {
+      "day": "2026-12-08",
+      "source_path": "public/word-reports/2026-12-08/9616fda87fac3d8d2bc3d10c9a4fe73949035539c29c615f8030b806331fe770/report.json",
+      "length": 205,
+      "sha256": "7cefac2ebf39fa6f901481c8b0206bf04f3776e435888d4ee529cad12fa14e40",
+      "coverage_notice": "本期为离线预清洗待审稿，未新增模型审读。本版保留 vLLM 工程 PR 38 条、vLLM Ascend 工程 PR 7 条，论文由 31 篇清洗为 19 篇；12 篇移入逐篇对照清单。工程条目和保留论文的正文、来源、待核原因原样保留；原有自动审读不等于人工签字，详细问题见 review-checklist.json（共 33 项）。原候选档案与历史筛选数字仅保存在原件和本次来源记录中，不代表本版正文篇数。"
+    }
+  ]
+}

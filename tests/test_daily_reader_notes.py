@@ -18,7 +18,11 @@ from sage_vllm_daily.agents.harness import LLMClient
 from sage_vllm_daily.contracts.daily_report import DailyReport, DailyReportInput
 from sage_vllm_daily.daily_report.assembly import assemble
 from sage_vllm_daily.daily_report.checkpoint_assembly import assemble_from_checkpoint
-from sage_vllm_daily.daily_report.reader_notes import PENDING_NOTE, pending_reader_notes
+from sage_vllm_daily.daily_report.reader_notes import (
+    PENDING_NOTE,
+    pending_reader_notes,
+    reader_messages,
+)
 from sage_vllm_daily.daily_report.render import blocks, markdown, word, word_blocks
 from sage_vllm_daily.orchestration.daily_report import run_daily_report
 
@@ -153,13 +157,13 @@ def test_normal_scope_and_source_links_are_not_mistaken_for_review_details():
 
 
 @pytest.mark.parametrize("structured", [False, True])
-def test_empty_checklist_and_shared_renderer_preference(tmp_path, structured):
+def test_empty_checklist_and_shared_renderer_scope_and_notes(tmp_path, structured):
     notes = ["本期仅覆盖已采集材料。"] if structured else []
     value = empty_input(reader_notes=notes)
     batch = DailyReportInput.model_validate(value)
     assembled = assemble(batch, Generator())
     assert assembled.reader_notes == notes and assembled.coverage_notice == value["coverage_notice"]
-    expected = notes or [value["coverage_notice"]]
+    expected = [value["coverage_notice"], *notes]
     assert [block.text for block in blocks(assembled)][3 : 3 + len(expected)] == expected
     assert list(word_blocks(assembled)) == blocks(assembled)
     source = tmp_path / "input.json"
@@ -179,8 +183,7 @@ def test_empty_checklist_and_shared_renderer_preference(tmp_path, structured):
     assert PENDING_NOTE not in "".join(report.get("reader_notes", []))
     text = (output / "report.md").read_text("utf8")
     assert all(note in text for note in expected)
-    if structured:
-        assert value["coverage_notice"] not in text
+    assert value["coverage_notice"] in text
 
 
 @pytest.mark.parametrize("field", ["coverage_notice", "reader_notes"])
@@ -197,12 +200,16 @@ def test_renderers_recheck_unvalidated_mutations(field, renderer, tmp_path):
             renderer(report)
 
 
-def test_long_clean_scope_becomes_a_short_honest_pending_note():
+def test_long_clean_scope_is_preserved_alongside_a_short_pending_note():
     batch = DailyReportInput.model_validate(
         empty_input(coverage_notice="本期仅覆盖输入材料。" * 80)
     )
-    assert pending_reader_notes(batch) == ["本期仅覆盖已采集材料。" + PENDING_NOTE]
-    assert pending_reader_notes(batch, checkpoint=True)[0].startswith("本期由既有检查点续装")
+    batch.reader_notes = pending_reader_notes(batch)
+    assert batch.reader_notes == [PENDING_NOTE]
+    assert reader_messages(batch) == [batch.coverage_notice, PENDING_NOTE]
+    resumed_notes = pending_reader_notes(batch, checkpoint=True)
+    assert PENDING_NOTE in resumed_notes
+    assert any(note.startswith("本期由既有检查点续装") for note in resumed_notes)
 
 
 def test_december_nine_pipeline_keeps_all_machine_reasons_private(pipeline, tmp_path, monkeypatch):

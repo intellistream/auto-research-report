@@ -11,20 +11,18 @@ CHECKPOINT_NOTE = "本期由既有检查点续装，未新增模型审读。"
 
 
 def reader_messages(report):
-    """Use structured notes first; recheck fields even after unchecked model copies."""
+    """Preserve full scope disclosures alongside bounded supplemental notes."""
     coverage = _COVERAGE.validate_python(report.coverage_notice)
     notes = _NOTES.validate_python(report.reader_notes)
-    return notes or ([coverage] if coverage else [])
+    return list(dict.fromkeys(([coverage] if coverage else []) + notes))
 
 
 def pending_reader_notes(report, *, checkpoint=False):
-    """Keep short scope disclosures without copying any checklist data."""
-    scope = " ".join(" ".join(reader_messages(report)).split())
-    prefix = CHECKPOINT_NOTE if checkpoint and CHECKPOINT_NOTE not in scope else ""
-    suffix = PENDING_NOTE if PENDING_NOTE not in scope else ""
-    if not scope or len(prefix + scope + suffix) > 160:
-        scope = (
-            "本期为合成测试，仅覆盖本次输入材料。" if report.synthetic else "本期仅覆盖已采集材料。"
-        )
-        suffix = PENDING_NOTE
-    return _NOTES.validate_python([prefix + scope + suffix])
+    """Add short status only; never compress or replace existing reader content."""
+    reader_messages(report)
+    notes = list(report.reader_notes)
+    additions = [CHECKPOINT_NOTE, PENDING_NOTE] if checkpoint else [PENDING_NOTE]
+    missing = "".join(part for part in additions if not any(part in note for note in notes))
+    if missing and len(notes) < 2:
+        notes.append(missing)
+    return _NOTES.validate_python(notes)

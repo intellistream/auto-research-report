@@ -6,20 +6,48 @@ from datetime import date
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from pydantic import AfterValidator, Field, HttpUrl, PlainSerializer, model_validator
+from pydantic import AfterValidator, Field, HttpUrl, PlainSerializer, TypeAdapter, model_validator
 
 from sage_vllm_daily.schemas import Contract, NonEmptyText, Repository
 
 
 def public_reader_text(value):
     """Reader notices may describe scope, never an internal review queue."""
-    compact = "".join(unicodedata.normalize("NFKC", value).split()).casefold()
-    if not compact:
+    if not value.strip():
         raise ValueError("reader notices must not be blank")
+    # Source URLs and explicitly named titles/technical terms are reader content,
+    # even when their paths or names happen to contain a review-code spelling.
+    text = re.sub(r"https?://[^\s<>\"'“”‘’《》，；。]+", " ", value, flags=re.IGNORECASE)
+    text = unicodedata.normalize("NFKC", text).casefold()
+    text = re.sub(r"\s*_\s*", "_", text)
+    # Assignments and Chinese queue headings remain internal even inside quotes;
+    # only ordinary names/titles may disambiguate a bare code spelling below.
     if re.search(
-        r"待人工审稿(?:签字|:)|读者稿缺项:|upstream_alert_unresolved|claim_not_supported"
-        r"|reader_receipt_missing|needs_revision|github:pull:|arxiv:[a-z0-9./_-]+@v\d+",
-        compact,
+        r"待\s*人\s*工\s*审\s*稿(?:\s*签\s*字|\s*:)|读\s*者\s*稿\s*缺\s*项\s*:"
+        r"|待\s*核\s*条\s*目\s*:(?!\s*\d+\s*[项条篇](?:\s*[，,。.;；]|\s*$))"
+        r"|(?<![a-z0-9_./-])[\"'`]?(?:card_id|reasons)[\"'`]?\s*[:=]"
+        r"|(?<![a-z0-9_./-])[\"'`]?review[_-]checklist[\"'`]?\s*[:=]\s*[\[{]",
+        text,
+    ):
+        raise ValueError("internal review details are not allowed in reader notices")
+    text = re.sub(r"《[^》\r\n]*》", " ", text)
+    text = re.sub(
+        r"(?:论文(?:标题|名)?|标题|仓库(?:名称|名)?|项目(?:名称|名)?|技术词|参数)\s*[:：]?\s*"
+        r"(?:`[^`\r\n]+`|\"[^\"\r\n]+\"|'[^'\r\n]+'|“[^”\r\n]+”|‘[^’\r\n]+’"
+        r"|[a-z0-9_./-]+(?![a-z0-9_./-]|\s*[:=]))",
+        " ",
+        text,
+    )
+    text = re.sub(r"(?<![a-z0-9_./:@-])[a-z0-9_./-]+\s*(?=仓库|项目|论文|参数|技术词)", " ", text)
+    # Keep ordinary names and count-only disclosures such as 待核条目：3项 valid.
+    if re.search(
+        r"(?<![a-z0-9_./-])[\"'`]?review[_-]checklist[\"'`]?\s*[:=]"
+        r"|(?<![a-z0-9_./-])(?:upstream_alert_unresolved|claim_not_supported"
+        r"|reader_receipt_missing|needs_revision|draft_missing"
+        r"|checkpoint_receipt_missing(?:_or_unconfirmed)?)(?![a-z0-9_./-])"
+        r"|(?<![a-z0-9_./-])github\s*:\s*pull\s*:"
+        r"|(?<![a-z0-9_./-])arxiv\s*:\s*[a-z0-9./_-]+\s*@v\d+",
+        text,
     ):
         raise ValueError("internal review details are not allowed in reader notices")
     return value
@@ -36,7 +64,19 @@ ReaderNote = Annotated[
     AfterValidator(public_reader_text),
     PlainSerializer(public_reader_text, return_type=str),
 ]
-ReaderNotes = Annotated[list[ReaderNote], Field(max_length=2)]
+_ReaderNotesValue = Annotated[list[ReaderNote], Field(max_length=2)]
+_READER_NOTES = TypeAdapter(_ReaderNotesValue)
+
+
+def serialize_reader_notes(value):
+    """Unchecked model copies/construction must satisfy the entire field contract."""
+    return _READER_NOTES.validate_python(value)
+
+
+ReaderNotes = Annotated[
+    _ReaderNotesValue,
+    PlainSerializer(serialize_reader_notes, return_type=_ReaderNotesValue),
+]
 
 Chapter = Literal[
     "startup",
@@ -199,7 +239,7 @@ class DailyReportInput(Contract):
     coverage_notice: PublicReaderText | None
     reader_notes: ReaderNotes = Field(
         default_factory=list,
-        exclude_if=lambda notes: not notes,
+        exclude_if=lambda notes: isinstance(notes, list) and not notes,
         description="Short reader-facing scope and review notices; internal queues stay in run artifacts.",
     )
     # Preserve the original Card in full. Only the adapter reads its shape.
@@ -266,7 +306,7 @@ class DailyReport(Contract):
     coverage_notice: PublicReaderText | None
     reader_notes: ReaderNotes = Field(
         default_factory=list,
-        exclude_if=lambda notes: not notes,
+        exclude_if=lambda notes: isinstance(notes, list) and not notes,
         description="Short reader-facing scope and review notices; never card IDs or machine reasons.",
     )
     summary: str
