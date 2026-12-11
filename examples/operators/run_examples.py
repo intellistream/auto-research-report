@@ -616,6 +616,8 @@ def paper_high_value_screen():
                 if status == "insufficient_validation":
                     decision = "exclude"
                 answer = {
+                    "domain_relevant": True,
+                    "domain_reason": "合成论文研究生成推理中的调度与缓存搬运。",
                     "status": decision,
                     "impact": "unclear"
                     if decision == "pending"

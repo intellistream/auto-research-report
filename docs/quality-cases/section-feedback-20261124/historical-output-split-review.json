@@ -1,7 +1,7 @@
 {
   "taxonomy_version": "inference-v2",
   "policy_revision": "stage-role-v5",
-  "source_sha256": "d3410ea7df496a4ba43950ac24c32af4e43103edc301716685e8d221a0d411f3",
+  "source_sha256": "665b40abf0277007cec857cd04a1854e74ff8ce7347526ba9c6ee896279b8917",
   "source_archive": "docs/quality-cases/section-primary-role-20261104/approval-artifacts.json.gz",
   "reviewed_at_utc": "2026-11-24T11:32:33.305467+00:00",
   "annotation_method": "Independent second source-based review of the old output_reclamation case. Original labels and input bytes retained unchanged. Does not replace the complete historical-labels.json adjudication.",

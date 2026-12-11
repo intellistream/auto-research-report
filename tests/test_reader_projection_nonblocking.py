@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 IMPORTER = Path(
     os.environ.get(
         "SAGE_DAILY_WEBSITE_IMPORTER",
-        "H:/OrcaWorkspaces/auto-research-report-website/bump-producer-lock-62a5394f/scripts/import-pipeline-report.py",
+        str(ROOT.parent / "auto-research-report-website/scripts/import-pipeline-report.py"),
     )
 )
 OUTPUTS = (

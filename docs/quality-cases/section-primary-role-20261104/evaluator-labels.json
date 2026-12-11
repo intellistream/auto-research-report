@@ -2,11 +2,11 @@
   "schema_version": "section-evaluator-labels-1",
   "documents": {
     "2026-11-02": {
-      "path": "F:\\博士工作\\工作\\vllm性能更新日报\\性能优化日报_20261102.docx",
+      "path": "historical-documents/性能优化日报_20261102.docx",
       "sha256": "bcc07bdc730b0e65434861e9afa3994a5ad3013360c9e60045952b2ae93139de"
     },
     "2026-11-01": {
-      "path": "F:\\博士工作\\工作\\vllm性能更新日报\\性能优化日报_20261101.docx",
+      "path": "historical-documents/性能优化日报_20261101.docx",
       "sha256": "ed24c7a705a8575d0fc829d83f0c93e77f91e0d678715209bf09ef481d1b31bc"
     }
   },

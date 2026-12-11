@@ -26,7 +26,7 @@ ARTIFACT = (
     Path(__file__).resolve().parents[1]
     / "docs/quality-cases/section-feedback-20261124/prose-artifacts.json.gz"
 )
-ARTIFACT_SHA256 = "95f24e28e39d9eff3f9d8593b790047556bc0bce296ffbe26777fe8976954fc8"
+ARTIFACT_SHA256 = "7fb121ac489f8b2d761373676b11c240e1ef1f7f6d1838eeb6a43a460df4a065"
 BOOKKEEPING = {"round", "final_status", "review_status", "review_history"}
 
 

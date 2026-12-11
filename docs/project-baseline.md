@@ -1,5 +1,7 @@
 # 项目基线与验收入口
 
+> 归档分发边界：本页记录历史实验；未被测试或维护脚本使用的原始追踪与实现快照已从当前源码树移除。[当前保留材料](quality-cases/README.md)。
+
 核查日期 2026-11-25。这里记录当前交付、待验收工作和三组交接。工作进度和新增证据在各业务 issue 登记。[后端 main `24daf3e`](https://github.com/intellistream/auto-research-report/tree/24daf3e7666f79cd594b3d8a2f67707d33f73f70) · [网站 main `571e304`](https://github.com/intellistream/auto-research-report-website/tree/571e30456b9c3ea52b5c5e30ef460a688b83208c) · [项目总览 #41](https://github.com/intellistream/auto-research-report/issues/41)
 
 ## 已交付范围

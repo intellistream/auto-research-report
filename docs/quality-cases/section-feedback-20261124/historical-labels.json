@@ -2,7 +2,7 @@
   "schema_version": "section-historical-labels-1",
   "taxonomy_version": "inference-v2",
   "policy_revision": "stage-role-v5",
-  "source_sha256": "d3410ea7df496a4ba43950ac24c32af4e43103edc301716685e8d221a0d411f3",
+  "source_sha256": "665b40abf0277007cec857cd04a1854e74ff8ce7347526ba9c6ee896279b8917",
   "source_archive": "docs/quality-cases/section-primary-role-20261104/approval-artifacts.json.gz",
   "review_scope": "Evaluation-only independent taxonomy-split review. Read only the 28 frozen input.json initial cards and prior evaluator/adjudication labels; did not read any new-run model outputs. Preserve prior effective labels outside output_return/resource_reclaim split; this is not a fresh full relabeling.",
   "label_sources": [

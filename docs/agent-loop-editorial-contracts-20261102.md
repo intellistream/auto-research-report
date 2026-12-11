@@ -1,5 +1,7 @@
 # 实验绑定、写作覆盖与局部补丁：2026-11-02 实施与实测
 
+> 归档分发边界：本页记录历史实验；未被测试或维护脚本使用的原始追踪与实现快照已从当前源码树移除。[当前保留材料](quality-cases/README.md)。
+
 本轮将上轮提出的三项契约落成可运行代码：`ExperimentRecord`、`CoverageRequirement`、`ScopedPatch`，通过 `sage-daily write-entry` 接收已有卡片附件。**主要实验数字现在可由程序保留，错误提议和无进展补丁可被拒绝；真实文案仍未达到日报质量，不能发布。**
 
 这是单条写作的可选入口，没有替换默认 ResearchAgent、ReviewAgent 或组稿节点。接口、支持格式及交接方式见 [使用手册](editorial-entry.md)，原文、调用和全部失败见 [材料索引](quality-cases/editorial-contracts-20261102/README.md)。

@@ -1,5 +1,7 @@
 # Agent 环路与十章日报集成实测（2026-11-04）
 
+> 归档分发边界：本页记录历史实验；未被测试或维护脚本使用的原始追踪与实现快照已从当前源码树移除。[当前保留材料](quality-cases/README.md)。
+
 PR26 的报告单元已整合到 PR25：`run --daily-report` 在 SAGE 检索输入、首次分析、卡片审查及原始产物保存之后，直接调用同一十章组稿实现，生成 Markdown、Word 和流程图。`assemble-report` 也可以独立读取真实 `cards.jsonl`。完整接口见[给 caozhe 的交接说明](contracts/agent-report-handoff.md#2026-11-04-生产链集成)。
 
 ## 本次修复

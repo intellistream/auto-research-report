@@ -1,5 +1,7 @@
 # arXiv 真实检索验收
 
+> 归档分发边界：本页记录历史实验；未被测试或维护脚本使用的原始追踪与实现快照已从当前源码树移除。[当前保留材料](quality-cases/README.md)。
+
 先固定北京时间首次投稿窗口与类别，仅统计 `cs.DC`、`cs.LG`、`cs.PF`，含交叉分类。参考清单独立通过类别查询取得，按题名、摘要和有争议论文的原文作开发标注。固定版本表示 arXiv 查询实际取到的版本。所有结果按该窗口和主题评估。
 
 `--arxiv-inference` 保留原有五组查询，增加两组，分别覆盖少步采样和端侧部署，以及低精度、压缩和动态模型计算。首次分析与独立卡片审查采用同一条论文相关性规则。模型需要指出原文直接改动的推理步骤或资源。只加快训练、通用网页缓存和视觉分类等在本主题下排除。排除卡只保留可审查的理由和来源。
@@ -38,14 +40,14 @@
 
 ## 重放
 
-先解开 [collections.zip](quality-cases/arxiv-topic-acceptance/collections.zip)。各 `collect-...` 下保留 Atom 原文、规范化记录和采集清单。各目录的校验值及固定对照保存于[采集回执](quality-cases/arxiv-topic-acceptance/collection-receipts.json)，逐篇标签见[独立日期参考清单](quality-cases/arxiv-topic-acceptance/reference.2024-04-16.json)。
+历史采集压缩包已从当前源码树移除。各目录当时的校验值及固定对照保留于[采集回执](quality-cases/arxiv-topic-acceptance/collection-receipts.json)，逐篇标签见[独立日期参考清单](quality-cases/arxiv-topic-acceptance/reference.2024-04-16.json)。可先重新采集，再将实际生成的采集目录传给回放和评估命令；在线采集和模型评估需要单独配置凭据。
 
 ```bash
 sage-daily collect --date 2024-04-16 --arxiv-inference --output collections
-sage-daily replay-collection --input <解包目录>/2024-04-16/v2/<collect-运行编号>
+sage-daily replay-collection --input collections/<collect-运行编号>
 python scripts/evaluate_arxiv_topic.py \
   --reference docs/quality-cases/arxiv-topic-acceptance/reference.2024-04-16.json \
-  --collection <解包目录>/2024-04-16/v2/<collect-运行编号> \
+  --collection collections/<collect-运行编号> \
   --backend opencode-go --max-papers 30 --output outputs/arxiv-topic-2024-04-16
 ```
 
