@@ -400,6 +400,29 @@ def _paper_relevance(row, plan):
     concepts = [concept.terms for concept in plan.concepts]
     question = plan.originalQuery + " " + " ".join(term for group in concepts for term in group)
     system_question = has_inference_system_intent(plan)
+    if (
+        re.search(r"\b(?:acl\s*graph|aclgraph|ascend\s+graph)\b", plan.originalQuery, re.I)
+        and not re.search(
+            r"kv[ -]?cache|prefill|offload|disaggregat|continuous[ -]?batch|连续批|解耦",
+            plan.originalQuery,
+            re.I,
+        )
+        and not _matches(
+            text,
+            [
+                "graph capture",
+                "graph replay",
+                "graph execution",
+                "CUDA graph",
+                "ACL Graph",
+                "aclgraph",
+                "static graph",
+                "graph compilation",
+                "TorchAir",
+            ],
+        )
+    ):
+        return 0
     topic = short_topic_term(plan).casefold()
     subject = re.sub(r"[\u2010-\u2015]", "-", " ".join(title.split()))
     subject = re.sub(r"\btraining[ -]free\b", "", subject, flags=re.I)
@@ -1136,6 +1159,12 @@ def _search_prs(
         ],
         key=lambda row: row[0],
     )
+    pending = list(
+        {
+            expression: (priority, spec, expression)
+            for priority, spec, expression in reversed(pending)
+        }.values()
+    )[::-1]
     for index, (priority, spec, expression) in enumerate(pending, 1):
         if progress:
             progress()
@@ -1147,6 +1176,7 @@ def _search_prs(
             end,
         )
         queries.append(receipt)
+        receipt["queryPriority"] = priority
 
         def fetch_pages(spec=spec, receipt=receipt, expression=expression, fallback_for=None):
             matched = set()
@@ -1246,6 +1276,7 @@ def _search_prs(
 
             deferred_pages.append((receipt, resume))
         elif next(pages, False):
+            receipt["continuation"] = True
 
             def resume(pages=pages):
                 next(pages, None)
@@ -1655,7 +1686,7 @@ class _ResearchWorkflow:
             max_expressions=4, max_http=4, parent=self.retrieval_budget
         )
         self.engineering_budget = RetrievalBudget(
-            max_expressions=8, max_http=8, parent=self.retrieval_budget
+            max_expressions=12, max_http=12, parent=self.retrieval_budget
         )
         self.papers, self.pull_requests = [], []
         self.coverage = {
@@ -1825,7 +1856,13 @@ class _ResearchWorkflow:
             self._retain_search(rows, source_coverage)
             received.append(source_coverage)
         if engineering_specs:
-            for repo in self.repositories:
+            repositories = sorted(
+                self.repositories,
+                key=lambda repo: not (
+                    "ascend" in repo and re.search(r"ascend|昇腾|acl\s*graph", self.query, re.I)
+                ),
+            )
+            for repo in repositories:
                 self._checkpoint()
                 rows, source_coverage = _search_prs(
                     self.client,
@@ -1892,10 +1929,6 @@ class _ResearchWorkflow:
             end=self.start - timedelta(seconds=1),
             deferred_pages=deferred_pages,
         )
-        for _, resume in sorted(deferred_pages, key=lambda row: row[0]["selected"], reverse=True):
-            self._checkpoint()
-            rows, source = resume()
-            self._retain_search(rows, source)
         # Paper policy is independent of PR hits and of model availability.
         if self.plan.requiresPapers and not self.papers:
             for index, spec in enumerate(build_zero_paper_fallback_queries(self.plan)):
@@ -1913,6 +1946,23 @@ class _ResearchWorkflow:
                 )
                 if self.papers:
                     break
+        # Recover zero-paper topics before optional second pages/word variants.
+        # Within engineering, target-repository variants precede broad pages.
+        for _, resume in sorted(
+            deferred_pages,
+            key=lambda row: (
+                not (
+                    "ascend" in row[0].get("repository", "")
+                    and re.search(r"ascend|昇腾|acl\s*graph", self.query, re.I)
+                ),
+                row[0].get("continuation", False),
+                row[0].get("queryPriority", 0),
+                -row[0]["selected"],
+            ),
+        ):
+            self._checkpoint()
+            rows, source = resume()
+            self._retain_search(rows, source)
         # A dated background hit must not make a PD/other mechanism question
         # look covered. These bounded searches also work without a model client.
         missing = assess_evidence(self.papers, self.pull_requests, query_plan=self.plan)
@@ -2267,9 +2317,22 @@ class _ResearchWorkflow:
                 )
                 prior_body = body
                 published = {**(published or {}), **deepcopy(body)}
+                # An absent checklist in the new body clears the old version's
+                # checklist too; dict expansion alone would resurrect it.
+                published["needsReview"] = deepcopy(body.get("needsReview", []))
                 # PR gaps have their own independent receipt and remain useful
                 # even when a later body/revision has no additional gaps.
                 published["gaps"] = [*deepcopy(pr_gaps), *published["gaps"]]
+                # Body gap paths are local to the body until the PR appendix is
+                # prepended. Translate every diagnostic locator to final prose.
+                for warning in published["needsReview"]:
+                    for key in ("path", "field", "section"):
+                        if isinstance(warning.get(key), str):
+                            warning[key] = re.sub(
+                                r"^gaps\.(\d+)(?=\.|$)",
+                                lambda match: f"gaps.{int(match[1]) + len(pr_gaps)}",
+                                warning[key],
+                            )
                 published = isolate_research_citations(
                     published,
                     {row["sourceId"] for row in read},
@@ -2311,6 +2374,15 @@ class _ResearchWorkflow:
                     self.deadline,
                     progress=self._checkpoint,
                 )
+                if self.research_review.get("bindingErrors"):
+                    self.stop_reason = "citation_error"
+                    self.diagnostics.append(
+                        {
+                            "stage": self.stage,
+                            "code": "citation_error",
+                            "validation": deepcopy(self.research_review["bindingErrors"]),
+                        }
+                    )
             except MODEL_ERRORS as error:
                 self.diagnostics.append(failure_diagnostic(error, self.stage))
                 self.research_synthesis["unfinishedStage"] = self.stage
@@ -2448,6 +2520,7 @@ class _ResearchWorkflow:
                 "modelCalls": [
                     {
                         "role": call["role"],
+                        "stage": call.get("card_id"),
                         "status": call["status"],
                         "elapsedSeconds": round(call["elapsed_seconds"], 3),
                         "tokens": None if call.get("usage_unknown") else call["tokens"],

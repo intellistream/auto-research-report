@@ -394,7 +394,7 @@ def _read_depth(source):
     )
 
 
-def _select_sources(papers, pull_requests, plan, decisions):
+def _select_sources(papers, pull_requests, plan, decisions, *, paper_limit=6, pr_limit=6):
     terms = {
         term.lower() for concept in plan.get("concepts", []) for term in concept.get("terms", [])
     }
@@ -409,29 +409,53 @@ def _select_sources(papers, pull_requests, plan, decisions):
             sum(term in text for term in terms),
         )
 
-    groups = [
-        sorted(
-            [row for row in papers if row.get("track") != "background"], key=score, reverse=True
-        ),
-        sorted(
-            [row for row in papers if row.get("track") == "background"], key=score, reverse=True
-        ),
-        sorted(
+    # Each source class has its own quota. Greedy concept coverage breaks ties
+    # between equally relevant candidates, with stable retrieval order last.
+    concept_terms = [set(c.get("terms", [])) for c in plan.get("concepts", [])]
+
+    def choose(rows, limit):
+        unique = {}
+        for row in sorted(rows, key=score, reverse=True):
+            unique.setdefault(row.get("workId") or row["id"], row)
+        pool, chosen, covered, tracks = list(unique.values()), [], set(), set()
+        while pool and len(chosen) < limit:
+
+            def coverage(row):
+                text = (
+                    row.get("title", "") + " " + row.get("abstract", row.get("summary", ""))
+                ).casefold()
+                return {
+                    i
+                    for i, terms in enumerate(concept_terms)
+                    if any(t.casefold() in text for t in terms)
+                }
+
+            best = max(
+                pool,
+                key=lambda row: (
+                    score(row)[:2],
+                    len(coverage(row) - covered),
+                    row.get("track") not in tracks,
+                    score(row)[2],
+                ),
+            )
+            covered.update(coverage(best))
+            tracks.add(best.get("track"))
+            chosen.append(best)
+            pool.remove(best)
+        return chosen
+
+    return [
+        *choose(papers, paper_limit),
+        *choose(
             [
                 row
                 for row in pull_requests
                 if relevance.get(row["id"]) not in {"excluded", "pending"}
             ],
-            key=score,
-            reverse=True,
+            pr_limit,
         ),
     ]
-    selected = []
-    while len(selected) < 6 and any(groups):
-        for group in groups:
-            if group and len(selected) < 6:
-                selected.append(group.pop(0))
-    return selected
 
 
 def read_evidence(
@@ -448,11 +472,17 @@ def read_evidence(
     """At most three sources per call; one single-source repair per broken batch item."""
     if progress:
         progress()
-    selected = _select_sources(papers, pull_requests, query_plan, pr_decisions)
-    if not selected:
+    pool = _select_sources(papers, pull_requests, query_plan, pr_decisions, paper_limit=10)
+    if not pool:
         return []
     if client is not None and model is not None:
-        acquire_paper_fulltext(selected, client, deadline, progress=progress)
+        acquire_paper_fulltext(pool, client, deadline, progress=progress)
+    paper_pool = [row for row in pool if not row.get("repository")]
+    # Acquisition losses do not occupy a full-text reading slot. Keep the
+    # relevance order within each depth, and still retain abstracts if scarce.
+    if len(paper_pool) > 6:
+        paper_pool.sort(key=lambda row: bool(row.get("fullText")), reverse=True)
+    selected = [*paper_pool[:6], *(row for row in pool if row.get("repository"))]
     records = [
         {
             "sourceId": row["id"],
@@ -466,7 +496,7 @@ def read_evidence(
     ]
     if model is None:
         return records
-    catalogs = {row["sourceId"]: row for row in build_span_catalog(selected)}
+    catalogs = {row["sourceId"]: row for row in build_span_catalog(pool)}
     span_index = {span["spanId"]: span for row in catalogs.values() for span in row["spans"]}
     by_record = {row["sourceId"]: row for row in records}
     attempts = getattr(model, "attempts", None)
@@ -579,8 +609,43 @@ def read_evidence(
         tokens = max(READING_STAGE_TOKENS, policy.reading.stage_tokens if policy else 0)
         budget = deadline.budget("topic-evidence-reading", 180 if policy else 120, tokens)
         budget.preserve_completed = True
-        for batch in _reading_batches(selected, query_plan, catalogs):
-            read_batch(batch, _ReadingBudget(budget, tokens * len(batch) // len(selected)))
+        batches = list(_reading_batches(selected, query_plan, catalogs))
+        estimates = [_estimated_reading_tokens(batch, query_plan, catalogs) for batch in batches]
+        for batch, estimate in zip(batches, estimates, strict=True):
+            # Full-text papers need more context than short PR descriptions.
+            # Equal per-source shares can reject every long paper even though
+            # the 320k shared pool has ample room. Unused actual tokens remain
+            # available to later batches and the bounded replacement pass.
+            share = min(
+                budget.max_tokens - budget.tokens,
+                max(estimate, tokens * estimate // sum(estimates)),
+            )
+            read_batch(batch, _ReadingBudget(budget, max(1, share)))
+        # A model may select only an abstract even after successful download.
+        # Try at most the four remaining candidates, sharing the same stage
+        # clock, tokens and downstream-attempt reservation as initial batches.
+        selected_ids = {row["id"] for row in selected}
+        for source in paper_pool:
+            full_reads = sum(
+                row["readStatus"] == "read" and row["readDepth"] == "full_text_sections"
+                for row in records
+            )
+            if full_reads >= 6:
+                break
+            if source["id"] in selected_ids or not source.get("fullText"):
+                continue
+            record = {
+                "sourceId": source["id"],
+                "readDepth": _read_depth(source),
+                "relevance": "background",
+                "readStatus": "skipped",
+                "excerpts": [],
+                "limitations": ["全文阅读降级后的顺延候选，尚未完成阅读。"],
+            }
+            records.append(record)
+            by_record[source["id"]] = record
+            selected.append(source)
+            read_batch([source], _ReadingBudget(budget, max(1, budget.max_tokens - budget.tokens)))
     except ResearchDeadline:
         for record in records:
             if record["readStatus"] == "skipped":

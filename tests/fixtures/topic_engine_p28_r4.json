@@ -1,0 +1,163 @@
+{
+  "provenance": "Public titles, exact damaged R4 snippets and verified Kairos excerpt from GOLD_R4 / fixed-SHA second-perspective audit; all replayed offline. Reconstructed drafts are marked in tests.",
+  "damagedFields": [
+    {
+      "queryId": "q1",
+      "path": "abstract",
+      "text": "；是本次最直接的 Ascend 论文证据",
+      "reason": "删除后主语缺失，只有后续正文才能推知是 VPP。",
+      "fragmentCount": 1,
+      "paragraph": "已读证据支持三条主要技术路线：SLOWeave 依据联合 prefill–decode 迭代成本与最早 deadline 动态选择 prefill 块，避免固定小块反复承担 launch overhead、固定大块造成延迟尖峰；PipeAxes 保持宽 prefill batch，将 GPU step 限定为少数层并在层切片间执行 decode，同时按 prefill batch 复用层权重加载；VPP 保持 chunk 大小固定，以虚拟流水线阶段缓解后续 chunk 注意力成本不均形成的气泡。DualPace 则分离 GPU 与 AMX CPU 的调度权，属于 decode-oriented CPU-offloading 场景的资源分离，不能直接代表通用 P/D 分离。实现方面，PipeAxes 被作者实现于 vLLM v0.23.0，SLOWeave 仅描述 vLLM-style 集成，二者均不能据此确认已合入上游；是本次最直接的 Ascend 论文证据，但没有直接测量 decode waiting。两个工程 PR 分别提供调度侧 KV 加载/重算策略和免阻塞 D2H 的 CPU 侧初始状态判定，只构成局部支撑证据。也缺少统一 Ascend 混合负载下尾 ITL、decode waiting 与 SLO goodput 的端到端对照。待人工复核。"
+    },
+    {
+      "queryId": "q1",
+      "path": "sections.1.paragraphs.0",
+      "text": "这些数字属于该文场景",
+      "reason": "所指数字和该文在本段已被删除，指代落空。",
+      "fragmentCount": 1,
+      "paragraph": "这些数字属于该文场景，用来说明长 prefill 与尾 token 延迟问题，不能当作任意 batch、模型或硬件上的通用等待时间。对 q2，首先应测量混合步的联合 iteration latency，而不是只用整体吞吐推断 decode 是否被阻塞。待人工复核。"
+    },
+    {
+      "queryId": "q1",
+      "path": "sections.2.paragraphs.2",
+      "text": "混合流量下；长上下文流量下。",
+      "reason": "两个条件短语保留，结果均消失。",
+      "fragmentCount": 2,
+      "paragraph": "作者在可复现事件驱动模拟器和 iteration-level GPU runtime 上覆盖 chat、mixed-context、long-context 与 bursty workloads。混合流量下；长上下文流量下。但不能证明已合入上游 vLLM，也不能外推为 Ascend NPU 收益。待人工复核。"
+    },
+    {
+      "queryId": "q1",
+      "path": "sections.3.paragraphs.2",
+      "text": "在 mixed 64K-context workload 中。",
+      "reason": "只剩条件短语，没有谓语或结果。",
+      "fragmentCount": 1,
+      "paragraph": "实现方面，作者称 PipeAxes 实现于 vLLM v0.23.0。使用 PCIe Gen4，且无 NVLink 或 peer-to-peer access。在 mixed 64K-context workload 中。上述数字均绑定各自基线和场景，研究原型证据不能证明上游合入或 Ascend 性能。待人工复核。"
+    },
+    {
+      "queryId": "q1",
+      "path": "sections.4.paragraphs.2",
+      "text": "在 decode-oriented 场景中，并保持相同水平延迟",
+      "reason": "并列结构前半项消失，条件后直接接“并保持”。",
+      "fragmentCount": 1,
+      "paragraph": "DualPace 的问题定义是 host memory 与 CPU compute 无法作为独立 serving resource，导致负载下 CPU-side progress 突发并抬高 tail ITL。其关键做法是把调度权分给两个引擎：GPU 引擎负责 prefill 和 GPU-resident decode，AMX-enabled CPU 引擎独立批处理并推进 CPU-resident decode。在 decode-oriented 场景中，并保持相同水平延迟；同时保留 NEO 相对 vLLM 的 P99 TTFT 优势。由于仅读摘要，具体硬件、负载及延迟匹配条件未核查；与 vLLM 比较也不表示它已成为 vLLM 功能，更没有 Ascend 证据。待人工复核。"
+    },
+    {
+      "queryId": "q1",
+      "path": "sections.5.paragraphs.1",
+      "text": "指出 CPU 若不进行 blocking D2H sync。",
+      "reason": "“若”条件没有结论，主语也未保留。",
+      "fragmentCount": 1,
+      "paragraph": "指出 CPU 若不进行 blocking D2H sync。可保证没有先前上下文，且无 false negatives、零 D2H sync。测试描述覆盖 fresh、带历史上下文的 chunked prefill、混合 decode 与 fresh prefill，以及若干 speculative-decode 和 padding 情况。待人工复核。"
+    },
+    {
+      "queryId": "q1",
+      "path": "sections.6.paragraphs.3",
+      "text": "则不得宣称减少 decode 等待",
+      "reason": "对应前提已消失，独立“则”句悬空。",
+      "fragmentCount": 1,
+      "paragraph": "反证条件预先定义为：动态块若在相同到达轨迹和 SLO 下不能稳定降低尾 ITL或候选 decode-wait，或其 goodput 不优于最佳固定块基线，则不支持迁移该机制；若收益只在未满足延迟约束的吞吐口径出现，也判为未解决原问题。应保留为流水线优化而非 decode-wait 方案。则不得宣称减少 decode 等待；元数据优化若端到端收益落入重复实验波动范围，或消费方仍需阻塞同步，则只能确认局部机制正确，不能确认服务收益。待人工复核。"
+    },
+    {
+      "queryId": "q2",
+      "path": "sections.1.paragraphs.0",
+      "text": "这个“最高”比例",
+      "reason": "比例数值已不存在，保留的指代没有对象。",
+      "fragmentCount": 1,
+      "paragraph": "关键路径瓶颈有直接量化，但必须区分转引与本文实验。SmartGen 摘录指出，KV cache 传输会阻碍 decoding，并通过增加 TTST 损害体验；这个“最高”比例不是 SmartGen 在所有部署中测得的固定常数，也不能无条件套用到其他模型、链路或 P/D 拓扑。它说明交接可能占据显著作业时间，而实际优化还需同时检查后续逐 token 解码。待人工复核。"
+    },
+    {
+      "queryId": "q2",
+      "path": "sections.1.paragraphs.1",
+      "text": "后两个数值是特定设备与测量方式下的硬件访问结果",
+      "reason": "本段没有前述数值，排序指代失效。",
+      "fragmentCount": 1,
+      "paragraph": "网络瓶颈由 TraCT 明确归纳为 NIC 带宽、序列化开销、额外内存拷贝和网络竞争。后两个数值是特定设备与测量方式下的硬件访问结果，不是端到端 KV 交接速率，也不能直接与其他论文的平台数字换算排名。待人工复核。"
+    },
+    {
+      "queryId": "q2",
+      "path": "sections.3.paragraphs.3",
+      "text": "这些均是“最高”结果",
+      "reason": "前述结果与百分比删除后，仍保留总结这些结果的句子。",
+      "fragmentCount": 1,
+      "paragraph": "这些均是“最高”结果。由于仅阅读摘要，实验硬件、模型、trace、基线参数、完整数值分布和组件消融均未核实，不能把这些百分比写成普遍生产收益，也不能把 PRP/CARS 的概念描述扩写成未读的实现细节。待人工复核。"
+    },
+    {
+      "queryId": "q2",
+      "path": "sections.5.paragraphs.1",
+      "text": "脚本修复后。",
+      "reason": "只有时间条件，主要结果消失。",
+      "fragmentCount": 1,
+      "paragraph": "工程实践一是消除节点内主机暂存。启用 UCX Level Zero IPC（ze_ipc）用于 XPU NIXL KV transfer 后，节点内 PD KV 可经 Level Zero IPC 做 GPU-to-GPU 传输，而不再通过主机内存 staging；脚本修复后。由于 ze_ipc 改动尚未进入 UCX release，PR 固定了提交；性能表在材料中截断。待人工复核。"
+    },
+    {
+      "queryId": "q2",
+      "path": "sections.5.paragraphs.2",
+      "text": "但 save_kv_layer 仍为这些层排队写入",
+      "reason": "被跳过/未注册层的前置说明丢失，直接用“但/这些层”起句。",
+      "fragmentCount": 1,
+      "paragraph": "工程实践二是保证传输层集合与完成通知的一致性。但 save_kv_layer 仍为这些层排队写入，写入在 prefill 侧失败且没有通知 decode。修复让 save_kv_layer 只为 transfer groups 中的层排队，与 register_kv_caches 保留的层一致；新增单元测试检查不在 _transfer_layer_names 中的层会被跳过。该正确性修复不能被解释为吞吐或带宽收益。待人工复核。"
+    },
+    {
+      "queryId": "q2",
+      "path": "sections.6.paragraphs.3",
+      "text": "却使 TBT、goodput 或准确率退化，则不能声称整体服务收益；或内存与重算代价抵消流量收益",
+      "reason": "两个前提分支前半部分消失，直接以“却/或”衔接。",
+      "fragmentCount": 2,
+      "paragraph": "却使 TBT、goodput 或准确率退化，则不能声称整体服务收益；或内存与重算代价抵消流量收益，则缓存策略结论不成立；若共享内存或异构直传相对 GPU-direct、布局匹配强基线不再有优势，或更换平台后方向反转，则不得作跨平台外推；若 ze_ipc 固定版本无法复现所述 TP 组合，或共享 KV 层仍出现 decode 等待，则相应工程成熟度和正确性结论均被削弱。待人工复核。"
+    },
+    {
+      "queryId": "q3",
+      "path": "sections.1.paragraphs.0",
+      "text": "PR 作者称，在启用 PIECEWISE、FULL_DECODE_ONLY 或 encoder ACLGraphs 时，具体取决于 batch sizes、层数以及 MoE/MLA workspace",
+      "reason": "条件之后缺少图内存分配量的主句，直接接“具体取决于”。",
+      "fragmentCount": 1,
+      "paragraph": "内存池与 KV cache 的竞争是最直接的约束。PR 作者称，在启用 PIECEWISE、FULL_DECODE_ONLY 或 encoder ACLGraphs 时，具体取决于 batch sizes、层数以及 MoE/MLA workspace；这些分配发生在 KV cache blocks 已占用整个 requested_memory 预算之后。该数字是 PR 摘要中的条件性描述，不是所有模型或硬件的固定开销，且摘录在剩余安全余量公式处截断，不能补写公式。捕获前剖析的路线可能缩小自动 KV cache，以换取更接近实际捕获需求的预算；避免 OOM 是否成立仍需测量。待人工复核。"
+    },
+    {
+      "queryId": "q3",
+      "path": "sections.1.paragraphs.0",
+      "text": "该数字是 PR 摘要中的条件性描述",
+      "reason": "本段数字已不存在，仍保留“该数字”的指代。",
+      "fragmentCount": 1,
+      "paragraph": "内存池与 KV cache 的竞争是最直接的约束。PR 作者称，在启用 PIECEWISE、FULL_DECODE_ONLY 或 encoder ACLGraphs 时，具体取决于 batch sizes、层数以及 MoE/MLA workspace；这些分配发生在 KV cache blocks 已占用整个 requested_memory 预算之后。该数字是 PR 摘要中的条件性描述，不是所有模型或硬件的固定开销，且摘录在剩余安全余量公式处截断，不能补写公式。捕获前剖析的路线可能缩小自动 KV cache，以换取更接近实际捕获需求的预算；避免 OOM 是否成立仍需测量。待人工复核。"
+    },
+    {
+      "queryId": "q3",
+      "path": "sections.3.paragraphs.2",
+      "text": "并取得与使用自定义内核的 SOTA 方案相当的 generation latency。",
+      "reason": "以“并”起句，原先的首个结果分句已消失。",
+      "fragmentCount": 1,
+      "paragraph": "并取得与使用自定义内核的 SOTA 方案相当的 generation latency。必须保留“up to”、端到端 vLLM 基线、Ascend NPUs 和无自定义内核这些条件；由于仅读摘要，实验设置未知，结果未独立复核，也无法分离 TorchAir 图编译本身的贡献。TorchAir 不等同于已证实的 vLLM-Ascend ACL Graph 捕获/回放；其对应通用 ACL 工程路径暂无直接工程 PR / 仍缺直接证据。待人工复核。"
+    },
+    {
+      "queryId": "q3",
+      "path": "sections.4.paragraphs.3",
+      "text": "这些数值也不是相对 eager 的收益",
+      "reason": "本段没有给出这些数值，结果限定与对象断开。",
+      "fragmentCount": 1,
+      "paragraph": "摘录起始配置被截断，不能补写完整桶或形状条件，这些数值也不是相对 eager 的收益。NPU 运行发生在后续重构前，重构后仅报告 CPU 图编译和单元测试检查。单请求 smoke 中 math_warm 和 tool_call 通过，最终 content 为空，被标记 pass:false 并排除在通过计数之外。这说明捕获成功不自动等于生成正确性闭合。待人工复核。"
+    }
+  ],
+  "titles": [
+    {
+      "id": "arxiv-2608.26523",
+      "title": "VPP: Virtual Pipeline Parallelism for Efficient Chunked Prefill in Long-Context LLM Inference"
+    },
+    {
+      "id": "arxiv-2610.33501",
+      "title": "DualPace: Decoupled Scheduling and Cooperative GPU--CPU Decoding for LLM Serving"
+    },
+    {
+      "id": "arxiv-2610.28637",
+      "title": "To Keep or Not to Keep: Learning KV Cache Retention in Disaggregated LLM Serving Systems"
+    },
+    {
+      "id": "arxiv-2611.23339",
+      "title": "Optimize the Cob, Then the Kernel: Optimizing Beam Search for Generative Recommendation Inference"
+    }
+  ],
+  "kairos": {
+    "text": " In practice, this creates a new asymmetry: under bursty, heavy-tailed workloads prefill nodes saturate while decode nodes have compute underutilized, and on a production-style A100 cluster with 2 prefill and 2 decode nodes (2P2D), we find that prefill execution accounts for only 2-23% of P95 Time-to-First-Token (TTFT).",
+    "context": " In practice, this creates a new asymmetry: under bursty, heavy-tailed workloads prefill nodes saturate while decode nodes have compute underutilized, and on a production-style A100 cluster with 2 prefill and 2 decode nodes (2P2D), we find that prefill execution accounts for only 2-23% of P95 Time-to-First-Token (TTFT)."
+  }
+}

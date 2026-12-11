@@ -321,6 +321,32 @@ def ensure_mechanism_recall(plan: QueryPlanV1) -> QueryPlanV1:
     restriction on every paper. Keep the existing four-query HTTP budget.
     """
     text = " ".join([plan.originalQuery, *(term for c in plan.concepts for term in c.terms)])
+    if re.search(r"\b(?:acl\s*graphs?|aclgraph|ascend\s+graph)\b", text, re.I):
+        ids = [c.id for c in plan.concepts if re.search(r"graph|图", " ".join(c.terms), re.I)]
+        ids = ids or [c.id for c in plan.concepts[:1]]
+        if ids:
+            updates = {}
+            for field in ("recentPaperQueries", "backgroundPaperQueries"):
+                queries = getattr(plan, field)
+                broad = PaperQuery(
+                    id=queries[0].id if queries else f"{field[:6]}-graph",
+                    conceptIds=ids,
+                    groups=[
+                        ["graph capture", "graph replay", "CUDA graph", "ACL Graph", "aclgraph"],
+                        list(SYSTEM_ANCHORS),
+                    ],
+                )
+                updates[field] = [broad, *queries[1:]]
+            engineering = plan.engineeringQueries
+            updates["engineeringQueries"] = [
+                EngineeringQuery(
+                    id=engineering[0].id if engineering else "pr-graph",
+                    conceptIds=ids,
+                    terms=["ACL Graph", "aclgraph", "Ascend graph"],
+                ),
+                *engineering[1:],
+            ]
+            return plan.model_copy(update=updates)
     if not re.search(r"\b(?:vllm|ascend|npu)\b", text, re.I) or not re.search(
         r"continuous[ -]batch|chunked[ -]prefill|mixed[ -](?:prefill|batch)|"
         r"decode[ -](?:stall|waiting)|连续批处理|混合.*prefill",

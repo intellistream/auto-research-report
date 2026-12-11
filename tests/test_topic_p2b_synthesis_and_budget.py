@@ -532,7 +532,8 @@ def test_local_notice_cannot_overflow_and_discard_a_full_length_paragraph():
         )
     paragraph = result["sections"][1]["paragraphs"][1]
     assert paragraph.startswith(prefix) and "80%" not in paragraph
-    assert "待人工复核" in paragraph and len(paragraph) <= synthesis.MAX_TEXT_LENGTH
+    assert len(paragraph) <= synthesis.MAX_TEXT_LENGTH
+    assert "待人工复核" not in paragraph  # The checklist carries the withdrawn result.
     assert result["needsReview"] and len(result["sections"]) == 3
 
 

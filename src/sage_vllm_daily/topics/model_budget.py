@@ -8,6 +8,20 @@ from sage_vllm_daily.agents.harness import BudgetExceeded, HarnessError, ModelTr
 READING_STAGE_TOKENS = 320000
 
 
+def transport_retry_reserve(messages, max_output_tokens):
+    """Reserve two responses, including unknown usage, without counting UTF-8 bytes as tokens.
+
+    Half a token per ASCII character and 1.25 per Unicode character include
+    headroom over ordinary English/Chinese prose. Framing/schema get a separate
+    allowance. This is a retry admission estimate, never reported as usage.
+    """
+    serialized = json.dumps(messages, ensure_ascii=False)
+    ascii_chars = sum(character.isascii() for character in serialized)
+    unicode_chars = len(serialized) - ascii_chars
+    estimated_input = (ascii_chars + 1) // 2 + (5 * unicode_chars + 3) // 4 + 1024
+    return 2 * (estimated_input + max_output_tokens)
+
+
 class ModelAttemptLimit(HarnessError):
     pass
 
@@ -71,9 +85,8 @@ class CountedModel:
                     else self.client.config.max_tokens
                 )
                 # Leave room for both the unknown first response and a retry.
-                # Bytes conservatively bound the input estimate; usage remains
-                # unknown in the trace, never invented as a measured zero.
-                reserve = 2 * (len(json.dumps(messages, ensure_ascii=False).encode()) + output)
+                # Usage remains unknown in the trace, never a measured zero.
+                reserve = transport_retry_reserve(messages, output)
                 remaining = min(budget.remaining_seconds, self.deadline.remaining)
                 if kwargs.get("deadline") is not None:
                     remaining = min(remaining, kwargs["deadline"] - time.monotonic())
