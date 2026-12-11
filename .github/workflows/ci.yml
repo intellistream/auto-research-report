@@ -62,7 +62,8 @@ jobs:
   # These exact matrix job names are required by main's branch protection.
   checks:
     needs: [test-shards]
-    if: ${{ always() }}
+    # Run after shard failures/timeouts, but stop on whole-workflow cancellation.
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -85,13 +86,17 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
       - run: python -m pip install -e ".[dev,report,api]"
+      # Receipts are strictly bound to run_attempt. Partial reruns leave missing
+      # receipts for shards that were not rerun: use Re-run all jobs.
       - name: Download this platform's shard receipts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: pytest-${{ matrix.os }}-${{ matrix.python }}-*-${{ github.run_attempt }}
           path: ${{ runner.temp }}/pytest-manifests
-      # Deliberately fail closed: a failed/cancelled shard on any platform keeps
-      # every required gate red. Each gate also checks its own platform's receipts.
+      # While the workflow is active, any failed/timed-out/cancelled shard must
+      # fail the required gates. Whole-workflow cancellation stops checks instead.
+      # Strict run_attempt binding means partial reruns lack receipts from shards
+      # that were not rerun; use Re-run all jobs to regenerate the complete set.
       - name: Verify every shard succeeded and executed the exact complete suite
         env:
           SHARD_JOB_RESULT: ${{ needs.test-shards.result }}

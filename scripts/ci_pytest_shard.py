@@ -235,7 +235,11 @@ def verify_manifests(directory, count, workers, expected_ids, job_result):
         rows[key] = row
     required = {(i, kind) for i in range(count) for kind in ("gw0", "gw1", "result")}
     if set(rows) != required:
-        raise ValueError(f"Missing or unexpected manifests: {set(rows) ^ required}")
+        raise ValueError(
+            f"Missing or unexpected manifests: {set(rows) ^ required}. "
+            "Shard receipts are strictly bound to run_attempt; partial reruns leave "
+            "receipts missing for shards that were not rerun. Use Re-run all jobs."
+        )
     executed = []
     for index, selected in enumerate(expected):
         for worker in ("gw0", "gw1"):

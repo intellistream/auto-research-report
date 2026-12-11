@@ -8,6 +8,7 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
+import yaml
 
 from scripts.ci_pytest_shard import (
     SCHEMA_VERSION,
@@ -20,6 +21,18 @@ from scripts.ci_pytest_shard import (
 
 ROOT = Path(__file__).resolve().parents[1]
 IDS = [f"tests/test_{file}.py::test_case[{case}]" for file in "abcdef" for case in range(3)]
+
+
+def test_checks_has_cancellable_dependency_failure_guard():
+    workflow = yaml.load(
+        (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader
+    )
+    checks = workflow["jobs"]["checks"]
+    assert checks["if"] == "${{ !cancelled() }}"
+    assert checks["needs"] == ["test-shards"]
+    verify = next(step for step in checks["steps"] if step.get("name", "").startswith("Verify"))
+    assert verify["env"]["SHARD_JOB_RESULT"] == "${{ needs.test-shards.result }}"
+    assert '--job-result "$SHARD_JOB_RESULT"' in verify["run"]
 
 
 def receipts(directory, ids=IDS, count=3):
@@ -100,8 +113,13 @@ def test_verify_rejects_missing_worker_execution_or_whole_shard(tmp_path, kind):
         "shard-1-*.json" if kind == "whole-shard" else f"shard-1-{kind}.json"
     ):
         path.unlink()
-    with pytest.raises(ValueError, match="Missing"):
+    with pytest.raises(ValueError, match="Missing") as error:
         verify_manifests(tmp_path, 3, 2, IDS, "success")
+    message = str(error.value)
+    assert "strictly bound to run_attempt" in message
+    assert "partial reruns" in message
+    assert "shards that were not rerun" in message
+    assert "Re-run all jobs" in message
 
 
 @pytest.mark.parametrize(
