@@ -148,7 +148,7 @@ assert 'sage_vllm_daily.topics.api' not in sys.modules
         ("GET", "/api/research/jobs"),
         ("POST", "/api/research/jobs"),
         ("GET", JOBS_URL),
-        ("DELETE", JOBS_URL + "/" + str(uuid4())),
+        pytest.param("DELETE", JOBS_URL + "/" + str(uuid4()), id="delete-random-job"),
         ("POST", JOBS_URL + "/"),
         ("GET", "/docs"),
         ("GET", "/redoc"),
@@ -306,7 +306,11 @@ def test_cross_key_details_and_artifacts_are_byte_identical_to_missing(client, s
         assert denied.headers == missing.headers
 
 
-@pytest.mark.parametrize("value", ["not-a-uuid", "x" * 36, uuid4().hex, "{" + str(uuid4()) + "}"])
+@pytest.mark.parametrize(
+    "value",
+    ["not-a-uuid", "x" * 36, uuid4().hex, "{" + str(uuid4()) + "}"],
+    ids=["not-uuid", "wrong-alphabet", "uuid-without-dashes", "uuid-with-braces"],
+)
 @pytest.mark.parametrize("suffix", ["", "/report.md", "/report.json"])
 def test_invalid_uuid_is_404_before_store_access(client, store, monkeypatch, value, suffix):
     def forbidden(*args, **kwargs):
