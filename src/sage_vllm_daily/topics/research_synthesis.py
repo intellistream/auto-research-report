@@ -1086,7 +1086,7 @@ def _definite_fragment(text, *, previous="", following=""):
             and _condition_context(core)
             and not _orphaned_sentence(following, previous=core)
         )
-    condition = r"(?:在.+(?:中|下|时|上)|.+(?:场景|部署|流量|负载)(?:中|下)|[^，,]+后)"
+    condition = r"(?:在[^，,]+(?:中|下|时|上)|[^，,]+(?:场景|部署|流量|负载)(?:中|下)|[^，,]+后)"
     if re.fullmatch(condition, core):
         return not (
             following.startswith("则")
@@ -1264,15 +1264,25 @@ def _withdrawal_remnant(text, previous, removed, *, detached=False):
         return False
     core = text.strip(" ，,；;。.!！?？：:\n")
     core = re.sub(r"^(?:摘要|作者|报告)(?:称|指出|报告)[，,：:\s]*", "", core)
-    # A time/condition clause that ends at its condition has no consequent.
-    if re.search(r"(?:在|当).+(?:时|时候)$", core):
+    clauses = [core[lo:hi].strip() for lo, hi, _ in _text_spans(core, clauses=True)]
+    # A following main clause needs no particular consequence word in either
+    # language. Only an absent clause or a list of coordinated conditions is
+    # definitely incomplete; all other syntax stays with the three-state guard.
+    if re.match(
+        r"^(?:若|如果|只要|仅当)|^(?:if|when|whenever|unless|while|only if|as long as)\b",
+        core,
+        re.I,
+    ):
+        return len(clauses) < 2 or all(
+            re.match(r"^(?:或者|或|并且|且)|^(?:and|or)\b", clause, re.I) for clause in clauses[1:]
+        )
+    # The last clause can close a time scope containing commas (e.g. platform,
+    # tensor shape, ...时). An earlier closed time clause plus later prose has
+    # a possible main clause and must not be deleted for ending in 计时.
+    if re.search(r"(?:在|^当).+(?:时|时候)$", core) and not any(
+        re.search(r"(?:时|时候)$", clause) for clause in clauses[:-1]
+    ):
         return True
-    if re.match(r"^(?:若|如果|只要|仅当)", core):
-        main = re.split(r"[，,]", core)[-1].strip()
-        if re.match(r"^(?:或|或者|且|并且)", main) or not re.search(
-            r"[，,](?:[^，,]{0,20})?(?:则|那么|就|应|只能|会|将|导致|说明|需要|不得|不能)", core
-        ):
-            return True
     if re.fullmatch(r"(?:另一|一)方面|同时|此外|然而|因此|相反", core):
         return True
     # Coordinated scopes and predicate tails lost their governing assertion.
