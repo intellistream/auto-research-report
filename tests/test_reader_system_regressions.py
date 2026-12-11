@@ -1,4 +1,4 @@
-"""Offline regressions for the Item 73 reader failures and their strict boundaries."""
+"""Offline regressions for reader evidence binding and publication boundaries."""
 
 import copy
 import json

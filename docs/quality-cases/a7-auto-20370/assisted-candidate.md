@@ -1,5 +1,7 @@
 # Ascend 910 BF16 PLE 表主机卸载释放显存
 
+> 归档分发边界：本页记录历史实验；未被测试或维护脚本使用的原始追踪与实现快照已从当前源码树移除。[当前保留材料](../README.md)。
+
 **定位：**NPU 通过掩码 Triton 内核直接从 CANN 注册的 DDR 主机内存中聚合选中的 PLE 表行，支持模型运行时查表。 [author:s3,author:s15,author:s16]
 
 **问题：**旧方式将 PLE 表驻留在 NPU 显存中，在有限资源下导致设备内存占用增加且影响 KV 缓存空间。 [author:s3,author:s15,author:s16]

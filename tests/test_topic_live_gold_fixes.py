@@ -1,4 +1,4 @@
-"""Offline regressions for the three public Item 92 query failures.
+"""Offline regressions for query retrieval, evidence coverage and citation fidelity.
 
 The retrieval fixture contains public query plans and candidate abstracts from
 the saved validation artifacts. Model outputs below are synthetic, never live.

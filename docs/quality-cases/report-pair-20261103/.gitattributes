@@ -1,4 +1,0 @@
-* -text whitespace=cr-at-eol
-# These frozen views quote original blank lines and trailing source whitespace.
-comparison.html whitespace=cr-at-eol,-blank-at-eol,-blank-at-eof
-source-rubric.md whitespace=cr-at-eol,-blank-at-eol,-blank-at-eof
