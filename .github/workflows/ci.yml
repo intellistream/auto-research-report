@@ -9,7 +9,60 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  test-shards:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ['3.11', '3.13']
+        shard: [0, 1, 2]
+        exclude:
+          - os: windows-latest
+            python: '3.11'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      # Rasterization needs Noto's OpenType collection; ReportLab needs the
+      # TrueType collection at the exact default path in topics/pdf.py.
+      - name: CJK fonts for rasterization and PDF
+        if: runner.os == 'Linux'
+        timeout-minutes: 8
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk fonts-wqy-zenhei
+          test -f /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc
+          test -f /usr/share/fonts/truetype/wqy/wqy-zenhei.ttc
+      - run: python -m pip install -e ".[dev,report,api]"
+      - name: Run file-affine pytest shard
+        run: >-
+          python -m pytest -n 2 --dist=loadfile --max-worker-restart=0
+          -p scripts.ci_pytest_shard
+          --ci-shard-index ${{ matrix.shard }} --ci-shard-count 3
+          --ci-shard-manifest-dir "${{ runner.temp }}/pytest-manifests"
+          --durations=20
+      - name: Upload collection and actual execution receipts
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pytest-${{ matrix.os }}-${{ matrix.python }}-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pytest-manifests
+          if-no-files-found: error
+          retention-days: 7
+
+  # These exact matrix job names are required by main's branch protection.
   checks:
+    needs: [test-shards]
+    if: ${{ always() }}
     strategy:
       fail-fast: false
       matrix:
@@ -31,22 +84,23 @@ jobs:
           python-version: ${{ matrix.python }}
           cache: pip
           cache-dependency-path: pyproject.toml
-      # `rasterize()` probes /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc
-      # directly, so the package is required on Linux, not optional. Bounded on its own
-      # so a registry stall fails here with a clear log instead of eating the whole job,
-      # and `--no-install-recommends` drops the fonts and docs this suite never opens.
-      - name: CJK font for diagram rasterization
-        if: runner.os == 'Linux'
-        timeout-minutes: 8
-        env:
-          DEBIAN_FRONTEND: noninteractive
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
-          test -f /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc
       - run: python -m pip install -e ".[dev,report,api]"
+      - name: Download this platform's shard receipts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: pytest-${{ matrix.os }}-${{ matrix.python }}-*-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pytest-manifests
+      # Deliberately fail closed: a failed/cancelled shard on any platform keeps
+      # every required gate red. Each gate also checks its own platform's receipts.
+      - name: Verify every shard succeeded and executed the exact complete suite
+        env:
+          SHARD_JOB_RESULT: ${{ needs.test-shards.result }}
+        shell: bash
+        run: >-
+          python scripts/ci_pytest_shard.py verify
+          --directory "${{ runner.temp }}/pytest-manifests" --count 3 --workers 2
+          --job-result "$SHARD_JOB_RESULT"
       - run: ruff check .
       - run: ruff format --check .
-      - run: python -m pytest
       - run: python examples/operators/run_examples.py --all
       - run: sage-daily demo --date 2026-10-24
