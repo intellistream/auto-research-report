@@ -655,8 +655,11 @@ def make_source_snapshot_replay(
             if proof != snapshot["original_supplement_proof"]:
                 raise ValueError("paper_screen_supplement_proof_changed")
         else:
+            # Early /1 lookup snapshots omitted the parser marker; they still
+            # require the frozen legacy extraction and full byte-bound replay.
             if (
-                snapshot.get("parser") != "lookup.arxiv.ArxivClient.paper_sections"
+                snapshot.get("parser", "lookup.arxiv.ArxivClient.paper_sections")
+                != "lookup.arxiv.ArxivClient.paper_sections"
                 or snapshot.get("extraction_parser") is not None
             ):
                 raise ValueError("paper_screen_snapshot_parser_changed")
