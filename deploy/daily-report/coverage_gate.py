@@ -835,21 +835,29 @@ def _exact_chinese_quantity(match, text):
     return _exact_canonical_chinese_quantity(match["sign"], match["number"])
 
 
-def _exact_without_inexact_multipliers(text):
+_exact_TIMES_RATIO = "times(?=[ \\t]+(?:as[ \\t]+[a-z-]+[ \\t]+as|baseline|(?:faster|higher|larger|more|greater|lower|slower|less|smaller)(?:[ \\t]+than|(?=[.,;!?\\n]|$)))\\b)"
+_exact_WORD_RATIO = re.compile(
+    f"(?<![\\w-])(?P<sign>[+-]?)(?P<word>two|three|four|five|six|seven|eight|nine|ten)(?:-?fold(?![\\w-])|[ \\t]+{_exact_TIMES_RATIO})",
+    re.I,
+)
+
+
+def _exact_without_inexact_multipliers(text, *, numeric=False):
     """Mask bounded multipliers before extracting either endpoint as an exact count."""
     word = "(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)"
     value = f"[+-]?(?:{word}|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)"
-    endpoint = f"{value}(?:[ \\t]*-?[ \\t]*fold)?"
+    suffix = "(?:-?[ \\t]*fold|times\\b" + ("|(?<![a-z])[x×]" if numeric else "") + ")"
+    endpoint = f"{value}(?:[ \\t]*{suffix})?"
     ranges = f"\\bbetween\\s+{endpoint}\\s+and\\s+{endpoint}|(?<![\\w-])(?:from\\s+)?{endpoint}\\s*(?:--?|[–—]|\\bto\\b|\\bthrough\\b)\\s*{endpoint}"
     text = re.sub(
         f"(?:{ranges})(?![\\w-])",
-        lambda m: " " * len(m[0]) if re.search("fold\\b", m[0], re.I) else m[0],
+        lambda m: " " * len(m[0]) if re.search(suffix, m[0], re.I) else m[0],
         text,
         flags=re.I,
     )
     qualifier = "(?:not|no|never)(?:\\s+(?:exactly|strictly|truly|really|quite|necessarily|even|actually)){0,3}|hardly|barely|scarcely|nearly|almost|roughly|approximately|about|around|over|under|between|from|up\\s+to|at\\s+most|at\\s+least|more\\s+than|less\\s+than"
     return re.sub(
-        f"\\b(?:{qualifier})\\s+(?:a\\s+)?{value}[ \\t]*-?[ \\t]*fold(?![\\w-])",
+        f"\\b(?:{qualifier})\\s+(?:a\\s+)?(?:minus\\s+|negative\\s+)?{value}[ \\t]*{suffix}(?![\\w-])",
         lambda m: " " * len(m[0]),
         text,
         flags=re.I,
@@ -861,17 +869,17 @@ _exact_ENGLISH_COUNTS = dict(
 )
 
 
-def _exact_word_multipliers(text):
-    """Read standalone signed ratios after masking inexact multipliers."""
-    for match in re.finditer(
-        "(?<![\\w-])(?P<sign>[+-]?)(?P<word>two|three|four|five|six|seven|eight|nine|ten)fold(?![\\w-])",
-        text,
-        re.I,
-    ):
-        prefix = text[max(0, match.start() - 40) : match.start()]
-        negative = re.search("\\b(?:minus|negative)\\s+$", prefix, re.I)
-        sign = "-" if negative else match["sign"]
-        yield int(sign + str(_exact_ENGLISH_COUNTS[match["word"].lower()]))
+def _exact_word_ratio_value(match):
+    prefix = match.string[max(0, match.start() - 40) : match.start()]
+    negative = re.search("\\b(?:minus|negative)\\s+$", prefix, re.I)
+    sign = "-" if negative else match["sign"]
+    return int(sign + str(_exact_ENGLISH_COUNTS[match["word"].lower()]))
+
+
+def _exact_normalized_ratios(text):
+    """Keep the comparison context so the normal metric and direction checks apply."""
+    text = _exact_WORD_RATIO.sub(lambda m: f"{_exact_word_ratio_value(m)}x", text)
+    return re.sub(f"(?<=\\d)[ \\t]+{_exact_TIMES_RATIO}", "x", text, flags=re.I)
 
 
 def _exact_numbers(value):
@@ -898,7 +906,10 @@ def _exact_numbers(value):
     )
     text = re.sub("(?<=\\d)[-–—](?=\\d)", " ", text)
     text = re.sub("(?<=[A-Za-z0-9_])-(?=\\d+(?:\\.\\d+)?[MBT]\\b)", " ", text)
-    words = {_exact_canonical_number(str(n)) for n in _exact_word_multipliers(text)}
+    words = {
+        _exact_canonical_number(str(_exact_word_ratio_value(m)))
+        for m in _exact_WORD_RATIO.finditer(text)
+    }
     for match in re.finditer(
         "\\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)\\b", text, re.I
     ):
@@ -936,10 +947,15 @@ def _exact_numbers(value):
 
 _quantity_VALUE = "[+-]?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?"
 _quantity_LATEX_MULTIPLIER = "(?:\\$[ \\t]*)?\\\\+times(?:[ \\t]*\\$)?"
-_quantity_DEVICE_COUNT_UNIT = "(?:[张块颗枚台个]\\s*)?(?:显卡|加速卡|卡|设备|(?:local\\s+)?(?:GPUs?|NPUs?|TPUs?|devices?|(?:graphics\\s+)?cards?))"
+_quantity_ACCELERATOR_MODEL = "(?:(?:GB|[ABHLV])\\d{2,3}S?|MI\\d{3}[A-Za-z]{0,2}|RTX[ \\t-]*(?:PRO[ \\t-]+)?\\d{4}[A-Za-z]*|910[BC])"
+_quantity_NAMED_ACCELERATOR = f"(?:(?:NVIDIA|AMD|Ascend|昇腾)[ \\t]*)?{_quantity_ACCELERATOR_MODEL}"
+_quantity_DEVICE_SUFFIX = (
+    "(?:显卡|加速卡|卡|设备|GPUs?|NPUs?|TPUs?|devices?|(?:graphics\\s+)?cards?)"
+)
+_quantity_DEVICE_COUNT_UNIT = f"(?:(?:[张块颗枚台个][ \\t]*)?(?:local[ \\t]+)?(?:{_quantity_NAMED_ACCELERATOR}[ \\t]*)?{_quantity_DEVICE_SUFFIX}|[x×][ \\t]*{_quantity_NAMED_ACCELERATOR}(?:[ \\t]*{_quantity_DEVICE_SUFFIX})?)"
 _quantity_UNIT = f"tokens?\\s*/\\s*s|toks?\\s*/\\s*s|requests?\\s*/\\s*s|req\\s*/\\s*s|(?:词元|令牌|请求)\\s*/\\s*秒|[kmgt]i?b\\s*/\\s*s|milliseconds?|microseconds?|nanoseconds?|seconds?|secs?|[numμµ]?s|毫秒|微秒|纳秒|秒钟?|minutes?|mins?|hours?|hrs?|h|分钟|小时|钟头|{_quantity_DEVICE_COUNT_UNIT}|[kmgt]i?b|bytes?|%|％|倍|{_quantity_LATEX_MULTIPLIER}|[x×]|qps|rps"
 _quantity_NUMBER = re.compile(
-    f"(?<![a-zA-Z0-9_.])(?P<value>{_quantity_VALUE})[\\s\\u200b\\u2060]*(?P<unit>{_quantity_UNIT})(?![a-zA-Z0-9_])|(?<![a-zA-Z0-9_.])(?P<bare>{_quantity_VALUE})(?![a-zA-Z0-9_.])",
+    f"(?<![a-zA-Z0-9_.])(?P<model>{_quantity_NAMED_ACCELERATOR})(?![a-zA-Z0-9_])|(?<![a-zA-Z0-9_.])(?P<value>{_quantity_VALUE})[\\s\\u200b\\u2060]*(?P<unit>{_quantity_UNIT})(?![a-zA-Z0-9_])|(?<![a-zA-Z0-9_.])(?P<bare>{_quantity_VALUE})(?![a-zA-Z0-9_.])",
     re.I,
 )
 _quantity_TIME_RUNS = re.compile(
@@ -1038,6 +1054,8 @@ def _quantity_extract_numbers(text):
     """Extract decimal/scientific numbers, %, x, time, devices, rates and byte units."""
     result = []
     for match in _quantity_NUMBER.finditer(text.replace("−", "-")):
+        if match["model"]:
+            continue
         literal = (match.group("value") or match.group("bare")).replace(",", "")
         value = Decimal(literal)
         result.append(
@@ -2029,7 +2047,7 @@ _claim_DECLINE_PERCENT = re.compile(
     f"(?:下降|降低|减少|缩短|回落|降)(?:了)?\\s*(?:大约|约|近)?\\s*(?P<amount>{_claim_PAIR_VALUE})\\s*[%％]"
 )
 _claim_DEVICE = re.compile(
-    f"(?<![A-Za-z0-9_.-])(?:{_device_ARCHITECTURE_NAME.pattern}|(?:GB|[ABHL])\\d{{2,3}}|RTX[ \\t]+(?:PRO[ \\t]+)?\\d{{4}}[A-Za-z]*)(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_])",
+    f"(?:(?<![A-Za-z0-9_.-])|(?<=\\d[x-])|(?<=Ascend))(?:{_device_ARCHITECTURE_NAME.pattern}|{_quantity_ACCELERATOR_MODEL})(?:(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_])|(?=[GNT]PUs?(?![A-Za-z0-9_])))",
     re.I,
 )
 
@@ -2072,6 +2090,15 @@ def _claim_byte_quantities(text):
 def _claim_display_quantity_text(text):
     text = re.sub(
         "第\\s*[零〇一二两三四五六七八九十百\\d]+\\s*(?:章|节|步|项|条|段|次|轮|个|行)", "", text
+    )
+    text = re.sub(
+        f"(?<=\\d)[ \\t]*[x×][ \\t]*{_quantity_NAMED_ACCELERATOR}(?![A-Za-z0-9_])",
+        " 卡 ",
+        text,
+        flags=re.I,
+    )
+    text = re.sub(
+        f"(?<![A-Za-z0-9_.-]){_quantity_NAMED_ACCELERATOR}(?![A-Za-z0-9_-])", " ", text, flags=re.I
     )
     digits = dict(zip("零〇一二两三四五六七八九", "001223456789", strict=True))
 
@@ -2151,6 +2178,23 @@ def _claim_display_quantity_text(text):
         + "%",
         text,
     )
+
+    def duration(match):
+        def seconds(value):
+            return value if value.isdigit() else chinese(value)
+
+        minutes = seconds(match["minutes"])
+        remainder = seconds(match["seconds"]) if match["seconds"] else "30"
+        if minutes is None or remainder is None:
+            return match[0]
+        return f"{int(minutes) * 60 + int(remainder)}秒"
+
+    clock_part = "(?:\\d+|[零〇一二两三四五六七八九十百千万亿]+)"
+    text = re.sub(
+        f"(?<![数几上第.\\d])(?P<minutes>{clock_part})\\s*分(?:钟)?\\s*(?:(?P<seconds>{clock_part})\\s*秒钟?|半钟?)",
+        duration,
+        text,
+    )
     text = re.sub(
         f"(?<![数几上负零〇一二两三四五六七八九十百千万亿点])(?P<sign>负?)(?P<number>[零〇一二两三四五六七八九十百千万亿点]+)\\s*(?P<unit>{_quantity_DEVICE_COUNT_UNIT}|[毫微纳]?秒钟?|分钟|小时|钟头|倍|成|[%％]|台|个|次|词元|令牌|请求|[千兆吉太]字节)",
         quantity,
@@ -2221,7 +2265,7 @@ def _claim_display_quantity_matches(number, raw, *, decline=False, approximate=F
         scale = _quantity_canonical(replace(number, value=Decimal(1)))[1]
         value = base / scale
         source_quantum *= _quantity_canonical(replace(raw, value=Decimal(1)))[1] / scale
-    if decline and number.value > 0:
+    if decline and number.value > 0 and (number.unit != "x"):
         value = abs(value)
     return value == number.value or (
         source_quantum < target_quantum
@@ -2232,12 +2276,6 @@ def _claim_display_quantity_matches(number, raw, *, decline=False, approximate=F
 
 def _claim_display_source_numbers(excerpts):
     """Read units declared next to a value, including runtime and log labels."""
-    excerpts = re.sub(
-        "(?<=\\d)[ \\t]+times(?=[ \\t]+(?:as|baseline|faster|slower|higher|lower)\\b)",
-        "x",
-        excerpts,
-        flags=re.I,
-    )
     excerpts = re.sub(
         f"(?m)\\((?P<unit>{_quantity_UNIT})\\):[ \\t]*(?P<amount>[+-]?{_claim_PAIR_VALUE})[ \\t]*\\r?$",
         "\\g<amount> \\g<unit>",
@@ -2263,17 +2301,58 @@ def _claim_display_source_numbers(excerpts):
     ]
 
 
+def _claim_ratio_supported(number, text, source, *, approximate):
+    interval = re.search("\\d\\s*[x×倍]?\\s*(?:[-–—~至到]|to)\\s*$", text[: number.start], re.I)
+    if not interval:
+        source = _exact_without_inexact_multipliers(source.replace("−", "-"), numeric=True)
+    source = _exact_normalized_ratios(_claim_display_quantity_text(source))
+    clause = re.split("[。，；;,\\n]", text[: number.start])[-1]
+    decrease = re.search("降|少|缩短|回落|变慢", clause)
+    increase = re.search("提升|提高|增长|增加|上升|加速|变快", clause)
+    conflict = False
+    for raw in _quantity_extract_numbers(source):
+        if raw.unit != "x" or not _claim_display_quantity_matches(
+            number, raw, approximate=approximate
+        ):
+            continue
+        after = source[raw.end :]
+        if (
+            not decrease
+            and re.match("\\s+(?:lower|slower|smaller|less)\\b", after, re.I)
+            or (increase and re.match("\\s+reductions?\\b", after, re.I))
+            or (
+                decrease
+                and re.match("\\s+(?:higher|larger|more|greater|increases?)\\b", after, re.I)
+            )
+        ):
+            conflict = True
+            continue
+        return True
+    return not conflict and _quantity_number_supported(number, text, [source], _EvidenceProfile())
+
+
+def _claim_device_keys(text):
+    return {
+        "device:" + re.sub("[ \\t-]", "", match[0].casefold())
+        for match in _claim_DEVICE.finditer(text)
+    }
+
+
+def _claim_devices_anchored(text, excerpts):
+    named = _claim_device_keys(text)
+    return not named or named <= _claim_device_keys(excerpts)
+
+
 def _claim_display_numbers_anchored(text, excerpts):
+    if not _claim_devices_anchored(text, excerpts):
+        return False
+    source = excerpts
+    text = re.sub("(?<=\\d)-(?=\\d+(?:\\.\\d+)?\\s*[x×倍])", "–", text)
     text, excerpts = (_claim_display_quantity_text(text), _claim_display_quantity_text(excerpts))
     if _claim_byte_quantities(text) - _claim_byte_quantities(excerpts):
         return False
     readings = _quantity_extract_numbers(text)
     reported = _claim_display_source_numbers(excerpts)
-    ratios = (
-        set(_exact_word_multipliers(_exact_without_inexact_multipliers(excerpts.replace("−", "-"))))
-        if any((n.unit == "x" for n in readings))
-        else set()
-    )
     required = set().union(*(_exact_numbers(n.raw) for n in readings))
     required.update(
         (
@@ -2316,20 +2395,19 @@ def _claim_display_numbers_anchored(text, excerpts):
         clause = re.split("[。；;\\n]", text[: number.start])[-1]
         decline = bool(re.search("下降|降低|减少|缩短|回落|降|少|差", clause))
         approximate = bool(re.search("(?:约|大约|近)\\s*$", clause))
-        if (
-            any(
-                (
-                    _claim_display_quantity_matches(
-                        number, raw, decline=decline, approximate=approximate
-                    )
-                    for raw in reported
+        if dimension == "x":
+            if not _claim_ratio_supported(number, text, source, approximate=approximate):
+                return False
+            missing.difference_update(tokens)
+        elif any(
+            (
+                _claim_display_quantity_matches(
+                    number, raw, decline=decline, approximate=approximate
                 )
+                for raw in reported
             )
-            or (dimension == "x" and number.value in ratios)
-            or (
-                measured
-                and _quantity_number_supported(number, text, [excerpts], _EvidenceProfile())
-            )
+        ) or (
+            measured and _quantity_number_supported(number, text, [excerpts], _EvidenceProfile())
         ):
             missing.difference_update(tokens)
         elif check_unit:
@@ -2352,8 +2430,7 @@ def _claim_validate_display_evidence(text, citations, sources):
     excerpts = "\n".join(
         (sources[sid] for sid in dict.fromkeys((r["source_id"] for r in citations)))
     )
-    devices = {match[0].casefold() for match in _claim_DEVICE.finditer(excerpts)}
-    if any((match[0].casefold() not in devices for match in _claim_DEVICE.finditer(text))):
+    if not _claim_devices_anchored(text, excerpts):
         raise _claim_ReaderReviewProtocol("fact_conflict")
     if not _claim_display_numbers_anchored(text, excerpts):
         raise _claim_ReaderReviewProtocol("number_mismatch")
@@ -3796,6 +3873,13 @@ def _paper_time(value):
     return moment.astimezone(timezone(timedelta(hours=8)))
 
 
+def _submission_id_matches(event_id, record_id, identity, occurred):
+    if event_id == identity:
+        return True
+    prefix = f"{record_id}:first_submission:"
+    return event_id.startswith(prefix) and _paper_time(event_id[len(prefix) :]) == occurred
+
+
 def legacy_paper_failure_scope(records, cards, events, failures, *, date_basis=None, day=None):
     archive, native = ({}, {})
     for record in records:
@@ -3849,21 +3933,28 @@ def legacy_paper_failure_scope(records, cards, events, failures, *, date_basis=N
     missing = set(archive) - set(native)
     if not missing <= set(failed):
         raise ValueError("legacy_paper_missing_decision_or_failure")
-    by_version, occurrences = ({}, {})
+    by_paper = {}
     for event in events:
         if event.get("source_type") == "arxiv":
-            key = f"arxiv:{event.get('arxiv_id')}@{event.get('version')}"
-            by_version.setdefault(key, []).append(event)
             event_id = event.get("event_id")
-            occurrences[event_id] = occurrences.get(event_id, 0) + 1
+            claimed = (
+                re.match("arxiv:([^:@]+)(?:@|:)", event_id) if isinstance(event_id, str) else None
+            )
+            identifiers = {event.get("arxiv_id")}
+            if claimed:
+                identifiers.add(claimed[1])
+            for identifier in identifiers:
+                by_paper.setdefault(identifier, []).append(event)
     for identity in missing:
         record = archive[identity]
         metadata = record["metadata"]
-        evidence = by_version.get(identity, [])
+        evidence = by_paper.get(metadata["identifier"], [])
         if (
             len(evidence) != 1
-            or not evidence[0].get("event_id")
-            or occurrences[evidence[0]["event_id"]] != 1
+            or evidence[0].get("arxiv_id") != metadata["identifier"]
+            or evidence[0].get("version") != metadata["version"]
+            or (not isinstance(evidence[0].get("event_id"), str))
+            or (not evidence[0].get("event_id"))
         ):
             raise ValueError("legacy_paper_failure_event_missing_or_duplicate")
         event = evidence[0]
@@ -3895,6 +3986,9 @@ def legacy_paper_failure_scope(records, cards, events, failures, *, date_basis=N
                 and atom == url
                 and (event.get("event_type") == "first_submission")
                 and (occurred == _paper_time(metadata.get("published")))
+                and _submission_id_matches(
+                    event["event_id"], record["record_id"], identity, occurred
+                )
             )
         else:
             raise ValueError("legacy_paper_failure_date_basis")

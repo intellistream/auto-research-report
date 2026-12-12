@@ -11,9 +11,9 @@ from pydantic import Field, StrictBool
 
 from sage_vllm_daily.agents.research import (
     _canonical_chinese_quantity,
+    _normalized_ratios,
     _numbers,
     _without_inexact_multipliers,
-    _word_multipliers,
     exact_citation_quote,
 )
 from sage_vllm_daily.contracts.base import Contract, NonEmptyText
@@ -62,8 +62,10 @@ from sage_vllm_daily.editorial.measurement_provenance import BEFORE_FINAL_REWORK
 from sage_vllm_daily.operators.search.screen_input import measurement_comparisons
 from sage_vllm_daily.review.profile import ReportProfile
 from sage_vllm_daily.review.rules import (
+    _ACCELERATOR_MODEL,
     _CARDINALS,
     _DEVICE_COUNT_UNIT,
+    _NAMED_ACCELERATOR,
     _canonical,
     _has_condition,
     _number_supported,
@@ -271,8 +273,8 @@ _ENUMERATED_RESULT = re.compile(
 )
 _BENCHMARK_CONDITIONS = {"并发": "concurrency", "批量": "batch size"}
 _DEVICE = re.compile(
-    rf"(?<![A-Za-z0-9_.-])(?:{_ARCHITECTURE_NAME.pattern}|(?:GB|[ABHL])\d{{2,3}}|RTX[ \t]+(?:PRO[ \t]+)?\d{{4}}[A-Za-z]*)"
-    r"(?![A-Za-z0-9_-]|\.[A-Za-z0-9_])",
+    rf"(?:(?<![A-Za-z0-9_.-])|(?<=\d[x-])|(?<=Ascend))(?:{_ARCHITECTURE_NAME.pattern}|{_ACCELERATOR_MODEL})"
+    r"(?:(?![A-Za-z0-9_-]|\.[A-Za-z0-9_])|(?=[GNT]PUs?(?![A-Za-z0-9_])))",
     re.I,
 )
 _TEST_SCOPE_HEADER = re.compile(
@@ -524,7 +526,7 @@ def _unanchored_fact_numbers(fact, excerpts):
 
 
 def _fact_numbers_anchored(fact, excerpts):
-    return not _unanchored_fact_numbers(fact, excerpts)
+    return _devices_anchored(fact, excerpts) and not _unanchored_fact_numbers(fact, excerpts)
 
 
 def _byte_quantities(text):
@@ -547,6 +549,17 @@ def _display_quantity_text(text):
     # Section/step labels identify prose, not measurements, in either notation.
     text = re.sub(
         r"第\s*[零〇一二两三四五六七八九十百\d]+\s*(?:章|节|步|项|条|段|次|轮|个|行)", "", text
+    )
+    # Check hardware on the original citation. Keep model digits out of both
+    # the generic number set and byte/count scaling (notably Ascend 910B).
+    text = re.sub(
+        rf"(?<=\d)[ \t]*[x×][ \t]*{_NAMED_ACCELERATOR}(?![A-Za-z0-9_])",
+        " 卡 ",
+        text,
+        flags=re.I,
+    )
+    text = re.sub(
+        rf"(?<![A-Za-z0-9_.-]){_NAMED_ACCELERATOR}(?![A-Za-z0-9_-])", " ", text, flags=re.I
     )
     digits = dict(zip("零〇一二两三四五六七八九", "001223456789", strict=True))
 
@@ -627,6 +640,24 @@ def _display_quantity_text(text):
         text,
     )
 
+    def duration(match):
+        def seconds(value):
+            return value if value.isdigit() else chinese(value)
+
+        minutes = seconds(match["minutes"])
+        remainder = seconds(match["seconds"]) if match["seconds"] else "30"
+        if minutes is None or remainder is None:
+            return match[0]
+        return f"{int(minutes) * 60 + int(remainder)}秒"
+
+    clock_part = r"(?:\d+|[零〇一二两三四五六七八九十百千万亿]+)"
+    text = re.sub(
+        rf"(?<![数几上第.\d])(?P<minutes>{clock_part})\s*分(?:钟)?\s*"
+        rf"(?:(?P<seconds>{clock_part})\s*秒钟?|半钟?)",
+        duration,
+        text,
+    )
+
     text = re.sub(
         r"(?<![数几上负零〇一二两三四五六七八九十百千万亿点])(?P<sign>负?)(?P<number>[零〇一二两三四五六七八九十百千万亿点]+)\s*"
         rf"(?P<unit>{_DEVICE_COUNT_UNIT}|[毫微纳]?秒钟?|分钟|小时|钟头|倍|成|[%％]|台|个|次|词元|令牌|请求|[千兆吉太]字节)",
@@ -701,7 +732,7 @@ def _display_quantity_matches(number, raw, *, decline=False, approximate=False):
         scale = _canonical(replace(number, value=Decimal(1)))[1]
         value = base / scale
         source_quantum *= _canonical(replace(raw, value=Decimal(1)))[1] / scale
-    if decline and number.value > 0:
+    if decline and number.value > 0 and number.unit != "x":
         value = abs(value)
     return value == number.value or (
         source_quantum < target_quantum
@@ -712,12 +743,6 @@ def _display_quantity_matches(number, raw, *, decline=False, approximate=False):
 
 def _display_source_numbers(excerpts):
     """Read units declared next to a value, including runtime and log labels."""
-    excerpts = re.sub(
-        r"(?<=\d)[ \t]+times(?=[ \t]+(?:as|baseline|faster|slower|higher|lower)\b)",
-        "x",
-        excerpts,
-        flags=re.I,
-    )
     excerpts = re.sub(
         rf"(?m)\((?P<unit>{_MEASUREMENT_UNIT})\):[ \t]*(?P<amount>[+-]?{_PAIR_VALUE})[ \t]*\r?$",
         r"\g<amount> \g<unit>",
@@ -746,17 +771,60 @@ def _display_source_numbers(excerpts):
     ]
 
 
+def _ratio_supported(number, text, source, *, approximate):
+    # Mask bounds before normalizing hyphens. A reader may repeat a range,
+    # but cannot turn either endpoint into an exact standalone claim.
+    interval = re.search(r"\d\s*[x×倍]?\s*(?:[-–—~至到]|to)\s*$", text[: number.start], re.I)
+    if not interval:
+        source = _without_inexact_multipliers(source.replace("−", "-"), numeric=True)
+    source = _normalized_ratios(_display_quantity_text(source))
+    # Multiple metrics can share one sentence. Compare the individual ratio
+    # and its own comparative, not the first metric label in the sentence.
+    clause = re.split(r"[。，；;,\n]", text[: number.start])[-1]
+    decrease = re.search(r"降|少|缩短|回落|变慢", clause)
+    increase = re.search(r"提升|提高|增长|增加|上升|加速|变快", clause)
+    conflict = False
+    for raw in extract_numbers(source):
+        if raw.unit != "x" or not _display_quantity_matches(number, raw, approximate=approximate):
+            continue
+        after = source[raw.end :]
+        if (
+            not decrease
+            and re.match(r"\s+(?:lower|slower|smaller|less)\b", after, re.I)
+            or increase
+            and re.match(r"\s+reductions?\b", after, re.I)
+            or decrease
+            and re.match(r"\s+(?:higher|larger|more|greater|increases?)\b", after, re.I)
+        ):
+            conflict = True
+            continue
+        return True
+    # Keep derived ratios from exact before/after pairs, without letting the
+    # fallback reinterpret a rejected literal comparison.
+    return not conflict and _number_supported(number, text, [source], ReportProfile())
+
+
+def _device_keys(text):
+    return {
+        "device:" + re.sub(r"[ \t-]", "", match[0].casefold()) for match in _DEVICE.finditer(text)
+    }
+
+
+def _devices_anchored(text, excerpts):
+    named = _device_keys(text)
+    return not named or named <= _device_keys(excerpts)
+
+
 def _display_numbers_anchored(text, excerpts):
+    if not _devices_anchored(text, excerpts):
+        return False
+    source = excerpts
+    text = re.sub(r"(?<=\d)-(?=\d+(?:\.\d+)?\s*[x×倍])", "–", text)
     text, excerpts = _display_quantity_text(text), _display_quantity_text(excerpts)
     if _byte_quantities(text) - _byte_quantities(excerpts):
         return False
     readings = extract_numbers(text)
     reported = _display_source_numbers(excerpts)
-    ratios = (
-        set(_word_multipliers(_without_inexact_multipliers(excerpts.replace("−", "-"))))
-        if any(n.unit == "x" for n in readings)
-        else set()
-    )
     # Digits in identifiers (PP1, Qwen3, FP8) and conceptual prose counts
     # (两次提交) are not measured quantities. Hardware is checked separately.
     required = set().union(*(_numbers(n.raw) for n in readings))
@@ -791,14 +859,14 @@ def _display_numbers_anchored(text, excerpts):
         clause = re.split(r"[。；;\n]", text[: number.start])[-1]
         decline = bool(re.search(r"下降|降低|减少|缩短|回落|降|少|差", clause))
         approximate = bool(re.search(r"(?:约|大约|近)\s*$", clause))
-        if (
-            any(
-                _display_quantity_matches(number, raw, decline=decline, approximate=approximate)
-                for raw in reported
-            )
-            or (dimension == "x" and number.value in ratios)
-            or (measured and _number_supported(number, text, [excerpts], ReportProfile()))
-        ):
+        if dimension == "x":
+            if not _ratio_supported(number, text, source, approximate=approximate):
+                return False
+            missing.difference_update(tokens)
+        elif any(
+            _display_quantity_matches(number, raw, decline=decline, approximate=approximate)
+            for raw in reported
+        ) or (measured and _number_supported(number, text, [excerpts], ReportProfile())):
             missing.difference_update(tokens)
         elif check_unit:
             return False
@@ -820,8 +888,7 @@ def _validate_display_evidence(text, citations, sources):
     if not citations or not all(_source_anchor_is_valid(ref, sources) for ref in citations):
         raise ReaderReviewProtocol("evidence_gap")
     excerpts = "\n".join(sources[sid] for sid in dict.fromkeys(r["source_id"] for r in citations))
-    devices = {match[0].casefold() for match in _DEVICE.finditer(excerpts)}
-    if any(match[0].casefold() not in devices for match in _DEVICE.finditer(text)):
+    if not _devices_anchored(text, excerpts):
         raise ReaderReviewProtocol("fact_conflict")
     if not _display_numbers_anchored(text, excerpts):
         raise ReaderReviewProtocol("number_mismatch")
@@ -861,7 +928,9 @@ def _citation_repair_hints(missing, fact, catalog, *, limit=5):
     candidates = []
     for index, (ref, locator) in enumerate(catalog.items()):
         quote = _display_quantity_text(locator["quote"])
-        covered = missing.intersection(_numbers(quote) | _byte_quantities(quote))
+        covered = missing.intersection(
+            _numbers(quote) | _byte_quantities(quote) | _device_keys(locator["quote"])
+        )
         if covered:
             words = set(re.findall(r"[a-z][a-z0-9_-]*", locator["quote"].lower()))
             candidates.append((ref, covered, len(tokens & words), index))
@@ -877,13 +946,20 @@ def _citation_repair_hints(missing, fact, catalog, *, limit=5):
 
 
 def _diagnostic_numbers(values):
+    # The existing correction prompt displays identifier digits as hints.
+    # Match the full device identity first, never a bare count or another model.
+    labels = {
+        label
+        for key in values
+        for label in (re.findall(r"\d+", key) if key.startswith("device:") else [key])
+    }
     # The binder uses canonical identities (e.g. 8E+1). Show ordinary hardware
     # capacities as printed in papers, without expanding arbitrary exponents.
     return sorted(
         format(Decimal(value), "f")
         if re.fullmatch(r"-?\d(?:\.\d+)?E\+(?:[1-9]|1[0-2])", value)
         else value
-        for value in values
+        for value in labels
     )
 
 
@@ -900,7 +976,9 @@ def reader_evidence_number_gaps(reply, sources, *, catalog):
             refs = _bind_citations(fact.citations, catalog, groups)
         except ReaderReviewProtocol:
             continue
-        missing = _unanchored_fact_numbers(fact.fact, "\n".join(ref["quote"] for ref in refs))
+        excerpts = "\n".join(ref["quote"] for ref in refs)
+        missing = _unanchored_fact_numbers(fact.fact, excerpts)
+        missing.update(_device_keys(fact.fact) - _device_keys(excerpts))
         if missing:
             hints, unhinted = _citation_repair_hints(missing, fact.fact, catalog)
             gaps.append(

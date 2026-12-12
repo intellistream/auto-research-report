@@ -19,9 +19,15 @@ from sage_vllm_daily.schemas import EvidenceCard, EvidenceCardV2, ReviewIssue, c
 
 _VALUE = r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?"
 _LATEX_MULTIPLIER = r"(?:\$[ \t]*)?\\+times(?:[ \t]*\$)?"
+_ACCELERATOR_MODEL = (
+    r"(?:(?:GB|[ABHLV])\d{2,3}S?|MI\d{3}[A-Za-z]{0,2}|"
+    r"RTX[ \t-]*(?:PRO[ \t-]+)?\d{4}[A-Za-z]*|910[BC])"
+)
+_NAMED_ACCELERATOR = rf"(?:(?:NVIDIA|AMD|Ascend|昇腾)[ \t]*)?{_ACCELERATOR_MODEL}"
+_DEVICE_SUFFIX = r"(?:显卡|加速卡|卡|设备|GPUs?|NPUs?|TPUs?|devices?|(?:graphics\s+)?cards?)"
 _DEVICE_COUNT_UNIT = (
-    r"(?:[张块颗枚台个]\s*)?(?:显卡|加速卡|卡|设备|"
-    r"(?:local\s+)?(?:GPUs?|NPUs?|TPUs?|devices?|(?:graphics\s+)?cards?))"
+    rf"(?:(?:[张块颗枚台个][ \t]*)?(?:local[ \t]+)?(?:{_NAMED_ACCELERATOR}[ \t]*)?{_DEVICE_SUFFIX}"
+    rf"|[x×][ \t]*{_NAMED_ACCELERATOR}(?:[ \t]*{_DEVICE_SUFFIX})?)"
 )
 _UNIT = (
     r"tokens?\s*/\s*s|toks?\s*/\s*s|requests?\s*/\s*s|req\s*/\s*s|"
@@ -31,7 +37,8 @@ _UNIT = (
     rf"{_DEVICE_COUNT_UNIT}|[kmgt]i?b|bytes?|%|％|倍|{_LATEX_MULTIPLIER}|[x×]|qps|rps"
 )
 _NUMBER = re.compile(
-    rf"(?<![a-zA-Z0-9_.])(?P<value>{_VALUE})[\s\u200b\u2060]*(?P<unit>{_UNIT})(?![a-zA-Z0-9_])"
+    rf"(?<![a-zA-Z0-9_.])(?P<model>{_NAMED_ACCELERATOR})(?![a-zA-Z0-9_])"
+    rf"|(?<![a-zA-Z0-9_.])(?P<value>{_VALUE})[\s\u200b\u2060]*(?P<unit>{_UNIT})(?![a-zA-Z0-9_])"
     rf"|(?<![a-zA-Z0-9_.])(?P<bare>{_VALUE})(?![a-zA-Z0-9_.])",
     re.I,
 )
@@ -133,6 +140,8 @@ def extract_numbers(text: str) -> list[ExtractedNumber]:
     result = []
     # Unicode minus is a sign, not punctuation to discard. Same width keeps offsets.
     for match in _NUMBER.finditer(text.replace("−", "-")):
+        if match["model"]:
+            continue  # RTX 4090 and Ascend 910B are identifiers, not amounts.
         literal = (match.group("value") or match.group("bare")).replace(",", "")
         value = Decimal(literal)
         result.append(

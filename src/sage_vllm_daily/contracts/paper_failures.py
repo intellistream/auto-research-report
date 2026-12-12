@@ -77,6 +77,13 @@ def _paper_time(value):
     return moment.astimezone(timezone(timedelta(hours=8)))
 
 
+def _submission_id_matches(event_id, record_id, identity, occurred):
+    if event_id == identity:
+        return True
+    prefix = f"{record_id}:first_submission:"
+    return event_id.startswith(prefix) and _paper_time(event_id[len(prefix) :]) == occurred
+
+
 def legacy_paper_failure_scope(records, cards, events, failures, *, date_basis=None, day=None):
     archive, native = {}, {}
     for record in records:
@@ -130,21 +137,32 @@ def legacy_paper_failure_scope(records, cards, events, failures, *, date_basis=N
     missing = set(archive) - set(native)
     if not missing <= set(failed):
         raise ValueError("legacy_paper_missing_decision_or_failure")
-    by_version, occurrences = {}, {}
+    # A publication record seals one version. Selecting by version first
+    # would hide another row for the same paper under a different event ID.
+    by_paper = {}
     for event in events:
         if event.get("source_type") == "arxiv":
-            key = f"arxiv:{event.get('arxiv_id')}@{event.get('version')}"
-            by_version.setdefault(key, []).append(event)
             event_id = event.get("event_id")
-            occurrences[event_id] = occurrences.get(event_id, 0) + 1
+            # An extra event must not hide behind a different arxiv_id when
+            # its historical or native ID still claims the failed paper.
+            claimed = (
+                re.match(r"arxiv:([^:@]+)(?:@|:)", event_id) if isinstance(event_id, str) else None
+            )
+            identifiers = {event.get("arxiv_id")}
+            if claimed:
+                identifiers.add(claimed[1])
+            for identifier in identifiers:
+                by_paper.setdefault(identifier, []).append(event)
     for identity in missing:
         record = archive[identity]
         metadata = record["metadata"]
-        evidence = by_version.get(identity, [])
+        evidence = by_paper.get(metadata["identifier"], [])
         if (
             len(evidence) != 1
+            or evidence[0].get("arxiv_id") != metadata["identifier"]
+            or evidence[0].get("version") != metadata["version"]
+            or not isinstance(evidence[0].get("event_id"), str)
             or not evidence[0].get("event_id")
-            or occurrences[evidence[0]["event_id"]] != 1
         ):
             raise ValueError("legacy_paper_failure_event_missing_or_duplicate")
         event = evidence[0]
@@ -178,6 +196,9 @@ def legacy_paper_failure_scope(records, cards, events, failures, *, date_basis=N
                 and atom == url
                 and event.get("event_type") == "first_submission"
                 and occurred == _paper_time(metadata.get("published"))
+                and _submission_id_matches(
+                    event["event_id"], record["record_id"], identity, occurred
+                )
             )
         else:
             raise ValueError("legacy_paper_failure_date_basis")

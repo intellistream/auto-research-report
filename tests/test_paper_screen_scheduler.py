@@ -1,6 +1,7 @@
 """Synthetic scheduler boundaries only; no native paper decisions or model calls."""
 
 import copy
+import json
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -979,6 +980,9 @@ def test_bad_pending_evidence_is_blocked_before_any_launch(controller, monkeypat
     assert result["status"] == "review_blocked" and "retry_after" not in result
     assert f"run-once --date {DAY} --retry --paper-selection-checkpoint" in result["last_error"]
     assert controller.load()["days"][DAY]["last_error"] == result["last_error"]
+    if fault == "checksum":
+        assert "SHA-256" in result["last_error"] and "trusted archive" in result["last_error"]
+        assert "binding in state.json" not in result["last_error"]
 
 
 def test_null_pending_proof_does_not_block_another_due_day(controller, monkeypatch):
@@ -1110,6 +1114,70 @@ def resolved_normal(instance, monkeypatch):
         "automatic_attempts": 1,
     }
     return record, selection, archive
+
+
+@pytest.mark.parametrize("status", ["failed", "review_blocked"])
+@pytest.mark.parametrize("fault", ["absent", "null", "not_dict", "missing_status", "missing_path"])
+def test_cli_cannot_substitute_a_path_for_the_original_pending_proof(
+    controller, monkeypatch, capsys, status, fault
+):
+    record, resolved, _ = resolved_normal(controller, monkeypatch)
+    controller.config = replace(controller.config, arxiv_inference=True)
+    original = copy.deepcopy(record["paper_selection"])
+    record.update(
+        status=status,
+        last_exit_code=2,
+        source_qa="pending",
+        command=["python", "entrypoint.py", "run", "--paper-high-value-screen"],
+        attempts=[
+            dict(
+                paper_selection_output=original["path"],
+                paper_selection_sha256=original["sha256"],
+                paper_selection_status="pending",
+                returncode=2,
+            )
+        ],
+    )
+    if fault == "absent":
+        record.pop("paper_selection")
+    elif fault in {"null", "not_dict"}:
+        record["paper_selection"] = None if fault == "null" else ["pending"]
+    else:
+        record["paper_selection"].pop(fault.removeprefix("missing_"))
+    save_retained(controller, record)
+    monkeypatch.setattr(scheduler.Config, "load", staticmethod(lambda path: controller.config))
+    monkeypatch.setattr(scheduler, "utcnow", lambda: NOW + timedelta(seconds=905))
+    calls = fake_worker(controller, monkeypatch)
+    # main creates its own Scheduler. Simulate a worker that remains alive after dispatch.
+    monkeypatch.setattr(scheduler, "process_alive", lambda pid, identity: pid == 12345)
+    args = ["--config", str(controller.root / "config"), "run-once", "--date", DAY, "--retry"]
+    capsys.readouterr()
+    assert scheduler.main(args) == 1
+    blocked = json.loads(capsys.readouterr().out)
+    assert blocked["status"] == "review_blocked" and not calls
+    hint = blocked["last_error"]
+    assert f"paper_selection binding in state.json for {DAY}" in hint
+    assert "--paper-selection-checkpoint alone cannot replace it" in hint
+    assert "trusted historical backup or sealed archive" in hint
+    assert "keep this day blocked" in hint
+    assert f"run-once --date {DAY} --retry --paper-selection-checkpoint <verified-path>" in hint
+    for replacement in (original["path"], str(resolved)):
+        assert scheduler.main([*args, "--paper-selection-checkpoint", replacement]) == 2
+        error = json.loads(capsys.readouterr().err)
+        assert error["status"] == "configuration_or_state_error" and error["error"] == hint
+        assert not calls
+    saved = controller.load()
+    assert saved["days"][DAY].get("paper_selection") == record.get("paper_selection")
+    saved["days"][DAY]["paper_selection"] = original
+    controller.save(saved)
+    assert scheduler.main([*args, "--paper-selection-checkpoint", str(resolved)]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "running" and len(calls) == 1
+    job = scheduler.read_json(Path(result["job_file"]))
+    assert job["paper_selection_pending_proof"] == original
+    assert job["paper_selection_checkpoint"] == str(resolved)
+    assert job["paper_selection_sha256"] == scheduler.digest(resolved)
+    assert "--collection" in job["command"] and "--collect" not in job["command"]
 
 
 @pytest.mark.parametrize(

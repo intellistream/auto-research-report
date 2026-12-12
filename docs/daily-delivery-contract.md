@@ -36,3 +36,22 @@
 公开导入验收始终拒绝内部部分稿。调度收尾可单独校验并保留有效完整内部稿，进入 `review_blocked`，不自动重跑；缺进程退出回执时明确记录缺失，不能推定退出码。旧版分析前 pending 停机只在验证原档继承关系后自动携带原检查点和摘要续跑，无法验证则转人工处理并给出带日期的显式恢复命令。
 
 旧 `state.json` 即使没有 `legacy_pending_reuse` 标记，也按原命令、attempt 的选稿记录、原 pending 证明及真实封存文件/SHA 核实继承。允许恢复的实际 job 同时携带 `--paper-selection-checkpoint` 与 `--paper-selection-sha256`。旧 `review_blocked` 记录继续等待带日期的人工 retry；不会因读取旧格式而自动改成到期重跑。
+
+## 未筛论文失败证明的迁移
+
+这一步只适用于没有选稿档且需要说明论文失败归属的检查点。**普通旧读者稿缺少 `assessment` 不受此迁移限制**，仍按内容与事实回执规则检查。
+
+先打开 `legacy-paper-failure-scope.json`。早期简版和现版都标记为 `legacy-paper-failure-scope/1`，须按实际字段判断。现版至少要能核对以下三组证据。
+
+| 证据 | 最低要求 |
+| --- | --- |
+| 采集与日期 | `collection_manifest_sha256` 与原采集清单、读者来源记录及存在的工程清单相符。`date_basis` 取自原请求，值为 `announcement` 或 `first_submission`。原采集清单及响应散列须能追溯到原始列表和定版摘要。 |
+| 逐篇身份与摘要 | `records` 保留 `source_type`、`record_id`、`title`、原摘要正文的 `abstract_sha256`，以及 `metadata` 中的 `identifier`、`version`、`atom_id`、`published`、`announcement_date`。公告日用同日公告列表与固定版本摘要核验，Atom 可为空。首次提交须有同版 Atom 链接和相符的首次提交时刻。 |
+| 归属集合 | `archive_paper_ids` 与运行清单的 `legacy_archive_paper_ids` 一致。`unscreened_failed_item_ids` 和 `selected_failed_item_ids` 可由原生卡、原始事件及失败台账逐项复算。 |
+
+简版通常只有标题、版本和链接等身份信息，缺少日期口径或逐篇摘要散列。仅凭旧身份无法证明失败事件确属当天的同一份原文，所以拒绝直接免模型续装。**已经封存完整六件套的旧稿即使缺进程退出回执，也保留产物路径并进入 `review_blocked`，不自动重跑，不允许公开导入。** 缺回执时不推测退出码。真正中断、缺文件或文件校验失败仍走中断处理。
+
+1. 保留原稿和状态文件。按日期找到可信的完整采集归档，验证清单、原始响应散列、日期口径和定版摘要，再核对同版成功卡、事件及失败台账。缺可信材料时保持人工阻断，不能手填证明或只改版本号。
+2. 证据齐全后，在新输出目录用原采集归档和原始输入重新生成并封存完整证明。重建可能重新调用模型并产生费用，先由操作员核实预算和授权。核验新稿的失败归属、清单和内部验收结果后，再用新检查点免模型续装。保留原档供对照。
+
+另有一种停机发生在分析前初筛仍为 pending 时。如果当天 `state.json` 中原始 `paper_selection` 证明缺失或损坏，单独指定检查点路径无法恢复该绑定。先从可信历史备份或封存档核验并恢复原始证明，核对原命令、尝试记录、路径与 SHA-256。无可信备份则保持人工阻断，不自动重跑。确认原始绑定与后继档的继承关系后，才执行 `run-once --date <day> --retry --paper-selection-checkpoint <verified-path>`。

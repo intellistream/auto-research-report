@@ -26,12 +26,14 @@ MODULES = {
     "claim": "daily_report/reader_delivery.py",
 }
 IMPORTS = {
+    ("claim", "_ACCELERATOR_MODEL"): ("quantity", "_ACCELERATOR_MODEL"),
+    ("claim", "_NAMED_ACCELERATOR"): ("quantity", "_NAMED_ACCELERATOR"),
     ("claim", "_DEVICE_COUNT_UNIT"): ("quantity", "_DEVICE_COUNT_UNIT"),
     ("claim", "_MEASUREMENT_UNIT"): ("quantity", "_UNIT"),
     ("claim", "_RUNTIME_DECLARATION"): ("runtime", "_DECLARATION"),
     ("claim", "_CARDINALS"): ("quantity", "_CARDINALS"),
     ("claim", "_numbers"): ("exact", "_numbers"),
-    ("claim", "_word_multipliers"): ("exact", "_word_multipliers"),
+    ("claim", "_normalized_ratios"): ("exact", "_normalized_ratios"),
     ("claim", "_without_inexact_multipliers"): ("exact", "_without_inexact_multipliers"),
     ("claim", "extract_numbers"): ("quantity", "extract_numbers"),
     ("claim", "_rounded"): ("quantity", "_rounded"),

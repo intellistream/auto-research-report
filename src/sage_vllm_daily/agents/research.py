@@ -318,11 +318,23 @@ def _chinese_quantity(match, text):
     return _canonical_chinese_quantity(match["sign"], match["number"])
 
 
-def _without_inexact_multipliers(text):
+_TIMES_RATIO = (
+    r"times(?=[ \t]+(?:as[ \t]+[a-z-]+[ \t]+as|baseline|"
+    r"(?:faster|higher|larger|more|greater|lower|slower|less|smaller)(?:[ \t]+than|(?=[.,;!?\n]|$)))\b)"
+)
+_WORD_RATIO = re.compile(
+    r"(?<![\w-])(?P<sign>[+-]?)(?P<word>two|three|four|five|six|seven|eight|nine|ten)"
+    rf"(?:-?fold(?![\w-])|[ \t]+{_TIMES_RATIO})",
+    re.I,
+)
+
+
+def _without_inexact_multipliers(text, *, numeric=False):
     """Mask bounded multipliers before extracting either endpoint as an exact count."""
     word = r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)"
     value = rf"[+-]?(?:{word}|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)"
-    endpoint = rf"{value}(?:[ \t]*-?[ \t]*fold)?"
+    suffix = r"(?:-?[ \t]*fold|times\b" + (r"|(?<![a-z])[x×]" if numeric else "") + ")"
+    endpoint = rf"{value}(?:[ \t]*{suffix})?"
     # 'and' is a range connector only after 'between'. Ordinary parallel
     # readings such as 'threefold and tenfold reductions' are both exact.
     ranges = (
@@ -331,7 +343,7 @@ def _without_inexact_multipliers(text):
     )
     text = re.sub(
         rf"(?:{ranges})(?![\w-])",
-        lambda m: " " * len(m[0]) if re.search(r"fold\b", m[0], re.I) else m[0],
+        lambda m: " " * len(m[0]) if re.search(suffix, m[0], re.I) else m[0],
         text,
         flags=re.I,
     )
@@ -341,7 +353,7 @@ def _without_inexact_multipliers(text):
         r"|between|from|up\s+to|at\s+most|at\s+least|more\s+than|less\s+than"
     )
     return re.sub(
-        rf"\b(?:{qualifier})\s+(?:a\s+)?{value}[ \t]*-?[ \t]*fold(?![\w-])",
+        rf"\b(?:{qualifier})\s+(?:a\s+)?(?:minus\s+|negative\s+)?{value}[ \t]*{suffix}(?![\w-])",
         lambda m: " " * len(m[0]),
         text,
         flags=re.I,
@@ -353,17 +365,17 @@ _ENGLISH_COUNTS = dict(
 )
 
 
-def _word_multipliers(text):
-    """Read standalone signed ratios after masking inexact multipliers."""
-    for match in re.finditer(
-        r"(?<![\w-])(?P<sign>[+-]?)(?P<word>two|three|four|five|six|seven|eight|nine|ten)fold(?![\w-])",
-        text,
-        re.I,
-    ):
-        prefix = text[max(0, match.start() - 40) : match.start()]
-        negative = re.search(r"\b(?:minus|negative)\s+$", prefix, re.I)
-        sign = "-" if negative else match["sign"]
-        yield int(sign + str(_ENGLISH_COUNTS[match["word"].lower()]))
+def _word_ratio_value(match):
+    prefix = match.string[max(0, match.start() - 40) : match.start()]
+    negative = re.search(r"\b(?:minus|negative)\s+$", prefix, re.I)
+    sign = "-" if negative else match["sign"]
+    return int(sign + str(_ENGLISH_COUNTS[match["word"].lower()]))
+
+
+def _normalized_ratios(text):
+    """Keep the comparison context so the normal metric and direction checks apply."""
+    text = _WORD_RATIO.sub(lambda m: f"{_word_ratio_value(m)}x", text)
+    return re.sub(rf"(?<=\d)[ \t]+{_TIMES_RATIO}", "x", text, flags=re.I)
 
 
 def _numbers(value: JsonValue) -> set[str]:
@@ -402,7 +414,7 @@ def _numbers(value: JsonValue) -> set[str]:
     # A parameter-size suffix belongs to a model identifier: OPT-66B and 66B
     # denote the same size. A standalone -66B or -66% keeps its measured sign.
     text = re.sub(r"(?<=[A-Za-z0-9_])-(?=\d+(?:\.\d+)?[MBT]\b)", " ", text)
-    words = {_canonical_number(str(n)) for n in _word_multipliers(text)}
+    words = {_canonical_number(str(_word_ratio_value(m))) for m in _WORD_RATIO.finditer(text)}
     for match in re.finditer(
         r"\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)\b", text, re.I
     ):

@@ -301,6 +301,21 @@ def validate_paper_selection(
     return audit
 
 
+def _has_pending_binding(proof):
+    return (
+        isinstance(proof, dict)
+        and proof.get("mode") == "normal"
+        and proof.get("status") == "pending"
+        and isinstance(proof.get("pending_card_ids"), list)
+        and bool(proof["pending_card_ids"])
+        and all(isinstance(key, str) and key for key in proof["pending_card_ids"])
+        and isinstance(proof.get("path"), str)
+        and bool(proof["path"].strip())
+        and isinstance(proof.get("sha256"), str)
+        and re.fullmatch("[0-9a-f]{64}", proof["sha256"]) is not None
+    )
+
+
 def _pending_selection(record, root):
     """A pending marker on either side requires a matching proof and attempt."""
     command = record.get("command")
@@ -326,17 +341,11 @@ def _pending_selection(record, root):
     ):
         return None
     if (
-        not isinstance(proof, dict)
+        not _has_pending_binding(proof)
         or not isinstance(last, dict)
         or "run" not in command
         or "--paper-high-value-screen" not in command
         or "--paper-screen-only" in command
-        or proof.get("mode") != "normal"
-        or proof.get("status") != "pending"
-        or not isinstance(proof.get("pending_card_ids"), list)
-        or not proof["pending_card_ids"]
-        or not isinstance(proof.get("path"), str)
-        or not isinstance(proof.get("sha256"), str)
         or last.get("paper_selection_output") != proof["path"]
         or last.get("paper_selection_sha256") != proof["sha256"]
         or last.get("paper_selection_status") != "pending"
@@ -350,10 +359,22 @@ def _pending_selection(record, root):
     return selection, proof["sha256"]
 
 
-def _pending_recovery_hint(day):
+def _pending_recovery_hint(day, proof):
+    command = f"run-once --date {day} --retry --paper-selection-checkpoint <verified-path>"
+    if not _has_pending_binding(proof):
+        return (
+            "Normal recovery requires the original pending paper selection proof. "
+            f"The paper_selection binding in state.json for {day} is missing or invalid. "
+            "--paper-selection-checkpoint alone cannot replace it. Verify and restore the "
+            "original binding from a trusted historical backup or sealed archive first. "
+            "Without one, keep this day blocked for manual review and do not rerun. "
+            f"Only after restoration use {command}"
+        )
     return (
-        f"Cannot inherit sealed paper selection; review then use run-once --date {day} "
-        "--retry --paper-selection-checkpoint <verified-path>"
+        f"Cannot inherit sealed paper selection for {day}. Verify the original command, "
+        "attempt and pending paper_selection path and SHA-256 against the trusted archive. "
+        "Restore any mismatch before retrying. If unverifiable, keep this day blocked. "
+        f"After verification use {command}"
     )
 
 
@@ -368,13 +389,8 @@ def validate_normal_paper_recovery(
     data_root: Path,
 ) -> dict[str, Any]:
     """Verify the original pre-analysis pending archive and its converged descendant."""
-    if not isinstance(proof, dict) or (
-        proof.get("mode") != "normal"
-        or proof.get("status") != "pending"
-        or not isinstance(proof.get("pending_card_ids"), list)
-        or not proof.get("pending_card_ids")
-    ):
-        raise ValueError("Normal recovery requires the original pending paper selection proof")
+    if not _has_pending_binding(proof):
+        raise ValueError(_pending_recovery_hint(day, proof))
 
     def load(path, expected):
         path = persistent_file(Path(path), data_root)
@@ -1037,6 +1053,38 @@ def candidate_paths(output: Path, day: str) -> dict[str, Any]:
     }
 
 
+def _retained_exports(output, day):
+    """Recognize completed export bytes for retry suppression only, never acceptance."""
+    try:
+        paths = candidate_paths(output, day)
+        directory = inside(Path(paths["report_dir"]), output / day)
+        manifest = read_json(persistent_file(directory / "manifest.json", directory))
+        if (
+            not isinstance(manifest, dict)
+            or manifest.get("stage") != "export_checks"
+            or manifest.get("artifact_valid") is not True
+            or manifest.get("synthetic") is not False
+        ):
+            return None
+        hashes = manifest["artifacts"]
+        for name in (
+            "report.json",
+            "report.md",
+            "report.docx",
+            "flow.svg",
+            "flow.png",
+            "numbers.json",
+        ):
+            path = directory / name
+            if digest(path) != hashes[name] or not path.stat().st_size:
+                return None
+        if read_json(directory / "report.json")["day"] != day:
+            return None
+        return paths
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def check_program_output(
     output: Path,
     day: str,
@@ -1325,6 +1373,15 @@ class Scheduler:
         else:
             record.pop("retry_after", None)
 
+    def _missing_exit(self, record, finished_at):
+        record.update(recovered_without_exit_receipt=True, last_exit_code=None)
+        record["last_error"] = (
+            record["last_error"] + "; " if record["last_error"] else ""
+        ) + "Worker exit receipt is missing; no exit code was inferred"
+        attempt = record["attempts"][-1]
+        attempt.pop("returncode", None)
+        attempt.update(finished_at=finished_at, exit_receipt="missing")
+
     def _finish_candidate(self, record, candidate, *, finished_at, missing_exit=False):
         partial = candidate.get("delivery_state") == "partial_draft"
         record.update(
@@ -1340,11 +1397,7 @@ class Scheduler:
         )
         record.pop("retry_after", None)
         if missing_exit:
-            record.update(recovered_without_exit_receipt=True, last_exit_code=None)
-            record["last_error"] = (
-                record["last_error"] + "; " if record["last_error"] else ""
-            ) + "Worker exit receipt is missing; no exit code was inferred"
-            record["attempts"][-1].update(finished_at=finished_at, exit_receipt="missing")
+            self._missing_exit(record, finished_at)
 
     def _paper_screen_result(
         self,
@@ -1513,7 +1566,8 @@ class Scheduler:
         except (OSError, ValueError, KeyError, TypeError):
             self._failure(
                 record,
-                f'Pending paper selection archive requires review; explicit recovery: run-once --date {day} --retry --paper-selection-checkpoint "{selection}"',
+                "Pending paper selection archive requires review. "
+                + _pending_recovery_hint(day, record.get("paper_selection")),
                 now,
                 review=True,
             )
@@ -1581,7 +1635,7 @@ class Scheduler:
                 if _pending_selection(record, self.root) is not None:
                     return
             except (OSError, ValueError, KeyError, TypeError):
-                hint = _pending_recovery_hint(day)
+                hint = _pending_recovery_hint(day, record.get("paper_selection"))
                 if record.get("last_error") != hint or record["status"] != "review_blocked":
                     self._failure(record, hint, now, review=True)
                 return
@@ -1783,7 +1837,21 @@ class Scheduler:
                 generator_src=self.config.source_dir / "src",
                 allow_internal=True,
             )
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            # Missing process metadata says nothing about whether generation
+            # finished. An older proof can fail today's gate after all exports
+            # were sealed. Quarantine those paths without granting a gate result.
+            retained = _retained_exports(output, day)
+            if retained is not None:
+                record["candidate"] = retained
+                self._failure(
+                    record,
+                    f"Completed exports retained for manual evidence review or migration: {error}",
+                    now,
+                    review=True,
+                )
+                self._missing_exit(record, stamp(now))
+                return
             self._failure(
                 record,
                 "Scheduler or worker was interrupted; checkpoints retained",
@@ -2215,7 +2283,7 @@ class Scheduler:
                 self.reconcile(previous, key, now)
                 if previous.get("last_error") != prior and previous.get(
                     "last_error"
-                ) == _pending_recovery_hint(key):
+                ) == _pending_recovery_hint(key, previous.get("paper_selection")):
                     newly_blocked.append(key)
             if json.dumps(state, sort_keys=True) != before:
                 self.save(state)
@@ -2314,7 +2382,12 @@ class Scheduler:
                 try:
                     inherited_selection = _pending_selection(record, self.root)
                 except (OSError, ValueError, KeyError, TypeError):
-                    self._failure(record, _pending_recovery_hint(day), now, review=True)
+                    self._failure(
+                        record,
+                        _pending_recovery_hint(day, record.get("paper_selection")),
+                        now,
+                        review=True,
+                    )
                     self.save(state)
                     return {"day": day, **record}
                 if inherited_selection:
