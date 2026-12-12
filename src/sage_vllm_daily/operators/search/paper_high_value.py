@@ -1,6 +1,7 @@
 """Real SAGE paper-value MapFunction and its shared, source-bound decision engine."""
 
 import json
+import re
 import time
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -124,13 +125,47 @@ def _usage(records):
     }
 
 
+def _near_literal_citation(selected_ref, quote, candidate, refs):
+    """Find one bounded original slice for a retry, never repair a decision."""
+    if not 8 <= len(quote) <= 1200:
+        return None
+    groups = [[selected_ref], [ref for ref in refs if ref != selected_ref]]
+    patterns = [
+        (re.escape(quote), "case_only"),
+        (r"\s+".join(re.escape(part) for part in quote.split()), "whitespace_or_case"),
+    ]
+    for pattern, difference in patterns:
+        for group in groups:
+            matches, remaining = [], 48000
+            for ref in group:
+                text = candidate["sources"][refs[ref]][:remaining]
+                remaining -= len(text)
+                for match in re.finditer(pattern, text, re.I):
+                    if len(match[0]) <= 1200:
+                        matches.append(
+                            {
+                                "source_ref": ref,
+                                "start": match.start(),
+                                "end": match.end(),
+                                "difference": difference,
+                            }
+                        )
+                    if len(matches) >= 2:
+                        return None
+                if remaining <= 0:
+                    break
+            if matches:
+                return matches[0]
+    return None
+
+
 def _literal_citation_feedback(index, selected_ref, quote, candidate):
-    """Point to exact source aliases only; never rewrite a citation or expose prose."""
+    """Point to source aliases and unique near hits without changing evidence."""
     refs = {f"s{i}": sid for i, sid in enumerate(candidate["source_order"], 1)}
     if type(index) is not int or not 0 <= index < 3 or selected_ref not in refs:
         return []
     matches = [ref for ref, sid in refs.items() if quote in candidate["sources"][sid]]
-    return [
+    details = [
         {
             "loc": ["citations", index, "quote"],
             "type": "citation_literal_source_mismatch",
@@ -142,6 +177,56 @@ def _literal_citation_feedback(index, selected_ref, quote, candidate):
             "matches_truncated": len(matches) > 8,
         }
     ]
+    if not matches:
+        near = _near_literal_citation(selected_ref, quote, candidate, refs)
+        if near:
+            details[0]["near_match"] = near
+    return details
+
+
+def _material_feedback(error_code, candidate):
+    if error_code not in {
+        "paper_selection_insufficient_material",
+        "paper_selection_insufficient_omitted_material",
+    }:
+        return []
+    return [
+        {
+            "loc": ["support"],
+            "type": error_code,
+            "substantive_sources": candidate["substantive_sources"],
+            "omitted_source_count": len(candidate["omitted_source_ids"]),
+            "msg": "领域不相关可据逐字摘要引文exclude；领域相关的insufficient须有完整正文及section/table引文。材料缺失或遗漏应改为partial或pending。",
+        }
+    ]
+
+
+def _citation_retry(index, selected_ref, quote, candidate, trace):
+    feedback = _literal_citation_feedback(index, selected_ref, quote, candidate)
+    if not feedback or trace.contains_secret(quote):
+        return feedback, []
+    detail = feedback[0]
+    if not (detail["matched_source_count"] or detail.get("near_match")):
+        return feedback, []
+    context = {
+        "citation_index": index,
+        "selected_source_ref": selected_ref,
+        "quote": quote,
+        **{
+            key: detail[key]
+            for key in ("matched_source_refs", "matched_source_count", "matches_truncated")
+        },
+    }
+    if near := detail.get("near_match"):
+        sid = candidate["source_order"][int(near["source_ref"][1:]) - 1]
+        actual = candidate["sources"][sid][near["start"] : near["end"]]
+        if not trace.contains_secret(actual):
+            context["correction"] = {
+                **near,
+                "actual_quote": actual,
+                "msg": "这是原文切片；核对后在新回复中逐字引用，含大小写与空白。",
+            }
+    return feedback, [context]
 
 
 def _judge(
@@ -154,6 +239,7 @@ def _judge(
     max_attempts=2,
     deadline=None,
     previous_error=None,
+    previous_reply=None,
 ):
     refs = {f"s{i}": sid for i, sid in enumerate(candidate["source_order"], 1)}
     wire = {
@@ -169,6 +255,7 @@ def _judge(
     }
     prompt = POLICY + "\n" + OUTPUT_PROTOCOL
     safe_errors = {
+        "paper_selection_insufficient_material",
         "paper_selection_insufficient_omitted_material",
         "paper_selection_citation_literal",
         "paper_selection_citation_source",
@@ -179,7 +266,7 @@ def _judge(
         [],
         None,
         previous_error if previous_error in safe_errors else None,
-        [],
+        _material_feedback(previous_error, candidate),
     )
     wire["verified_source_refs"] = list(refs)
     retry_citations = []
@@ -194,6 +281,22 @@ def _judge(
             raw = None
             literal_feedback = []
             literal_context = []
+            if attempt == 1 and last_error == "paper_selection_citation_literal" and previous_reply:
+                try:
+                    previous = Judgment.model_validate_json(previous_reply)
+                except ValidationError:
+                    pass
+                else:
+                    for index, citation in enumerate(previous.citations):
+                        if (
+                            citation.source_ref in refs
+                            and citation.quote
+                            not in candidate["sources"][refs[citation.source_ref]]
+                        ):
+                            feedback, retry_citations = _citation_retry(
+                                index, citation.source_ref, citation.quote, candidate, client.trace
+                            )
+                            break
             try:
                 response = client.complete(
                     "research",
@@ -250,25 +353,9 @@ def _judge(
                     sid = refs[citation.source_ref]
                     start = candidate["sources"][sid].find(citation.quote)
                     if start < 0:
-                        literal_feedback = _literal_citation_feedback(
-                            index, citation.source_ref, citation.quote, candidate
+                        literal_feedback, literal_context = _citation_retry(
+                            index, citation.source_ref, citation.quote, candidate, client.trace
                         )
-                        if (
-                            literal_feedback
-                            and literal_feedback[0]["matched_source_count"]
-                            and not client.trace.contains_secret(citation.quote)
-                        ):
-                            detail = literal_feedback[0]
-                            literal_context = [
-                                {
-                                    "citation_index": index,
-                                    "selected_source_ref": detail["selected_source_ref"],
-                                    "quote": citation.quote,
-                                    "matched_source_refs": detail["matched_source_refs"],
-                                    "matched_source_count": detail["matched_source_count"],
-                                    "matches_truncated": detail["matches_truncated"],
-                                }
-                            ]
                         raise ValueError("paper_selection_citation_literal")
                 latest = decision_from_reply(raw, cid, candidate)
                 last_error = None
@@ -283,7 +370,7 @@ def _judge(
                     if str(error).startswith("paper_selection_")
                     else type(error).__name__
                 )
-                feedback = literal_feedback
+                feedback = literal_feedback or _material_feedback(last_error, candidate)
                 retry_citations = literal_context
             record = {
                 "attempt": attempt,
@@ -326,6 +413,7 @@ def screen_one_candidate(
     recover=False,
     recovery_index=None,
     previous_error=None,
+    previous_reply=None,
 ):
     """Shared single-paper judgment, immediate journal seal and historical ledger."""
     from sage_vllm_daily.contracts.paper_screening import _usage_sum, _validate_journal
@@ -392,6 +480,7 @@ def screen_one_candidate(
                 max_attempts=max_attempts,
                 deadline=deadline,
                 previous_error=previous_error,
+                previous_reply=previous_reply,
             )
         current_ref = write(
             current_path,
@@ -641,6 +730,13 @@ def _screen(
             }
         )
     for candidate in material.values():
+        usage = candidate.get("material_usage", {})
+        if "acquisition_ref" in usage:
+            for ref in [
+                usage["acquisition_ref"],
+                *[document["raw_ref"] for document in usage["acquisition_documents"]],
+            ]:
+                references[ref["path"]] = ref["sha256"]
         for ref in candidate["source_proof_refs"]:
             references[ref["path"]] = ref["sha256"]
             snapshot = json.loads(Path(ref["path"]).read_bytes())

@@ -506,13 +506,24 @@ def _resolve_locked(
         else:
             if refresh_sources == "missing" and not candidate["substantive_sources"]:
                 source_dir = _inside(state / "sources" / digest([cid, candidate["title"]]), root)
-                candidate, _ = refresh_fixed_version_sources(
-                    candidate,
-                    directory=source_dir,
-                    deadline=deadline,
-                    max_source_requests=max_source_requests,
-                    source_snapshot_replay=replay,
-                )
+                try:
+                    candidate, _ = refresh_fixed_version_sources(
+                        candidate,
+                        directory=source_dir,
+                        deadline=deadline,
+                        max_source_requests=max_source_requests,
+                        source_snapshot_replay=replay,
+                    )
+                except Exception as error:
+                    from sage_vllm_daily.lookup.arxiv import source_error_code
+
+                    # This paper stays pending. Other targets still get a sealed result.
+                    candidate = copy.deepcopy(candidate)
+                    candidate["material_error"] = source_error_code(error)
+                    candidate["material_usage"] = {
+                        **getattr(error, "material_usage", {"http_requests": 0}),
+                        "error_code": candidate["material_error"],
+                    }
             write(candidate_path, candidate)
         http_requests += (
             candidate.get("material_usage", {}).get("http_requests", 0)
@@ -528,7 +539,7 @@ def _resolve_locked(
         fingerprint = candidate_fingerprint(
             cid, candidate, inputs["history_sha256"], inputs["model_fingerprint"]
         )
-        prior, superseded, previous_error = [], [], None
+        prior, superseded, previous_error, previous_reply = [], [], None, None
         previous_refs = [
             *by_id[cid]["cache_lineage"],
             *by_id[cid]["superseded_usage_refs"],
@@ -551,6 +562,7 @@ def _resolve_locked(
             (prior if journal["fingerprint"] == fingerprint else superseded).append(ref)
             if journal["calls"]:
                 previous_error = journal["calls"][-1].get("error_code")
+                previous_reply = journal["calls"][-1].get("reply")
         # Do not replace an unstarted target merely because source acquisition consumed the budget.
         directory = _inside(operation / fingerprint, root)
         journal_path = directory / f"attempt-{len(prior) + 1:04}.json"
@@ -570,6 +582,7 @@ def _resolve_locked(
             recover=True,
             recovery_index=_inside(operation / "journal-index" / (fingerprint + ".json"), root),
             previous_error=previous_error,
+            previous_reply=previous_reply,
         )
         inputs["candidates"][cid] = candidate
         by_id[cid] = row

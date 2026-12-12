@@ -113,9 +113,10 @@ def normal_checkpoint(
             ),
         )
 
-    def offline_init(self):
+    def offline_init(self, **kwargs):
         actual_init(
             self,
+            **{key: value for key, value in kwargs.items() if key not in {"client", "pacer"}},
             client=httpx.Client(transport=httpx.MockTransport(network)),
             pacer=arxiv.RequestPacer(clock=lambda: 0.0, sleep=lambda _: None),
         )
@@ -455,9 +456,10 @@ def test_real_normal_search_screen_analyze_filters_only_papers_and_preserves_ini
         assert str(request.url) == "https://arxiv.org/html/2610.00001v1"
         return httpx.Response(200, content=page)
 
-    def offline_init(self):
+    def offline_init(self, **kwargs):
         actual_init(
             self,
+            **{key: value for key, value in kwargs.items() if key not in {"client", "pacer"}},
             client=httpx.Client(transport=httpx.MockTransport(network)),
             pacer=arxiv.RequestPacer(clock=lambda: 0.0, sleep=lambda _: None),
         )
