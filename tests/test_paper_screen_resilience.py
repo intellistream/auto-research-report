@@ -192,6 +192,97 @@ def test_heco_header_identity_cannot_be_found_in_prose_or_partial_titles(fault):
         parse(body, HECO_TITLE, identifier="2612.16354")
 
 
+@pytest.mark.parametrize("container", ["article", "main"])
+@pytest.mark.parametrize(
+    "boundary",
+    [
+        "<h2>Introduction</h2>",
+        "<h3>Background</h3>",
+        "<h4>Discussion</h4>",
+        "<h5>Details</h5>",
+        "<h6>Notes</h6>",
+        "<table><tr><td>Results</td></tr></table>",
+        "<figure><p>Results</p></figure>",
+        "<p>Abstract: Opening abstract prose.</p>",
+        "<p>Abstract</p>",
+        "<p>Abstract opening prose without punctuation.</p>",
+    ],
+)
+def test_header_boundary_stops_before_late_content_container(container, boundary):
+    body = document(boundary + f"<{container}>{HECO_HEADER}</{container}>", identifier="2612.16354")
+    with pytest.raises((arxiv.ArxivError, arxiv.ArxivSourceIntegrityError)):
+        parse(body, HECO_TITLE, identifier="2612.16354")
+
+
+@pytest.mark.parametrize("container", ["article", "main"])
+def test_header_node_budget_is_not_reset_at_content_container(container):
+    header = "<span></span>" * 257 + f"<{container}>{HECO_HEADER}</{container}>"
+    body = document(header, identifier="2612.16354")
+    with pytest.raises((arxiv.ArxivError, arxiv.ArxivSourceIntegrityError)):
+        parse(body, HECO_TITLE, identifier="2612.16354")
+
+
+@pytest.mark.parametrize(
+    "opening,closing",
+    [
+        ("<footer>", "</footer>"),
+        ('<div role="contentinfo">', "</div>"),
+        ('<div class="ltx_page_footer">', "</div>"),
+        ('<div class="ltx_footer">', "</div>"),
+        ('<div role="doc-pagefooter">', "</div>"),
+        ('<div class="page-footer">', "</div>"),
+    ],
+)
+def test_header_title_cannot_be_taken_from_page_footer(opening, closing):
+    body = document(opening + HECO_HEADER + closing, identifier="2612.16354")
+    with pytest.raises((arxiv.ArxivError, arxiv.ArxivSourceIntegrityError)):
+        parse(body, HECO_TITLE, identifier="2612.16354")
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        f"<article><article>{HECO_HEADER}</article></article>",
+        f"<article></article><article>{HECO_HEADER}</article>",
+        f"<div><article>{HECO_HEADER}</article></div>",
+    ],
+)
+def test_header_search_cannot_restart_in_nested_or_second_article(header):
+    body = document(header, identifier="2612.16354")
+    with pytest.raises((arxiv.ArxivError, arxiv.ArxivSourceIntegrityError)):
+        parse(body, HECO_TITLE, identifier="2612.16354")
+
+
+@pytest.mark.parametrize(
+    "opening,closing",
+    [("<article>", "</article>"), ("<main>", "</main>"), ("<main><article>", "</article></main>")],
+)
+def test_header_search_keeps_first_direct_content_container(opening, closing):
+    body = document(opening + HECO_HEADER + closing, identifier="2612.16354")
+    items, _ = parse(body, HECO_TITLE, identifier="2612.16354")
+    assert len(items) == 1 and engine.TEXT in items[0].text
+
+
+def test_header_search_without_body_skips_noncontent_subtrees():
+    prefix = "".join(
+        f"<{tag}><div></div></{tag}>" for tag in ("head", "script", "style", "noscript", "nav")
+    )
+    body = (
+        document(HECO_HEADER, identifier="2612.16354")
+        .replace(b"<body>", prefix.encode())
+        .replace(b"</body>", b"")
+    )
+    items, _ = parse(body, HECO_TITLE, identifier="2612.16354")
+    assert len(items) == 1 and engine.TEXT in items[0].text
+
+
+def test_header_node_budget_also_bounds_inline_title_descendants():
+    header = "<p>" + "<span></span>" * 257 + HECO_TITLE + "</p>"
+    body = document(header, identifier="2612.16354")
+    with pytest.raises((arxiv.ArxivError, arxiv.ArxivSourceIntegrityError)):
+        parse(body, HECO_TITLE, identifier="2612.16354")
+
+
 @pytest.mark.parametrize("fault", ["paper", "version", "title", "semantic_title"])
 def test_heco_header_identity_conflicts_never_fall_back_to_pdf(monkeypatch, fault):
     body = document(HECO_HEADER, identifier="2612.16354")

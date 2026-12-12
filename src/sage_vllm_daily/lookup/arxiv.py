@@ -757,10 +757,11 @@ def _document_titles(root, *, include_header=False):
     Notes are removed only by explicit semantic markup, never fuzzy substrings.
     """
 
-    def render(node, spaced):
+    def render(node, spaced, *, header=False):
         classes = set((node.attrs.get("class") or "").split())
         if (
             node.tag in {"script", "style", "annotation"}
+            or (header and node.tag in {"head", "nav", "noscript"})
             or classes
             & {"ltx_note", "ltx_note_mark", "ltx_note_outer", "ltx_note_content", "ltx_thanks"}
             or node.attrs.get("role") in {"doc-footnote", "doc-noteref"}
@@ -769,7 +770,9 @@ def _document_titles(root, *, include_header=False):
         if node.tag in {"br", "wbr"}:
             return " "
         parts = [
-            child if isinstance(child, str) else render(child, spaced and node.tag != "math")
+            child
+            if isinstance(child, str)
+            else render(child, spaced and node.tag != "math", header=header)
             for child in node.children
         ]
         if node.tag == "math":
@@ -805,70 +808,85 @@ def _document_titles(root, *, include_header=False):
                     if candidate not in candidates:
                         candidates.append(candidate)
     if include_header:
-        scope = next(
-            (
-                node
-                for tag in ("article", "main", "body")
-                for node in root.walk()
-                if node.tag == tag
-            ),
-            root,
-        )
-        # A nested/late article is not a new document header. Respect boundaries
-        # before the preferred container as well as those inside it.
-        for node in root.walk():
-            if node is scope:
-                break
-            if node.tag == "section" or _nonbody_node(node):
-                return candidates
+        scope = next((node for node in root.walk() if node.tag == "body"), root)
+        stack = [(scope, False)]
+        visited = 0
+        article_seen = False
+        pending = None
         blocks = []
-        for index, node in enumerate(scope.walk()):
-            if index >= 256:
+        while stack:
+            node, closing = stack.pop()
+            if closing:
+                if node is not pending:
+                    continue
+                # Render only fully visited blocks: inline descendants share
+                # the same node budget and cannot conceal a stopping boundary.
+                text = " ".join(render(node, False, header=True).split())
+                if re.match(r"^(?:abstract\b|摘要)", text, re.I):
+                    break
+                pending = None
+                if not text or re.fullmatch(r"arXiv:\s*\S+", text):
+                    continue
+                blocks.append(node)
+                if (
+                    len(blocks) > 4
+                    or sum(len(render(part, False, header=True)) for part in blocks) > 2048
+                ):
+                    break
+                # Only prefixes of adjacent opening blocks, never arbitrary windows.
+                for spaced in (False, True):
+                    candidates.append(
+                        (
+                            "opening_blocks",
+                            " ".join(
+                                " ".join(render(part, spaced, header=True).split())
+                                for part in blocks
+                            ),
+                        )
+                    )
+                continue
+            if visited >= 256:
                 break
-            ancestors = list(node.ancestors())
-            if any(
-                part.tag in {"head", "nav", "script", "style", "noscript"}
-                for part in (node, *ancestors)
-            ):
+            visited += 1
+            if node.tag in {"head", "nav", "script", "style", "noscript"}:
                 continue
             classes = set((node.attrs.get("class") or "").split())
+            markers = classes | set((node.attrs.get("role") or "").split())
+            # One stopping rule applies before and inside every container.
+            if (
+                node.tag in {"section", "table", "figure", "footer"}
+                or re.fullmatch(r"h[2-6]", node.tag)
+                or _nonbody_node(node)
+                or {marker.casefold() for marker in markers}
+                & {
+                    "contentinfo",
+                    "ltx_page_footer",
+                    "ltx_footer",
+                    "doc-pagefooter",
+                    "doc-footer",
+                    "page-footer",
+                    "document-footer",
+                }
+            ):
+                break
+            if node.tag == "article":
+                parent = node.parent
+                if article_seen or not (
+                    parent is scope
+                    or (parent is not None and parent.tag == "main" and parent.parent is scope)
+                ):
+                    break
+                article_seen = True
+            stack.append((node, True))
+            stack.extend(
+                (child, False) for child in reversed(node.children) if isinstance(child, _Node)
+            )
             document = (
                 bool(classes & {"ltx_title_document", "document-title"})
                 or node.attrs.get("role") == "doc-title"
             )
-            # Never search the abstract, prose sections, back matter, or tables.
-            if (
-                node.tag in {"section", "table", "figure"}
-                or _nonbody_node(node)
-                or (re.fullmatch(r"h[2-6]", node.tag) and not document)
-            ):
-                break
-            if node.tag not in {"p", "h1"} and not document:
-                continue
-            if any(
-                part.tag in {"p", "h1"}
-                or {"ltx_title_document", "document-title"}
-                & set((part.attrs.get("class") or "").split())
-                or part.attrs.get("role") == "doc-title"
-                for part in ancestors
-            ):
-                continue
-            text = " ".join(render(node, False).split())
-            if re.match(r"^(?:abstract|摘要)(?:\s*[:：.]|\s*$)", text, re.I):
-                break
-            if not text or re.fullmatch(r"arXiv:\s*\S+", text):
-                continue
-            blocks.append(node)
-            if len(blocks) > 4 or sum(len(render(part, False)) for part in blocks) > 2048:
-                break
-            # Only prefixes of adjacent opening blocks, never arbitrary windows.
-            for spaced in (False, True):
-                candidates.append(
-                    (
-                        "opening_blocks",
-                        " ".join(" ".join(render(part, spaced).split()) for part in blocks),
-                    )
-                )
+            if pending is None and (node.tag in {"p", "h1"} or document):
+                pending = node
     return candidates
 
 
