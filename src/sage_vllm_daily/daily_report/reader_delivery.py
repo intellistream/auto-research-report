@@ -1,6 +1,7 @@
 """Source-bound review of exactly the fields shown to the daily report reader."""
 
 import re
+from dataclasses import replace
 from decimal import ROUND_HALF_UP, Decimal
 from html import unescape
 from itertools import pairwise
@@ -600,6 +601,8 @@ def _display_quantity_text(text):
             return match[0]
         if unit == "成":
             value, unit = format(Decimal(value) * 10, "f"), "%"
+        if re.fullmatch(r"(?:[张块颗枚台个]\s*)?(?:显卡|加速卡|GPUs?|NPUs?|卡)", unit, re.I):
+            unit = "卡"
         return ("-" if match["sign"] else "") + value + unit
 
     text = re.sub(
@@ -615,9 +618,10 @@ def _display_quantity_text(text):
     )
 
     text = re.sub(
-        r"(?<![数几上负零〇一二两三四五六七八九十百千万亿点])(?P<sign>负?)(?P<number>[零〇一二两三四五六七八九十百千万亿点]+)\s*(?P<unit>[毫微纳]?秒|倍|成|[%％]|台|卡|个|次|词元|令牌|请求|[千兆吉太]字节)",
+        r"(?<![数几上负零〇一二两三四五六七八九十百千万亿点])(?P<sign>负?)(?P<number>[零〇一二两三四五六七八九十百千万亿点]+)\s*(?P<unit>(?:[张块颗枚台个]\s*)?(?:显卡|加速卡|GPUs?|NPUs?|卡)|[毫微纳]?秒钟?|分钟|小时|钟头|倍|成|[%％]|台|个|次|词元|令牌|请求|[千兆吉太]字节)",
         quantity,
         text,
+        flags=re.I,
     )
     text = re.sub(r"(?<=[A-Za-z0-9_])(?<!\de)(?<!\dE)-(?=\d)", " ", text)
     text = re.sub(r"\bboth\b", "two", text, flags=re.I)
@@ -659,6 +663,28 @@ def _display_quantity_text(text):
     )
 
 
+def _display_quantity_matches(number, raw, *, decline=False, approximate=False):
+    """Compare units and precision before rejecting any competing source quantity."""
+    value = raw.value
+    source_quantum = Decimal(10) ** -raw.decimal_places
+    target_quantum = Decimal(10) ** -number.decimal_places
+    if number.unit and raw.unit:
+        dimension, base = _canonical(raw)
+        target_dimension, _ = _canonical(number)
+        if dimension != target_dimension:
+            return False
+        scale = _canonical(replace(number, value=Decimal(1)))[1]
+        value = base / scale
+        source_quantum *= _canonical(replace(raw, value=Decimal(1)))[1] / scale
+    if decline and number.value > 0:
+        value = abs(value)
+    return value == number.value or (
+        source_quantum < target_quantum
+        and (number.decimal_places > 0 or approximate)
+        and _rounded(value, number)
+    )
+
+
 def _display_numbers_anchored(text, excerpts):
     text, excerpts = _display_quantity_text(text), _display_quantity_text(excerpts)
     if _byte_quantities(text) - _byte_quantities(excerpts):
@@ -667,11 +693,15 @@ def _display_numbers_anchored(text, excerpts):
     reported = extract_numbers(excerpts)
     for number in readings:
         same_values = [raw for raw in reported if raw.value == number.value]
+        clause = re.split(r"[。；;\n]", text[: number.start])[-1]
+        decline = bool(re.search(r"下降|降低|减少|缩短|回落|降|少|差", clause))
+        approximate = bool(re.search(r"(?:约|大约|近)\s*$", clause))
         if (
             number.unit
             and same_values
             and not any(
-                not raw.unit or _canonical(number) == _canonical(raw) for raw in same_values
+                _display_quantity_matches(number, raw, decline=decline, approximate=approximate)
+                for raw in reported
             )
             and not (
                 number.unit in {"%", "x"}
@@ -709,17 +739,7 @@ def _display_numbers_anchored(text, excerpts):
         decline = bool(re.search(r"下降|降低|减少|缩短|回落|降|少|差", clause))
         approximate = bool(re.search(r"(?:约|大约|近)\s*$", clause))
         for raw in reported:
-            if number.unit and raw.unit and _canonical(number) == _canonical(raw):
-                missing.difference_update(tokens)
-                break
-            if number.unit and raw.unit and number.unit != raw.unit:
-                continue
-            value = abs(raw.value) if decline and number.value > 0 else raw.value
-            if value == number.value or (
-                raw.decimal_places > number.decimal_places
-                and (number.decimal_places > 0 or approximate)
-                and _rounded(value, number)
-            ):
+            if _display_quantity_matches(number, raw, decline=decline, approximate=approximate):
                 missing.difference_update(tokens)
                 break
         if (

@@ -776,6 +776,16 @@ def test_legacy_pending_automatic_next_job_reuses_real_sealed_selection(
     record.update(
         status="failed",
         legacy_pending_reuse=True,
+        command=["python", "entrypoint.py", "run", "--paper-high-value-screen"],
+        attempts=[
+            dict(
+                paper_selection_output=original["path"],
+                paper_selection_sha256=original["sha256"],
+                paper_selection_status="pending",
+                returncode=2,
+            )
+        ],
+        last_exit_code=2,
         retry_after=scheduler.stamp(NOW - timedelta(seconds=1)),
     )
     if change == "checksum":
@@ -804,6 +814,90 @@ def test_legacy_pending_automatic_next_job_reuses_real_sealed_selection(
         assert f"run-once --date {DAY} --retry --paper-selection-checkpoint" in result["last_error"]
         assert "retry_after" not in result
     assert before == {path: path.read_bytes() for path in before}
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "new",
+        "new-invalid",
+        "old-failed",
+        "main-blocked",
+        "main-explicit",
+        "unrelated-attempt",
+        "unrelated-command",
+        "no-file",
+        "no-proof",
+        "malformed-proof",
+    ],
+)
+def test_persisted_legacy_pending_versions_inherit_only_the_original_sealed_selection(
+    controller, monkeypatch, kind
+):
+    record, _, _ = resolved_normal(controller, monkeypatch)
+    controller.config = replace(controller.config, arxiv_inference=True)
+    proof = copy.deepcopy(record["paper_selection"])
+    record.update(
+        status="review_blocked" if kind.startswith("main") else "failed",
+        source_qa="pending",
+        last_exit_code=2,
+        command=["python", "entrypoint.py", "run", "--paper-high-value-screen"],
+        attempts=[
+            dict(
+                paper_selection_output=proof["path"],
+                paper_selection_sha256=proof["sha256"],
+                paper_selection_status="pending",
+                returncode=2,
+            )
+        ],
+    )
+    if not kind.startswith("main"):
+        record["retry_after"] = scheduler.stamp(NOW - timedelta(seconds=1))
+    if kind.startswith("new"):
+        record["legacy_pending_reuse"] = True
+    if kind == "new-invalid":
+        record["paper_selection"]["sha256"] = "0" * 64
+    elif kind == "unrelated-attempt":
+        record["attempts"][-1]["paper_selection_output"] = "unrelated"
+    elif kind == "unrelated-command":
+        record["command"] = ["python", "entrypoint.py", "resolve-paper-screen-once"]
+    elif kind == "no-file":
+        Path(proof["path"]).unlink()
+    elif kind == "no-proof":
+        record.pop("paper_selection")
+    elif kind == "malformed-proof":
+        record["paper_selection"] = None
+    save_retained(controller, record)
+    before = controller.state_path.read_bytes()
+    real_reconcile = controller.reconcile
+    calls = fake_worker(controller, monkeypatch)
+    monkeypatch.setattr(
+        controller, "reconcile", lambda *args: None if calls else real_reconcile(*args)
+    )
+    # Planning is mechanical; any attempted fresh screening or acquisition fails.
+    import test_resolve_paper_screen_once as resolver
+
+    monkeypatch.setattr(resolver.operator, "_screen", no_call)
+    monkeypatch.setattr(resolver.operator, "LLMClient", no_call)
+    kwargs = (
+        {"requested": date.fromisoformat(DAY), "retry": True} if kind == "main-explicit" else {}
+    )
+    result = controller.run_once(now=NOW + timedelta(seconds=901), **kwargs)
+    if kind in {"new", "old-failed", "main-explicit"}:
+        assert len(calls) == 1 and result["status"] == "running"
+        job = scheduler.read_json(Path(result["job_file"]))
+        command = job["command"]
+        assert command[command.index("--paper-selection-checkpoint") + 1] == proof["path"]
+        assert command[command.index("--paper-selection-sha256") + 1] == proof["sha256"]
+        assert job["paper_selection_pending_proof"] == proof
+        assert "--collection" in command and "--collect" not in command
+    elif kind == "main-blocked":
+        assert not calls and result["status"] == "not_due"
+        assert controller.state_path.read_bytes() == before
+    else:
+        assert not calls and result["status"] == "review_blocked"
+        assert "retry_after" not in result
+        assert f"run-once --date {DAY} --retry --paper-selection-checkpoint" in result["last_error"]
 
 
 def test_delivered_internal_partial_is_not_misclassified_as_legacy_preanalysis_stop(

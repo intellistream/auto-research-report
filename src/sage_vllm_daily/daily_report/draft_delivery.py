@@ -43,6 +43,7 @@ def retain_written_drafts(
     batch, entries, deliveries, *, expected_ids=(), failures=(), unscreened_failed_ids=()
 ):
     """Keep exact final/draft prose, including entries with no review receipt."""
+    unscreened = set(unscreened_failed_ids)
     all_cards = adapt_cards(
         batch.model_copy(
             update={
@@ -53,6 +54,9 @@ def retain_written_drafts(
             }
         )
     )
+    # Classify failures before building either the displayed or expected set.
+    # In legacy projections a failed analysis can already have a placeholder.
+    all_cards = [card for card in all_cards if card.card_id not in unscreened]
     written = {}
     for card in all_cards:
         cid = card.card_id
@@ -92,10 +96,10 @@ def retain_written_drafts(
             for row in batch.pr_outcomes
             if row.status != "excluded"
         }
-    unscreened = set(unscreened_failed_ids) - expected
     if (
         not failed_ids <= expected | unscreened
         or not unscreened <= failed_ids
+        or unscreened & expected
         or any(not cid.startswith("arxiv:") for cid in unscreened)
     ):
         raise ValueError("disposition_failed_scope_unknown")
@@ -197,6 +201,7 @@ def update_coverage_notice(manifest, batch):
         if historical not in records:
             records.append(historical)
     n = manifest["disposition_table"]["counts"]
+    manifest["paper_screen_pending"] = n["screen_pending"]
     selected_papers = {
         row["item_id"]
         for row in manifest["disposition_table"]["items"]
@@ -228,10 +233,20 @@ def review_checklist(
     publication=None,
     expected_ids=(),
     written_ids=(),
+    unscreened_ids=(),
 ):
     """One row per item, with all original reasons, stages and statuses retained."""
     titles, entries, deliveries = titles or {}, entries or {}, deliveries or {}
     rows = list(rows)
+    rows.extend(
+        {
+            "card_id": cid,
+            "stage": "paper_screen",
+            "status": "needs_review",
+            "reason": "同版论文分析失败，尚无筛选保留结论；核对原文并完成初筛。",
+        }
+        for cid in unscreened_ids
+    )
     for failure in failures:
         value = failure.model_dump(mode="json") if hasattr(failure, "model_dump") else failure
         rows.append(

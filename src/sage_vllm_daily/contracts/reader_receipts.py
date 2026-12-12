@@ -2,12 +2,14 @@
 
 import re
 
-READER_FILE_PATH = re.compile(r"(?:[A-Za-z_][\w.-]*[/\\])+([A-Za-z_][\w.-]*\.[A-Za-z]+)\b")
+READER_FILE_PATH = re.compile(
+    r"(?<![A-Za-z0-9_])(?:[A-Za-z_][A-Za-z0-9_.-]*[/\\])+([A-Za-z_][A-Za-z0-9_.-]*\.[A-Za-z]+)(?![A-Za-z0-9_])"
+)
 READER_EXCEPTION_DETAIL = re.compile(
-    r"\b([A-Z][A-Za-z]*(?:Error|Exception))\s*[:(]\s*[^\u3400-\u9fff，。；：\n]+"
+    r"(?<![A-Za-z0-9_])([A-Z][A-Za-z]*(?:Error|Exception))(?![A-Za-z0-9_])\s*[:：(]\s*[^\u3400-\u9fff，。；：\n]+"
 )
 READER_INTERNAL_DIAGNOSTIC = re.compile(
-    r"\b(?:reader_[a-z_]+|hybrid_[a-z_]+|paper_selection_[a-z_]+|priority_selection_skipped|budget:\s*(?:tokens?|seconds?|tool_calls?)\s+limit reached)\b"
+    r"(?<![A-Za-z0-9_])(?:reader_[a-z_]+|hybrid_[a-z_]+|paper_selection_[a-z_]+|priority_selection_skipped|budget[:：]\s*(?:tokens?|seconds?|tool_calls?)\s+limit reached)(?![A-Za-z0-9_])"
 )
 
 
@@ -15,6 +17,8 @@ def reader_content_issue(text):
     """Evidence cannot authorize implementation coordinates or raw diagnostics."""
     if not isinstance(text, str):
         return None
+    # A readable source URL is not a leaked local implementation coordinate.
+    text = re.sub(r"https?://[^\s<>\u3400-\u9fff，。；：]+", "", text)
     if (
         READER_FILE_PATH.search(text)
         or READER_EXCEPTION_DETAIL.search(text)

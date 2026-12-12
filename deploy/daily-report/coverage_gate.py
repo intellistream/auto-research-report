@@ -928,7 +928,7 @@ def _exact_numbers(value):
 
 _quantity_VALUE = "[+-]?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?"
 _quantity_LATEX_MULTIPLIER = "(?:\\$[ \\t]*)?\\\\+times(?:[ \\t]*\\$)?"
-_quantity_UNIT = f"tokens?\\s*/\\s*s|toks?\\s*/\\s*s|requests?\\s*/\\s*s|req\\s*/\\s*s|(?:词元|令牌|请求)\\s*/\\s*秒|[kmgt]i?b\\s*/\\s*s|[numμµ]?s|毫秒|微秒|纳秒|秒|[kmgt]i?b|bytes?|%|％|倍|{_quantity_LATEX_MULTIPLIER}|[x×]|qps|rps"
+_quantity_UNIT = f"tokens?\\s*/\\s*s|toks?\\s*/\\s*s|requests?\\s*/\\s*s|req\\s*/\\s*s|(?:词元|令牌|请求)\\s*/\\s*秒|[kmgt]i?b\\s*/\\s*s|milliseconds?|microseconds?|nanoseconds?|seconds?|secs?|[numμµ]?s|毫秒|微秒|纳秒|秒钟?|minutes?|mins?|hours?|hrs?|h|分钟|小时|钟头|[kmgt]i?b|bytes?|%|％|倍|{_quantity_LATEX_MULTIPLIER}|[x×]|qps|rps"
 _quantity_NUMBER = re.compile(
     f"(?<![a-zA-Z0-9_.])(?P<value>{_quantity_VALUE})[\\s\\u200b\\u2060]*(?P<unit>{_quantity_UNIT})(?![a-zA-Z0-9_])|(?<![a-zA-Z0-9_.])(?P<bare>{_quantity_VALUE})(?![a-zA-Z0-9_.])",
     re.I,
@@ -945,6 +945,27 @@ _quantity_ALIASES = {
     "毫秒": "ms",
     "纳秒": "ns",
     "秒": "s",
+    "秒钟": "s",
+    "second": "s",
+    "seconds": "s",
+    "sec": "s",
+    "secs": "s",
+    "millisecond": "ms",
+    "milliseconds": "ms",
+    "microsecond": "us",
+    "microseconds": "us",
+    "nanosecond": "ns",
+    "nanoseconds": "ns",
+    "minute": "min",
+    "minutes": "min",
+    "mins": "min",
+    "分钟": "min",
+    "hour": "h",
+    "hours": "h",
+    "hr": "h",
+    "hrs": "h",
+    "小时": "h",
+    "钟头": "h",
     "％": "%",
     "倍": "x",
     "×": "x",
@@ -966,6 +987,8 @@ _quantity_SCALES = {
     "us": ("time", Decimal("1e-6")),
     "ms": ("time", Decimal("1e-3")),
     "s": ("time", Decimal(1)),
+    "min": ("time", Decimal(60)),
+    "h": ("time", Decimal(3600)),
 }
 for _index, _prefix in enumerate(("", "k", "m", "g", "t")):
     _quantity_SCALES[_prefix + "b"] = ("bytes", Decimal(1000) ** _index)
@@ -2098,6 +2121,8 @@ def _claim_display_quantity_text(text):
             return match[0]
         if unit == "成":
             value, unit = (format(Decimal(value) * 10, "f"), "%")
+        if re.fullmatch("(?:[张块颗枚台个]\\s*)?(?:显卡|加速卡|GPUs?|NPUs?|卡)", unit, re.I):
+            unit = "卡"
         return ("-" if match["sign"] else "") + value + unit
 
     text = re.sub(
@@ -2112,9 +2137,10 @@ def _claim_display_quantity_text(text):
         text,
     )
     text = re.sub(
-        "(?<![数几上负零〇一二两三四五六七八九十百千万亿点])(?P<sign>负?)(?P<number>[零〇一二两三四五六七八九十百千万亿点]+)\\s*(?P<unit>[毫微纳]?秒|倍|成|[%％]|台|卡|个|次|词元|令牌|请求|[千兆吉太]字节)",
+        "(?<![数几上负零〇一二两三四五六七八九十百千万亿点])(?P<sign>负?)(?P<number>[零〇一二两三四五六七八九十百千万亿点]+)\\s*(?P<unit>(?:[张块颗枚台个]\\s*)?(?:显卡|加速卡|GPUs?|NPUs?|卡)|[毫微纳]?秒钟?|分钟|小时|钟头|倍|成|[%％]|台|个|次|词元|令牌|请求|[千兆吉太]字节)",
         quantity,
         text,
+        flags=re.I,
     )
     text = re.sub("(?<=[A-Za-z0-9_])(?<!\\de)(?<!\\dE)-(?=\\d)", " ", text)
     text = re.sub("\\bboth\\b", "two", text, flags=re.I)
@@ -2153,6 +2179,28 @@ def _claim_display_quantity_text(text):
     )
 
 
+def _claim_display_quantity_matches(number, raw, *, decline=False, approximate=False):
+    """Compare units and precision before rejecting any competing source quantity."""
+    value = raw.value
+    source_quantum = Decimal(10) ** (-raw.decimal_places)
+    target_quantum = Decimal(10) ** (-number.decimal_places)
+    if number.unit and raw.unit:
+        dimension, base = _quantity_canonical(raw)
+        target_dimension, _ = _quantity_canonical(number)
+        if dimension != target_dimension:
+            return False
+        scale = _quantity_canonical(replace(number, value=Decimal(1)))[1]
+        value = base / scale
+        source_quantum *= _quantity_canonical(replace(raw, value=Decimal(1)))[1] / scale
+    if decline and number.value > 0:
+        value = abs(value)
+    return value == number.value or (
+        source_quantum < target_quantum
+        and (number.decimal_places > 0 or approximate)
+        and _quantity_rounded(value, number)
+    )
+
+
 def _claim_display_numbers_anchored(text, excerpts):
     text, excerpts = (_claim_display_quantity_text(text), _claim_display_quantity_text(excerpts))
     if _claim_byte_quantities(text) - _claim_byte_quantities(excerpts):
@@ -2161,14 +2209,19 @@ def _claim_display_numbers_anchored(text, excerpts):
     reported = _quantity_extract_numbers(excerpts)
     for number in readings:
         same_values = [raw for raw in reported if raw.value == number.value]
+        clause = re.split("[。；;\\n]", text[: number.start])[-1]
+        decline = bool(re.search("下降|降低|减少|缩短|回落|降|少|差", clause))
+        approximate = bool(re.search("(?:约|大约|近)\\s*$", clause))
         if (
             number.unit
             and same_values
             and (
                 not any(
                     (
-                        not raw.unit or _quantity_canonical(number) == _quantity_canonical(raw)
-                        for raw in same_values
+                        _claim_display_quantity_matches(
+                            number, raw, decline=decline, approximate=approximate
+                        )
+                        for raw in reported
                     )
                 )
             )
@@ -2220,20 +2273,8 @@ def _claim_display_numbers_anchored(text, excerpts):
         decline = bool(re.search("下降|降低|减少|缩短|回落|降|少|差", clause))
         approximate = bool(re.search("(?:约|大约|近)\\s*$", clause))
         for raw in reported:
-            if (
-                number.unit
-                and raw.unit
-                and (_quantity_canonical(number) == _quantity_canonical(raw))
-            ):
-                missing.difference_update(tokens)
-                break
-            if number.unit and raw.unit and (number.unit != raw.unit):
-                continue
-            value = abs(raw.value) if decline and number.value > 0 else raw.value
-            if value == number.value or (
-                raw.decimal_places > number.decimal_places
-                and (number.decimal_places > 0 or approximate)
-                and _quantity_rounded(value, number)
+            if _claim_display_quantity_matches(
+                number, raw, decline=decline, approximate=approximate
             ):
                 missing.difference_update(tokens)
                 break
@@ -2620,6 +2661,7 @@ def _paper_coverage(
     drafts=None,
     *,
     allow_internal=False,
+    unscreened_failed_ids=(),
 ):
     request, records = collection["request"], {}
     window = request["window"]
@@ -2694,7 +2736,11 @@ def _paper_coverage(
         native[identity] = card
     selected_for_publication = None
     if publication_selection is None:
-        _require(set(native) == set(records), "Collected paper has no native decision")
+        _require(
+            set(native) | set(unscreened_failed_ids) == set(records)
+            and not set(native) & set(unscreened_failed_ids),
+            "Collected paper has no native decision or proven unscreened analysis failure",
+        )
     else:
         _require(
             set(publication_selection["archive_paper_ids"]) == set(records),
@@ -2715,7 +2761,9 @@ def _paper_coverage(
     included, excluded = set(), set()
     relevance_excluded = set()
     screen_pending = (
-        set(publication_selection["pending_card_ids"]) if publication_selection else set()
+        set(publication_selection["pending_card_ids"])
+        if publication_selection
+        else set(unscreened_failed_ids)
     )
     _require(
         all(
@@ -3071,6 +3119,7 @@ def validate_coverage_files(
             drafts = json.loads(paper_files["reader-entries.json"])
         publication_selection = None
         analysis_failed_ids = set()
+        unscreened_failed_ids = set()
         selection_name = "paper-selection.json"
         has_selection = selection_name in artifacts
         _require(
@@ -3137,6 +3186,59 @@ def validate_coverage_files(
                 "Paper publication selection counts differ from the bound audit",
             )
             blobs[selection_name] = selection_raw
+        else:
+            # A legacy failed-event placeholder is not a native keep decision.
+            # Recompute its scope from the actual sealed archive and ledgers.
+            failure_rows = legacy_analysis_failures(inventory.get("analysis_failures", []))
+            if "analysis-failures.json" in artifacts:
+                failure_raw = _read_verified(report_dir, "analysis-failures.json", artifacts)
+                blobs["analysis-failures.json"] = failure_raw
+                _require(
+                    legacy_analysis_failures(json.loads(failure_raw)) == failure_rows,
+                    "Analysis failure ledgers differ",
+                )
+            else:
+                _require(not failure_rows, "Analysis failure ledger is missing")
+            events = []
+            if "events.jsonl" in artifacts:
+                event_raw = _read_verified(report_dir, "events.jsonl", artifacts)
+                blobs["events.jsonl"] = event_raw
+                events = [json.loads(line) for line in event_raw.splitlines() if line.strip()]
+            try:
+                failure_scope = legacy_paper_failure_scope(
+                    collection["records"], cards, events, failure_rows
+                )
+            except (ValueError, KeyError, TypeError) as error:
+                raise CoverageError("Legacy paper failure attribution is invalid") from error
+            unscreened_failed_ids = set(failure_scope["unscreened_failed_item_ids"])
+            analysis_failed_ids = unscreened_failed_ids
+            if "legacy-paper-failure-scope.json" in artifacts:
+                proof_raw = _read_verified(report_dir, "legacy-paper-failure-scope.json", artifacts)
+                blobs["legacy-paper-failure-scope.json"] = proof_raw
+                proof = json.loads(proof_raw)
+                records = [
+                    {
+                        "source_type": "arxiv",
+                        "record_id": record["record_id"],
+                        "title": record["title"],
+                        "metadata": {
+                            key: record["metadata"][key]
+                            for key in ("identifier", "version", "atom_id")
+                        },
+                    }
+                    for record in collection["records"]
+                    if record.get("source_type") == "arxiv"
+                ]
+                _require(
+                    proof
+                    == {
+                        "schema_version": "legacy-paper-failure-scope/1",
+                        "collection_manifest_sha256": _sha(collection_manifest_raw),
+                        "records": records,
+                        **failure_scope,
+                    },
+                    "Legacy paper failure scope differs from the sealed collection",
+                )
         publication_decisions = None
         if any(
             card.get("final_status") == "escalated"
@@ -3157,6 +3259,7 @@ def validate_coverage_files(
             analysis_failed_ids,
             drafts,
             allow_internal=allow_internal,
+            unscreened_failed_ids=unscreened_failed_ids,
         )
         blobs.update(paper_files)
     pr_collection = (
@@ -3222,6 +3325,17 @@ def validate_coverage_files(
                 }
                 == expected_papers,
                 "Disposition expected paper scope differs from native decisions",
+            )
+            _require(
+                {row["item_id"] for row in table["items"] if row["screen"] == "pending"}
+                == unscreened_failed_ids
+                and {
+                    row["item_id"]
+                    for row in table["items"]
+                    if row["source"] == "paper" and row["analysis_failed"] and not row["expected"]
+                }
+                == unscreened_failed_ids,
+                "Disposition pending papers differ from proven unscreened failures",
             )
         elif not mixed:
             _require(
@@ -3497,12 +3611,14 @@ def select_paper_reader_blocks(items, arxiv_id, version, *, budget=PAPER_READER_
     }
 
 
-READER_FILE_PATH = re.compile("(?:[A-Za-z_][\\w.-]*[/\\\\])+([A-Za-z_][\\w.-]*\\.[A-Za-z]+)\\b")
+READER_FILE_PATH = re.compile(
+    "(?<![A-Za-z0-9_])(?:[A-Za-z_][A-Za-z0-9_.-]*[/\\\\])+([A-Za-z_][A-Za-z0-9_.-]*\\.[A-Za-z]+)(?![A-Za-z0-9_])"
+)
 READER_EXCEPTION_DETAIL = re.compile(
-    "\\b([A-Z][A-Za-z]*(?:Error|Exception))\\s*[:(]\\s*[^\\u3400-\\u9fff，。；：\\n]+"
+    "(?<![A-Za-z0-9_])([A-Z][A-Za-z]*(?:Error|Exception))(?![A-Za-z0-9_])\\s*[:：(]\\s*[^\\u3400-\\u9fff，。；：\\n]+"
 )
 READER_INTERNAL_DIAGNOSTIC = re.compile(
-    "\\b(?:reader_[a-z_]+|hybrid_[a-z_]+|paper_selection_[a-z_]+|priority_selection_skipped|budget:\\s*(?:tokens?|seconds?|tool_calls?)\\s+limit reached)\\b"
+    "(?<![A-Za-z0-9_])(?:reader_[a-z_]+|hybrid_[a-z_]+|paper_selection_[a-z_]+|priority_selection_skipped|budget[:：]\\s*(?:tokens?|seconds?|tool_calls?)\\s+limit reached)(?![A-Za-z0-9_])"
 )
 
 
@@ -3510,6 +3626,7 @@ def reader_content_issue(text):
     """Evidence cannot authorize implementation coordinates or raw diagnostics."""
     if not isinstance(text, str):
         return None
+    text = re.sub("https?://[^\\s<>\\u3400-\\u9fff，。；：]+", "", text)
     if (
         READER_FILE_PATH.search(text)
         or READER_EXCEPTION_DETAIL.search(text)
@@ -3557,6 +3674,113 @@ def confirmed_fact_conflict(record):
             for row in receipt.get("paper_relations", {}).get("checks", {}).values()
         )
     )
+
+
+def legacy_analysis_failures(rows):
+    """Match the native AnalysisFailure defaults without a deployment dependency."""
+    result = []
+    for row in rows:
+        value = {
+            "schema_version": "1.0",
+            "stage": "analysis",
+            "retryable": False,
+            "report_section": None,
+            **row,
+        }
+        if (
+            set(value)
+            != {"schema_version", "stage", "retryable", "report_section", "event_id", "error_type"}
+            or value["schema_version"] != "1.0"
+            or value["stage"] != "analysis"
+            or (type(value["retryable"]) is not bool)
+            or (not isinstance(value["event_id"], str))
+            or (not value["event_id"])
+            or (not isinstance(value["error_type"], str))
+            or (not value["error_type"].strip())
+        ):
+            raise ValueError("legacy_analysis_failure_shape")
+        result.append(value)
+    return result
+
+
+def legacy_paper_failure_scope(records, cards, events, failures):
+    archive, native = ({}, {})
+    for record in records:
+        if record.get("source_type") != "arxiv":
+            continue
+        metadata = record.get("metadata", {})
+        identifier, version = (metadata.get("identifier", ""), metadata.get("version", ""))
+        identity = f"arxiv:{identifier}@{version}"
+        if (
+            not re.fullmatch("(?:\\d{4}\\.\\d{4,5}|[A-Za-z.-]+/\\d{7})", identifier)
+            or not re.fullmatch("v[1-9]\\d*", version)
+            or record.get("record_id") != f"arxiv:{identifier}"
+            or (identity in archive)
+            or (not record.get("title"))
+        ):
+            raise ValueError("legacy_paper_archive_identity")
+        archive[identity] = record
+    for card in cards:
+        event = card.get("event", {})
+        identity = card.get("card_id", event.get("subject_id", event.get("event_id", "")))
+        if not identity.startswith("arxiv:"):
+            continue
+        if identity not in archive or identity in native:
+            raise ValueError("legacy_paper_native_identity")
+        event, record = (card.get("event", {}), archive[identity])
+        metadata = record["metadata"]
+        if (
+            event.get("subject_id", identity) != identity
+            or event.get("arxiv_id") != metadata["identifier"]
+            or event.get("version") != metadata["version"]
+            or (event.get("title") != record["title"])
+        ):
+            raise ValueError("legacy_paper_native_version")
+        native[identity] = card
+    failed = {}
+    for row in legacy_analysis_failures(failures):
+        identity = row.get("event_id", "")
+        if identity in failed:
+            raise ValueError("legacy_paper_duplicate_failure")
+        failed[identity] = row
+        if not identity.startswith("arxiv:"):
+            continue
+        if (
+            identity not in archive
+            or row.get("stage", "analysis") != "analysis"
+            or (not isinstance(row.get("error_type"), str))
+            or (not row["error_type"].strip())
+            or (type(row.get("retryable", False)) is not bool)
+        ):
+            raise ValueError("legacy_paper_failure_identity")
+    missing = set(archive) - set(native)
+    if not missing <= set(failed):
+        raise ValueError("legacy_paper_missing_decision_or_failure")
+    for identity in missing:
+        record = archive[identity]
+        metadata = record["metadata"]
+        evidence = [
+            event
+            for event in events
+            if event.get("source_type") == "arxiv"
+            and f"arxiv:{event.get('arxiv_id')}@{event.get('version')}" == identity
+        ]
+        if len(evidence) != 1:
+            raise ValueError("legacy_paper_failure_event_missing_or_duplicate")
+        event = evidence[0]
+        url = f"https://arxiv.org/abs/{metadata['identifier']}{metadata['version']}"
+        if (
+            event.get("provenance") != "arxiv"
+            or event.get("title") != record["title"]
+            or event.get("url") != url
+            or (metadata.get("atom_id", url) != url)
+        ):
+            raise ValueError("legacy_paper_failure_event_version")
+    return {
+        "archive_paper_ids": sorted(archive),
+        "unscreened_failed_item_ids": sorted(missing),
+        "selected_failed_item_ids": sorted(set(native) & set(failed)),
+    }
 
 
 # END NATIVE COVERAGE MIRROR

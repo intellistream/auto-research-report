@@ -662,6 +662,50 @@ def run_daily_report(
                 diagnostics["paper_coverage"] = manifest["paper_coverage"]
                 diagnostics["paper_conflict_ids"] = conflict_ids
             body_history = {}
+            unscreened_paper_failures = ()
+            if (
+                direct_reader_writing
+                and paper_selection is None
+                and any(failure.event_id.startswith("arxiv:") for failure in failures)
+            ):
+                from sage_vllm_daily.contracts.paper_failures import legacy_paper_failure_scope
+
+                archive_papers = [
+                    {
+                        "source_type": "arxiv",
+                        "record_id": record.record_id,
+                        "title": record.title,
+                        "metadata": {
+                            "identifier": record.metadata.identifier,
+                            "version": record.metadata.version,
+                            "atom_id": str(
+                                getattr(
+                                    record.metadata,
+                                    "atom_id",
+                                    f"https://arxiv.org/abs/{record.metadata.identifier}{record.metadata.version}",
+                                )
+                            ),
+                        },
+                    }
+                    for record in source_collection.records
+                    if record.source_type == "arxiv"
+                ]
+                scope = legacy_paper_failure_scope(
+                    archive_papers,
+                    [card.model_dump(mode="json") for card in originals],
+                    [event.model_dump(mode="json") for _, event in failed_events],
+                    [failure.model_dump(mode="json") for failure in failures],
+                )
+                unscreened_paper_failures = scope["unscreened_failed_item_ids"]
+                write_json(
+                    output / "legacy-paper-failure-scope.json",
+                    {
+                        "schema_version": "legacy-paper-failure-scope/1",
+                        "collection_manifest_sha256": diagnostics["reader_source_sha256"],
+                        "records": archive_papers,
+                        **scope,
+                    },
+                )
             if select_report_body:
                 from collections import Counter
 
@@ -698,6 +742,7 @@ def run_daily_report(
                 pr_candidates=pr_candidates,
                 analysis_failures=failures,
                 failed_events=failed_events,
+                unscreened_paper_ids=unscreened_paper_failures,
                 select_effects=select_effects if hasattr(generator, "select_effects") else None,
                 polish_entry=polish_entry if hasattr(generator, "polish_entry") else None,
                 ground_pending=ground_pending if hasattr(generator, "ground_pending") else None,
@@ -1213,17 +1258,7 @@ def run_daily_report(
                     responses.get("reader_delivery", {}),
                     expected_ids=paper_selection["selected_card_ids"] if paper_selection else (),
                     failures=failures,
-                    unscreened_failed_ids=(
-                        {failure.event_id for failure in failures}
-                        & {
-                            f"arxiv:{record.metadata.identifier}@{record.metadata.version}"
-                            for record in source_collection.records
-                            if record.source_type == "arxiv"
-                        }
-                        - set(original_cards)
-                        if paper_selection is None
-                        else ()
-                    ),
+                    unscreened_failed_ids=unscreened_paper_failures,
                 )
                 manifest["automation_readiness"] = draft_readiness
             elif blockers and not isolate_reader_failures:
@@ -1660,6 +1695,7 @@ def run_daily_report(
                 publication=manifest.get("publication_decision"),
                 expected_ids=draft_readiness["expected_item_ids"],
                 written_ids=draft_readiness["written_item_ids"],
+                unscreened_ids=draft_readiness.get("unscreened_failed_item_ids", ()),
             )
             manifest["review_checklist"] = checklist
             manifest["pending_review_items"] = len(checklist)

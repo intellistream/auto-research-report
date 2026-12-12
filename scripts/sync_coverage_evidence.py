@@ -191,7 +191,7 @@ def main():
         + "\n"
     )
     coverage_before, marker, tail = after.partition(COVERAGE_BEGIN)
-    for filename in ("reader_sources.py", "reader_receipts.py"):
+    for filename in ("reader_sources.py", "reader_receipts.py", "paper_failures.py"):
         selection_contract = ast.parse(
             (ROOT / "src/sage_vllm_daily/contracts" / filename).read_text("utf-8")
         )

@@ -2238,15 +2238,47 @@ class Scheduler:
                 "source_qa": "pending",
                 "resume": {},
             }
-            inherited_selection = selection is None and record.get("legacy_pending_reuse") is True
+            proof = record.get("paper_selection", {})
+            previous = record.get("attempts", [{}])[-1] if record.get("attempts") else {}
+            legacy_stop = (
+                "run" in record.get("command", ())
+                and "--paper-high-value-screen" in record.get("command", ())
+                and isinstance(previous, dict)
+                and previous.get("paper_selection_status") == "pending"
+            )
+            inherited_selection = selection is None and (
+                record.get("legacy_pending_reuse") is True
+                or legacy_stop
+                or isinstance(proof, dict)
+                and proof.get("mode") == "normal"
+                and proof.get("status") == "pending"
+            )
             if inherited_selection:
                 try:
                     proof = record["paper_selection"]
+                    original_command = record.get("command", ())
+                    previous = record["attempts"][-1]
+                    if not isinstance(proof, dict) or not isinstance(previous, dict):
+                        raise ValueError("Invalid original paper selection proof or attempt")
+                    if (
+                        "run" not in original_command
+                        or "--paper-high-value-screen" not in original_command
+                        or "--paper-screen-only" in original_command
+                        or proof.get("mode") != "normal"
+                        or proof.get("status") != "pending"
+                        or not proof.get("pending_card_ids")
+                        or previous.get("paper_selection_output") != proof["path"]
+                        or previous.get("paper_selection_sha256") != proof["sha256"]
+                        or previous.get("paper_selection_status") != "pending"
+                        or record.get("last_exit_code") not in (None, 2)
+                        or previous.get("returncode") not in (None, 2)
+                    ):
+                        raise ValueError("Original pre-analysis selection inheritance is unproven")
                     selection = persistent_file(Path(proof["path"]), self.root)
                     selection_sha256 = proof["sha256"]
                     if digest(selection) != selection_sha256:
                         raise ValueError("Inherited paper selection changed")
-                except (OSError, ValueError, KeyError, TypeError):
+                except (OSError, ValueError, KeyError, TypeError, IndexError):
                     self._failure(
                         record,
                         f"Cannot inherit sealed paper selection; review then use run-once --date {day} --retry --paper-selection-checkpoint <verified-path>",

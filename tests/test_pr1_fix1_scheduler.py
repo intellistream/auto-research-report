@@ -45,7 +45,7 @@ def digest(raw):
 def native_run(pipeline, tmp_path):
     """Use the real writer/projection/exporter and a complete sealed candidate ledger."""
 
-    def make(written=17, *, mixed=False, label="case"):
+    def make(written=17, *, mixed=False, label="case", legacy_failure=False, field_overrides=None):
         scope = tmp_path / label
         source, replay_archive, originals, generator = pipeline(19 if mixed else 20)
         inventory = read(source.with_name("pr-inventory.json"))
@@ -143,6 +143,48 @@ def native_run(pipeline, tmp_path):
                     metadata=SimpleNamespace(identifier="2610.00001", version="v1"),
                 )
             )
+        if legacy_failure:
+            assert mixed
+            missing = copy.deepcopy(records[-1])
+            missing.update(record_id="arxiv:2610.00002", title="Processing a different cache")
+            missing["metadata"].update(
+                identifier="2610.00002", atom_id="https://arxiv.org/abs/2610.00002v1"
+            )
+            records.append(missing)
+            outcomes[-1]["useful_records"] += 1
+            replay_collection(replay_archive).records.append(
+                SimpleNamespace(
+                    source_type="arxiv",
+                    record_id=missing["record_id"],
+                    title=missing["title"],
+                    metadata=SimpleNamespace(identifier="2610.00002", version="v1"),
+                )
+            )
+            write(
+                source.with_name("events.jsonl"),
+                dict(
+                    source_type="arxiv",
+                    event_id="arxiv:2610.00002@v1",
+                    arxiv_id="2610.00002",
+                    version="v1",
+                    title=missing["title"],
+                    url=missing["metadata"]["atom_id"],
+                    event_type="first_submission",
+                    observed_at=start,
+                    occurred_at=start,
+                    abstract=missing["content"],
+                    provenance="arxiv",
+                ),
+            )
+            inventory["analysis_failures"] = [
+                dict(
+                    event_id="arxiv:2610.00002@v1",
+                    error_type="TimeoutError",
+                    stage="analysis",
+                    retryable=True,
+                    report_section=None,
+                )
+            ]
         source.write_text(
             "".join(current.model_dump_json() + "\n" for current in originals), encoding="utf-8"
         )
@@ -193,7 +235,12 @@ def native_run(pipeline, tmp_path):
 
         class Writer(generator):
             def write_reader_entry(self, card_id, sources):
-                return dict(fixtures.FIELDS_VALUE) if card_id in ids[:written] else {}
+                if card_id not in ids[:written]:
+                    return {}
+                return {
+                    **fixtures.FIELDS_VALUE,
+                    **(field_overrides or {}).get(ids.index(card_id), {}),
+                }
 
             def audit_reader_entry(self, card_id, fields, sources):
                 receipt = fixtures.native_review(fields, sources)
@@ -239,7 +286,15 @@ def native_run(pipeline, tmp_path):
         except DailyReportFailed as error:
             failure = error
         return SimpleNamespace(
-            root=scope, archive=archive, output=output_root, folder=folder, ids=ids, failure=failure
+            root=scope,
+            archive=archive,
+            output=output_root,
+            folder=folder,
+            ids=ids,
+            failure=failure,
+            source=source,
+            writer=Writer,
+            originals=originals,
         )
 
     return make
@@ -307,12 +362,27 @@ def test_real_scheduler_rejects_corrupted_scope_and_missing_explanations(native_
 
 
 @pytest.mark.parametrize(
-    "scenario", ["exit_receipt", "missing_receipt", "interrupted", "incomplete"]
+    "scenario", ["exit_receipt", "missing_receipt", "interrupted", "incomplete", "corrupt"]
 )
+@pytest.mark.parametrize("legacy_mixed", [False, True])
 def test_real_reconcile_and_next_schedule_never_rerun_valid_internal_draft(
-    native_run, tmp_path, monkeypatch, scenario
+    native_run, tmp_path, monkeypatch, scenario, legacy_mixed
 ):
-    run = native_run(16)
+    run = native_run(16, mixed=legacy_mixed, legacy_failure=legacy_mixed)
+    assert run.failure is None
+    assert gate["validate_coverage_files"](
+        run.folder, run.root, run.archive, generator_src=ROOT / "src", allow_internal=True
+    )
+    assert (
+        scheduler.check_program_output(
+            run.output, DAY.isoformat(), run.root, generator_src=ROOT / "src", allow_internal=True
+        )["entries"]
+        == 16
+    )
+    with pytest.raises(scheduler.GateError):
+        scheduler.check_program_output(
+            run.output, DAY.isoformat(), run.root, generator_src=ROOT / "src"
+        )
     data = run.root.parent / "scheduler"
     day_root = data / "days" / DAY.isoformat()
     # Keep real directory relationships and every artifact; no output gate is mocked.
@@ -328,6 +398,8 @@ def test_real_reconcile_and_next_schedule_never_rerun_valid_internal_draft(
         shutil.rmtree(output)
     elif scenario == "incomplete":
         (folder / "report.docx").unlink()
+    elif scenario == "corrupt":
+        (folder / "report.docx").write_bytes(b"corrupt")
     font = tmp_path / "font.ttf"
     font.write_bytes(b"offline")
     config = scheduler.Config(

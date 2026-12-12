@@ -154,6 +154,32 @@ def assemble_from_checkpoint(checkpoint, output, *, day, font_files=None):
     failures = [AnalysisFailure.model_validate(row) for row in read("analysis-failures.json", [])]
     paper = read("paper-selection.json", {})
     inventory = read("pr-inventory.json", {})
+    unscreened = ()
+    if not paper and any(row.event_id.startswith("arxiv:") for row in failures):
+        from sage_vllm_daily.contracts.paper_failures import legacy_paper_failure_scope
+
+        proof = read("legacy-paper-failure-scope.json", {})
+        if (
+            proof.get("schema_version") != "legacy-paper-failure-scope/1"
+            or proof.get("collection_manifest_sha256")
+            != read("diagnostics.json", {}).get("reader_source_sha256")
+            or inventory
+            and proof["collection_manifest_sha256"] != inventory.get("collection_manifest_sha256")
+        ):
+            raise ValueError("legacy_paper_failure_scope_binding")
+        scope = legacy_paper_failure_scope(
+            proof["records"],
+            [json.loads(line) for line in blobs["cards.jsonl"].splitlines() if line.strip()],
+            [
+                json.loads(line)
+                for line in blobs.get("events.jsonl", b"").splitlines()
+                if line.strip()
+            ],
+            [row.model_dump(mode="json") for row in failures],
+        )
+        if any(proof.get(key) != value for key, value in scope.items()):
+            raise ValueError("legacy_paper_failure_scope_changed")
+        unscreened = scope["unscreened_failed_item_ids"]
     days = {
         value.get("day")
         for value in (old, inventory, paper, read("input.json", {}), read("selection.json", {}))
@@ -196,9 +222,7 @@ def assemble_from_checkpoint(checkpoint, output, *, day, font_files=None):
         deliveries,
         expected_ids=paper.get("selected_card_ids", ()),
         failures=failures,
-        unscreened_failed_ids=old.get("automation_readiness", {}).get(
-            "unscreened_failed_item_ids", ()
-        ),
+        unscreened_failed_ids=unscreened,
     )
     cards = adapt_cards(batch)
     prior_report = None
@@ -328,6 +352,7 @@ def assemble_from_checkpoint(checkpoint, output, *, day, font_files=None):
         publication=publication,
         expected_ids=readiness["expected_item_ids"],
         written_ids=readiness["written_item_ids"],
+        unscreened_ids=unscreened,
     )
     manifest = {
         **old,
