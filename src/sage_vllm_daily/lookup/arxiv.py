@@ -43,6 +43,30 @@ from sage_vllm_daily.schemas import EvidenceItem
 
 ALLOWED_DOMAINS = ("export.arxiv.org", "arxiv.org")
 DEFAULT_WANT = ("method", "experiment", "evaluation", "limitation")
+_NONBODY_HEADINGS = {
+    "abstract",
+    "acknowledgment",
+    "acknowledgments",
+    "acknowledgement",
+    "acknowledgements",
+    "references",
+    "bibliography",
+}
+_NONBODY_MARKERS = {
+    "ltx_abstract",
+    "ltx_bibliography",
+    "ltx_acknowledgment",
+    "ltx_acknowledgments",
+    "ltx_acknowledgement",
+    "ltx_acknowledgements",
+    "doc-abstract",
+    "doc-bibliography",
+    "doc-biblioentry",
+    "doc-acknowledgment",
+    "doc-acknowledgments",
+    "doc-acknowledgement",
+    "doc-acknowledgements",
+}
 _ID = re.compile(r"(?P<base>(?:\d{4}\.\d{4,5}|[a-z][a-z.-]*/\d{7}))(?P<v>v[1-9]\d*)?\Z")
 _ATOM = "{http://www.w3.org/2005/Atom}"
 _ALIASES = {
@@ -201,9 +225,18 @@ def parse_fixed_version_source(
             visible = _text(root)
             units = [
                 ("arxiv_section", loc, text)
-                for loc, text in _sections(root, url, (), include_abstract=not screening_identity)
+                for loc, text in _sections(
+                    root,
+                    url,
+                    (),
+                    include_abstract=not screening_identity,
+                    exclude_nonbody=screening_identity,
+                )
             ]
-            units += [("arxiv_table", loc, text) for loc, text in _tables(root, url)]
+            units += [
+                ("arxiv_table", loc, text)
+                for loc, text in _tables(root, url, exclude_nonbody=screening_identity)
+            ]
         except (UnicodeError, RecursionError):
             raise ArxivError("invalid_html") from None
         parser = {"parser": FIXED_HTML_PARSER, "parser_version": "1"}
@@ -765,7 +798,9 @@ def _document_titles(root):
     return candidates
 
 
-def _text(node: _Node, *, skip_sections=False, skip_tables=False) -> str:
+def _text(node: _Node, *, skip_sections=False, skip_tables=False, skip_nonbody=False) -> str:
+    if skip_nonbody and _nonbody_node(node):
+        return ""
     parts = []
     for child in node.children:
         if isinstance(child, str):
@@ -776,7 +811,12 @@ def _text(node: _Node, *, skip_sections=False, skip_tables=False) -> str:
             or skip_tables
             and (_table_grid(child) or "ltx_table" in (child.attrs.get("class") or "").split())
         ):
-            value = _text(child, skip_sections=skip_sections, skip_tables=skip_tables)
+            value = _text(
+                child,
+                skip_sections=skip_sections,
+                skip_tables=skip_tables,
+                skip_nonbody=skip_nonbody,
+            )
             if "ltx_tag" in (child.attrs.get("class") or "").split():
                 value += " "
             # Inline tags must not introduce spaces inside words or math symbols.
@@ -808,9 +848,41 @@ def _heading(section: _Node) -> str:
     )
 
 
-def _sections(root: _Node, url: str, want: tuple[str, ...], *, include_abstract=True):
+def _nonbody_node(node):
+    """Recognize explicit back matter, without keyword-matching ordinary prose."""
+    markers = set(
+        ((node.attrs.get("class") or "") + " " + (node.attrs.get("role") or "")).casefold().split()
+    )
+    if markers & _NONBODY_MARKERS:
+        return True
+    if node.tag != "section":
+        return False
+    title = next(
+        (
+            part
+            for part in node.walk()
+            if re.fullmatch(r"h[1-6]", part.tag)
+            and next((parent for parent in part.ancestors() if parent.tag == "section"), None)
+            is node
+        ),
+        None,
+    )
+    heading = " ".join(_text(title).casefold().split()) if title is not None else ""
+    heading = re.sub(r"^(?:\d+(?:\.\d+)*|[ivxlcdm]+|[a-z])(?:[.)]\s*|\s+)", "", heading)
+    return heading.strip(" .:") in _NONBODY_HEADINGS
+
+
+def _in_nonbody(node):
+    return any(_nonbody_node(part) for part in (node, *node.ancestors()))
+
+
+def _sections(
+    root: _Node, url: str, want: tuple[str, ...], *, include_abstract=True, exclude_nonbody=False
+):
     for node in root.walk():
         if node.tag != "section" or not _heading(node):
+            continue
+        if exclude_nonbody and _in_nonbody(node):
             continue
         if not include_abstract and (
             _heading(node).casefold() == "abstract"
@@ -828,7 +900,7 @@ def _sections(root: _Node, url: str, want: tuple[str, ...], *, include_abstract=
             for title in headings
         ):
             continue
-        content = _text(node, skip_sections=True, skip_tables=True)
+        content = _text(node, skip_sections=True, skip_tables=True, skip_nonbody=exclude_nonbody)
         if content:
             anchor = node.attrs.get("id")
             # Without a real id, cite the fixed document plus its heading in text.
@@ -841,11 +913,13 @@ def _table_grid(node: _Node) -> bool:
     )
 
 
-def _tables(root: _Node, url: str):
+def _tables(root: _Node, url: str, *, exclude_nonbody=False):
     seen = {}
     containers = set()
     for node in root.walk():
         if not _table_grid(node) or any(_table_grid(a) for a in node.ancestors()):
+            continue
+        if exclude_nonbody and _in_nonbody(node):
             continue
         container = next(
             (a for a in node.ancestors() if "ltx_table" in (a.attrs.get("class") or "").split()),
@@ -859,7 +933,7 @@ def _tables(root: _Node, url: str):
             continue
         containers.add(id(container))
         captions = [n for n in container.walk() if n.tag in {"caption", "figcaption"}]
-        caption = " ".join(_text(n) for n in captions)
+        caption = " ".join(_text(n, skip_nonbody=exclude_nonbody) for n in captions)
         anchor = container.attrs.get("id") or node.attrs.get("id") or ""
         number = re.search(r"\bTable\s+([A-Z](?:\.)?\d+|\d+)\b", caption, re.I) or re.search(
             r"(?:^|\.)T(\d+)$", anchor
@@ -893,7 +967,7 @@ def _tables(root: _Node, url: str):
                     and {"ltx_td", "ltx_th"} & set((cell.attrs.get("class") or "").split())
                 ):
                     continue
-                value = _text(cell)
+                value = _text(cell, skip_nonbody=exclude_nonbody)
                 spans = [
                     f"{k}={cell.attrs[k]}"
                     for k in ("rowspan", "colspan")
@@ -1149,7 +1223,9 @@ class ArxivClient:
         sections = list(_sections(root, url, tuple(want)))
         if tuple(want) == DEFAULT_WANT:
             if not sections:
-                sections = list(_sections(root, url, (), include_abstract=False))
+                sections = list(
+                    _sections(root, url, (), include_abstract=False, exclude_nonbody=True)
+                )
             # A long algorithm section must not use the caller's evidence budget
             # before we reach the measured results and their testing conditions.
             measured = {

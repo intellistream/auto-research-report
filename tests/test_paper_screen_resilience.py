@@ -27,6 +27,26 @@ ABSTRACT = (
     "compares measured runtime with independent reference implementations across multiple "
     "hardware configurations, workload sizes, and numerical precision settings."
 )
+NONBODY_TEXT = "This text only credits funding or lists bibliographic references."
+NONBODY_VARIANTS = [
+    ("Acknowledgments", ""),
+    ("Acknowledgements", ""),
+    ("Acknowledgment", ""),
+    ("Acknowledgement", ""),
+    (" 7.  aCkNoWlEdGeMeNtS ", ""),
+    ("References", ""),
+    ("Bibliography", ""),
+    (" 8.2.  REFERENCES ", ""),
+    ("VIII. Bibliography", ""),
+    ("Funding", 'class="ltx_acknowledgement"'),
+    ("Funding", 'class="ltx_acknowledgements"'),
+    ("Funding", 'class="ltx_acknowledgment"'),
+    ("Funding", 'class="ltx_acknowledgments"'),
+    ("Primary Sources", 'class="ltx_bibliography"'),
+    ("Funding", 'role="doc-acknowledgments"'),
+    ("Primary Sources", 'role="doc-bibliography"'),
+    ("Primary Sources", 'role="doc-biblioentry"'),
+]
 
 
 @pytest.fixture(autouse=True)
@@ -182,6 +202,172 @@ def pdf(title="Synthetic paper 0", identifier="2612.00001"):
     canvas.drawString(30, 750, engine.TEXT)
     canvas.save()
     return output.getvalue()
+
+
+def nonbody_section(heading, attrs="", *, nested=False):
+    content = f"<p>{NONBODY_TEXT}</p>"
+    if nested:
+        content += (
+            f'<section id="funding"><h3>Funding</h3><p>{NONBODY_TEXT}</p>'
+            f'<section id="sources"><h4>Primary Sources</h4><p>{NONBODY_TEXT}</p></section>'
+            '<table id="T99"><caption>Table 99</caption>'
+            f"<tr><td>{NONBODY_TEXT}</td></tr></table></section>"
+        )
+    return f'<section id="backmatter" {attrs}><h2>{heading}</h2>{content}</section>'
+
+
+def nonbody_document(content, *, body=False):
+    return document(
+        "<h1>Synthetic paper 0</h1>", identifier="2612.00001", sections=int(body)
+    ).replace(b"</body>", content.encode() + b"</body>")
+
+
+@pytest.mark.parametrize("heading,attrs", NONBODY_VARIANTS)
+def test_nonbody_inventory_and_default_heading_fallback_are_empty(heading, attrs):
+    body = nonbody_document(nonbody_section(heading, attrs))
+    items, _ = parse(body, "Synthetic paper 0", identifier="2612.00001")
+    assert items == []
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, content=body))
+    ) as client:
+        with arxiv.ArxivClient(
+            client=client, pacer=arxiv.RequestPacer(clock=lambda: 0.0, sleep=lambda _: None)
+        ) as reader:
+            assert reader.paper_sections("2612.00001", "v1") == []
+            # Explicit shared-reader inventory and the legacy parser keep their old behavior.
+            assert reader.paper_sections("2612.00001", "v1", want=())
+    legacy, _ = arxiv.parse_fixed_version_source(
+        body,
+        arxiv_id="2612.00001",
+        version="v1",
+        title="Synthetic paper 0",
+        format="html",
+        deadline=time.monotonic() + 30,
+    )
+    assert legacy
+
+
+@pytest.mark.parametrize("heading", ["Acknowledgements", "References"])
+def test_nested_subheadings_do_not_mask_the_nonbody_parent(heading):
+    content = (
+        f'<section id="backmatter"><h2>{heading}</h2><div><h3>Funding</h3>'
+        f'<section id="nested"><h4>Primary Sources</h4><p>{NONBODY_TEXT}</p></section>'
+        "</div></section>"
+    )
+    body = nonbody_document(content)
+    items, _ = parse(body, "Synthetic paper 0", identifier="2612.00001")
+    assert items == []
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, content=body))
+    ) as client:
+        with arxiv.ArxivClient(
+            client=client, pacer=arxiv.RequestPacer(clock=lambda: 0.0, sleep=lambda _: None)
+        ) as reader:
+            assert reader.paper_sections("2612.00001", "v1") == []
+
+
+@pytest.mark.parametrize("channel", ["normal", "resolve"])
+@pytest.mark.parametrize("pdf_available", [False, True])
+@pytest.mark.parametrize("kind", ["acknowledgements", "bibliography", "combined", "nested"])
+def test_only_nonbody_html_falls_back_or_stays_pending(
+    tmp_path, monkeypatch, channel, pdf_available, kind
+):
+    parent = engine.original(tmp_path, monkeypatch, missing=(0,))
+    old, inputs = engine.validate(parent)
+    sections = {
+        "acknowledgements": nonbody_section("Acknowledgments"),
+        "bibliography": nonbody_section("References", 'class="ltx_bibliography"'),
+        "combined": nonbody_section("Acknowledgements", 'class="ltx_acknowledgement"')
+        + nonbody_section("Bibliography"),
+        "nested": nonbody_section("7. Acknowledgements", nested=True)
+        + nonbody_section("References", nested=True),
+    }
+    body = nonbody_document(sections[kind])
+    items, _ = parse(body, "Synthetic paper 0", identifier="2612.00001")
+    assert items == []  # Nested sections and their tables are nonbody too.
+    pdf_body = pdf() if pdf_available else b"unavailable"
+    requests = engine.http_sources(
+        monkeypatch,
+        lambda request: httpx.Response(200, content=body)
+        if "/html/" in request.url.path
+        else httpx.Response(200 if pdf_available else 404, content=pdf_body),
+    )
+    calls = engine.model(monkeypatch)
+    if channel == "normal":
+        monkeypatch.setattr(sources, "_lookup", LOOKUP)
+        result = operator._screen(
+            contract.load_items(inputs["parent_cards_ref"]["path"]),
+            day=old["day"],
+            collection_path=inputs["collection"]["path"],
+            reader_checkpoint=None,
+            state_dir=tmp_path / "nonbody-state",
+            output_dir=tmp_path / "nonbody-output",
+            config=engine.CONFIG,
+            title_normalizer=_fulltext_title,
+        )
+    else:
+        result = engine.resolve(parent, tmp_path, refresh_sources="missing")
+    audit, refreshed = engine.validate(result)
+    candidate = next(iter(refreshed["candidates"].values()))
+    assert candidate["substantive_sources"] is pdf_available
+    assert audit["status"] == ("complete" if pdf_available else "pending")
+    assert len(calls) == int(pdf_available)
+    assert not any(NONBODY_TEXT in text for text in candidate["sources"].values())
+    if not pdf_available:
+        assert set(candidate["source_kinds"].values()) == {"abstract"}
+    assert requests == ["https://arxiv.org/html/2612.00001v1", "https://arxiv.org/pdf/2612.00001v1"]
+    assert candidate["material_usage"]["http_requests"] == 2
+
+
+def test_mixed_body_excludes_nonbody_subtrees_and_cannot_cite_them_for_insufficient(
+    tmp_path, monkeypatch
+):
+    parent = engine.original(tmp_path, monkeypatch, missing=(0,))
+    _, inputs = engine.validate(parent)
+    candidate = next(iter(inputs["candidates"].values()))
+    content = nonbody_section("7. Acknowledgements", nested=True) + nonbody_section(
+        "References", nested=True
+    )
+    # Semantic wrappers may sit inside a genuine section, without being a section themselves.
+    wrapped = f'<div role="doc-bibliography"><h3>Primary Sources</h3><p>{NONBODY_TEXT}</p><section id="wrapped"><h4>Funding</h4><p>{NONBODY_TEXT}</p></section></div>'
+    body = nonbody_document(content, body=True).replace(
+        b"</p></section>", b"</p>" + wrapped.encode() + b"</section>", 1
+    )
+    body = body.replace(
+        b"</body>",
+        b'<table id="S0.T1"><caption>Table 1</caption><tr><td>Measured latency</td><td>100 ms</td></tr></table></body>',
+    )
+    engine.http_sources(monkeypatch, lambda _: httpx.Response(200, content=body))
+    refreshed, _ = sources.refresh_fixed_version_sources(
+        candidate, directory=tmp_path / "mixed-sources", deadline=time.monotonic() + 30
+    )
+    assert refreshed["substantive_sources"]
+    assert len(refreshed["sources"]) == 3
+    assert set(refreshed["source_kinds"].values()) == {"abstract", "section", "table"}
+    assert not any(NONBODY_TEXT in text for text in refreshed["sources"].values())
+    assert engine.TEXT in refreshed["sources"][refreshed["source_order"][1]]
+    with pytest.raises(ValueError, match="paper_selection_citation_literal"):
+        contract.decision_from_reply(
+            json.dumps(answer(NONBODY_TEXT, support="insufficient")),
+            "arxiv:2612.00001@v1",
+            refreshed,
+        )
+    with pytest.raises(ValueError, match="paper_selection_insufficient_material"):
+        contract.decision_from_reply(
+            json.dumps(
+                answer(
+                    refreshed["sources"][refreshed["source_order"][0]],
+                    ref="s1",
+                    support="insufficient",
+                )
+            ),
+            "arxiv:2612.00001@v1",
+            refreshed,
+        )
+    row = contract.decision_from_reply(
+        json.dumps(answer(engine.TEXT, support="insufficient")), "arxiv:2612.00001@v1", refreshed
+    )
+    assert row["status"] == "exclude"
 
 
 @pytest.mark.parametrize("channel", ["normal", "resolve"])
