@@ -179,7 +179,7 @@ python -I -B deploy/scheduler.py --config config/scheduler.json run-once \
 
 低于任一达标线仍继续写出全部合格工程及合法 keep 论文，pending 论文只进入置顶的私有审稿清单。最终 `disposition_table`（`daily-disposition/1`）驱动页首总数、分路数、保留、排除、待筛与待写，部署算法由 `scripts/sync_coverage_evidence.py` 从原生契约生成并校验同步。版本、根档、台账、零可信正文或导出一致性错误继续 fail-closed。
 
-产出六件套 `report.json/report.md/report.docx/numbers.json/flow.svg/flow.png`，另存 manifest 与私有 `review-checklist.json`。`delivery_result` 分开记录 `artifact_valid/screen_coverage/written_coverage/review_required/publication_ready`。达标为 `reviewable`（旧 status 可为 `complete_with_pending`）；有正文但覆盖不足或整路缺稿为 `delivery_result.state=partial_draft`，清单使用 `status=internal_partial`，页首明确标为内部部分稿，scheduler 与旧版网站公开导入器都拒绝。无可信正文或契约损坏为 `failed`。三态都不代替人工签字，机器始终写 `publication_ready=false`。文风建议单列，完整模型候选先存 `reader-candidates.json`；来源型号、数字、版本和独立事实回执校验不放松。
+产出六件套 `report.json/report.md/report.docx/numbers.json/flow.svg/flow.png`，另存 manifest 与私有 `review-checklist.json`。`delivery_result` 分开记录 `artifact_valid/screen_coverage/written_coverage/review_required/publication_ready`。达标为 `reviewable`（旧 status 可为 `complete_with_pending`）；有正文但覆盖不足或整路缺稿为 `delivery_result.state=partial_draft`，清单使用 `status=internal_partial`，页首明确标为内部部分稿。公开导入验收与旧版网站导入器都拒绝；调度收尾仅在完整校验后保留为 `review_blocked`，不自动重跑，缺退出回执如实记录。无可信正文或契约损坏为 `failed`。三态都不代替人工签字，机器始终写 `publication_ready=false`。文风建议单列，完整模型候选先存 `reader-candidates.json`；来源型号、数字、版本和独立事实回执校验不放松。
 
 `resolve-paper-screen-once` 保持旧退出码：封存 complete 返回 0，封存后仍有 pending 或预检拒绝返回 2。stdout 的 `paper-screen-resolution/1` 收据用 `sealed=true/state=sealed_pending` 与 `sealed=false/state=preflight_rejected` 明确区分；调用方应验证收据及封存散列，不能只看退出码。
 

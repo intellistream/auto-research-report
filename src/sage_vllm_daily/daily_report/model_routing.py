@@ -3,6 +3,7 @@
 import copy
 import hashlib
 import json
+import math
 import os
 import re
 import stat
@@ -13,8 +14,6 @@ from uuid import uuid4
 from sage_vllm_daily.agents.harness import (
     HarnessError,
     LLMResponse,
-    ModelRateLimited,
-    ModelTransportError,
     _InvalidFinalJSON,
 )
 from sage_vllm_daily.daily_report.generation import ModelGenerator, ReportModelUnavailable
@@ -156,6 +155,26 @@ def _short(value, limit):
 
 def _settings(value):
     return asdict(value) if is_dataclass(value) else vars(value)
+
+
+def _safe_priority_failure(state):
+    """Only explicit pre-send or measured rejection receipts permit fallback."""
+    if not isinstance(state, dict) or state.get("retry_safe") is not True:
+        return False
+    if state.get("stage") == "not_sent":
+        return state.get("usage") == "none" and "http_status" not in state
+    amount = state.get("amount_usd")
+    status = state.get("http_status")
+    return (
+        state.get("stage") == "server_rejected"
+        and state.get("usage") == "known"
+        and type(status) is int
+        and (status == 429 or 500 <= status < 600)
+        and state.get("billing_source") in {"go", "go-plus", "go-teams"}
+        and type(amount) in (int, float)
+        and math.isfinite(amount)
+        and amount >= 0
+    )
 
 
 class _DailyState:
@@ -390,6 +409,7 @@ class HybridModelGenerator(ModelGenerator):
                 or plan["status"] != "selection_failed"
                 or plan.get("error_code") != "selector_failed"
                 or plan.get("selected") != []
+                or not _safe_priority_failure(plan.get("delivery_state"))
                 or plan.get("error_type")
                 not in {
                     "HarnessError",
@@ -647,17 +667,8 @@ class HybridModelGenerator(ModelGenerator):
             self._save_state()
             return plan
         except (ValueError, TypeError, HarnessError, ReportModelUnavailable) as error:
-            transient = isinstance(
-                error, (ModelRateLimited, ModelTransportError, ReportModelUnavailable)
-            ) or (
-                type(error) is HarnessError
-                and bool(
-                    re.fullmatch(
-                        r"(?:Model request failed with HTTP 5\d\d|Model transport failed|offline timeout)",
-                        str(error),
-                    )
-                )
-            )
+            state = getattr(error, "delivery_state", None)
+            transient = _safe_priority_failure(state) and getattr(error, "retry_safe", True) is True
             code = (
                 error.error_code
                 if isinstance(error, _SelectionInvalid)
@@ -672,6 +683,8 @@ class HybridModelGenerator(ModelGenerator):
                 error_type="ValueError" if isinstance(error, ValueError) else type(error).__name__,
                 error_code=code,
             )
+            if isinstance(state, dict):
+                plan["delivery_state"] = copy.deepcopy(state)
             self.fallbacks.append({"stage": "hybrid-priority", "reason": "selection_failed"})
             if transient:
                 plan["priority_selection_skipped"] = True

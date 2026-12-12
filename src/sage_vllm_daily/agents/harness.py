@@ -41,10 +41,13 @@ the supplied final schema, or a tool request when tools are explicitly enabled.
 
 
 class HarnessError(RuntimeError):
-    def __init__(self, message: str = "", *, details: list[dict] | None = None):
+    def __init__(
+        self, message: str = "", *, details: list[dict] | None = None, delivery_state=None
+    ):
         super().__init__(message)
         # Locations, error types and application-authored validator messages only.
         self.details = list(details or [])
+        self.delivery_state = delivery_state
 
 
 def safe_validation_details(error: ValidationError) -> list[dict]:
@@ -87,19 +90,23 @@ class _OutputTruncated(HarnessError):
 
 
 class ModelRateLimited(HarnessError):
-    def __init__(self, retry_after: int | None = None):
+    def __init__(self, retry_after: int | None = None, *, delivery_state=None):
         self.retry_after = retry_after
-        super().__init__("Model request failed with HTTP 429")
+        super().__init__("Model request failed with HTTP 429", delivery_state=delivery_state)
 
 
 class ModelTransportError(HarnessError):
     """A request with no response/usage; never expose exception text or URLs."""
 
-    def __init__(self, code="transport_error", *, retry_safe=False, context=None):
+    def __init__(
+        self, code="transport_error", *, retry_safe=False, context=None, delivery_state=None
+    ):
         self.code = code
         self.retry_safe = retry_safe
         self.error_context = dict(context or {})
-        super().__init__(f"Model transport failed: {code}; usage unknown")
+        super().__init__(
+            f"Model transport failed: {code}; usage unknown", delivery_state=delivery_state
+        )
 
 
 def _safe_error_context(error, phase, state):
@@ -574,6 +581,33 @@ class LLMClient:
                     request=request,
                 )
             if response.status_code != 200:
+                delivery_state = {
+                    "stage": "server_rejected",
+                    "usage": "unknown",
+                    "retry_safe": False,
+                    "http_status": response.status_code,
+                }
+                if budget.card_id == "hybrid-priority" and (
+                    response.status_code == 429 or 500 <= response.status_code < 600
+                ):
+                    try:
+                        rejection_usage = response.json().get("usage", {}).get("opencode", {})
+                    except (ValueError, AttributeError):
+                        rejection_usage = {}
+                    amount = rejection_usage.get("allowance")
+                    source = rejection_usage.get("billing_source")
+                    if (
+                        source in {"go", "go-plus", "go-teams"}
+                        and type(amount) in {int, float}
+                        and 0 <= amount < math.inf
+                    ):
+                        delivery_state.update(
+                            usage="known", retry_safe=True, amount_usd=amount, billing_source=source
+                        )
+                        opencode_usage.update(go_allowance_usd=amount, billing_source=source)
+                if budget.card_id == "hybrid-priority":
+                    opencode_usage["delivery_state"] = delivery_state
+                    usage_unknown = delivery_state["usage"] == "unknown"
                 if self._opencode_session:
                     opencode_usage["http_status"] = response.status_code
                 if response.status_code == 429:
@@ -586,7 +620,7 @@ class LLMClient:
                     if re.fullmatch(r"[0-9]{1,8}", retry_after):
                         delay = int(retry_after)
                         opencode_usage["retry_after_seconds"] = delay
-                    raise ModelRateLimited(delay)
+                    raise ModelRateLimited(delay, delivery_state=delivery_state)
                 budget.check()
                 # Only explicit function-calling capability failures permit fallback.
                 unsupported = re.search(
@@ -600,7 +634,10 @@ class LLMClient:
                 ):
                     status = "tools_unsupported"
                     raise _ToolsUnsupported("Service does not support function calling")
-                raise HarnessError(f"Model request failed with HTTP {response.status_code}")
+                raise HarnessError(
+                    f"Model request failed with HTTP {response.status_code}",
+                    delivery_state=delivery_state,
+                )
             protocol_stage = "response_json"
             data = response.json()
             protocol_stage = "usage"
@@ -723,6 +760,19 @@ class LLMClient:
             raise
         except httpx.HTTPError as error:
             usage_unknown = True
+            retry_safe = (
+                isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
+                and not wire_started
+                and not transport_state["body_started"]
+            )
+            delivery_state = {
+                "stage": "not_sent" if retry_safe else "sent_or_unknown",
+                "usage": "none" if retry_safe else "unknown",
+                "retry_safe": retry_safe,
+            }
+            if budget.card_id == "hybrid-priority":
+                usage_unknown = not retry_safe
+                opencode_usage["delivery_state"] = delivery_state
             topic_call = budget.card_id.startswith("topic-")
             if self._opencode_session or topic_call:
                 opencode_usage["transport_error"] = type(error).__name__
@@ -736,7 +786,8 @@ class LLMClient:
                     status = "budget_exceeded"
                     raise
                 raise HarnessError(
-                    "Model transport failed; retry the run after checking connectivity"
+                    "Model transport failed; retry the run after checking connectivity",
+                    delivery_state=delivery_state,
                 ) from None
             status = (
                 "remote_protocol_error"
@@ -755,7 +806,7 @@ class LLMClient:
             # A concurrent deadline cannot turn a broken connection into a
             # token budget failure. Retry eligibility is a separate gate.
             raise ModelTransportError(
-                status, retry_safe=retry_safe, context=context
+                status, retry_safe=retry_safe, context=context, delivery_state=delivery_state
             ) from HarnessError(context["message"])
         except (KeyError, IndexError, TypeError, ValueError, AttributeError) as error:
             opencode_usage["protocol_error"] = type(error).__name__

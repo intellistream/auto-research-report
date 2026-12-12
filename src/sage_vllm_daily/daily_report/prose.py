@@ -2,6 +2,10 @@
 
 import re
 
+from sage_vllm_daily.contracts.reader_receipts import (
+    READER_EXCEPTION_DETAIL as _EXCEPTION_DETAIL,
+)
+from sage_vllm_daily.contracts.reader_receipts import READER_FILE_PATH as _FILE_PATH
 from sage_vllm_daily.editorial.mechanisms import validate_mechanisms
 from sage_vllm_daily.editorial.protected_results import UnitPacket, assemble_results, render_unit
 
@@ -32,11 +36,7 @@ _MODEL_OR_HARDWARE = re.compile(
 )
 _ARCHITECTURE_NAME = re.compile(r"MI\d{3}[A-Za-z]{0,2}|gfx\d{2,4}[a-z]?|SM\d{2,3}[a-z]?", re.I)
 _BYTE_READING = re.compile(r"(?<![A-Za-z0-9_.])\d[\d,.]*[ \t]*(?:[KMGT](?:i)?B)(?![A-Za-z0-9_./-])")
-_FILE_PATH = re.compile(r"(?:[A-Za-z_][\w.-]*[/\\])+([A-Za-z_][\w.-]*\.[A-Za-z]+)\b")
 _QUALIFIED_NAME = re.compile(r"\b(?:[A-Za-z_]\w*\.){2,}([A-Za-z_]\w*)\b")
-_EXCEPTION_DETAIL = re.compile(
-    r"\b([A-Z][A-Za-z]*(?:Error|Exception)):\s*[^\u3400-\u9fff，。；：\n]+"
-)
 _NO_TEST_PERFORMED = re.compile(
     r"未测|没(?:有)?测(?:过|量)|"
     r"(?:未|没有)(?:在[^。；，]{1,36})?(?:(?:执行|进行|开展|做)(?:过)?[^。；，]{0,12})?(?:测试|测量|验证)"

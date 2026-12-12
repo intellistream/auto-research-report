@@ -40,7 +40,7 @@ def selection_ready(audit):
     return selection_readiness(audit)["can_continue"]
 
 
-def reviewable_draft(manifest):
+def reviewable_draft(manifest, *, allow_internal=False):
     """A sealed, honest review checklist permits delivery, never automatic publishing."""
     result = manifest.get("delivery_result")
     if result is not None:
@@ -52,7 +52,8 @@ def reviewable_draft(manifest):
             return False
         if (
             result != expected_result
-            or result["state"] != "reviewable"
+            or result["state"]
+            not in ({"reviewable", "partial_draft"} if allow_internal else {"reviewable"})
             or not result["artifact_valid"]
         ):
             return False
@@ -111,12 +112,17 @@ def reviewable_draft(manifest):
         )
         and manifest.get("publication_ready") is False
         and manifest.get("review_status") == "needs_review"
-        and completion_ready(readiness.get("decided", 0), readiness.get("total", 0))
+        and (
+            completion_ready(readiness.get("decided", 0), readiness.get("total", 0))
+            or allow_internal
+            and result is not None
+            and result["artifact_valid"]
+        )
     )
 
 
-def _pending_review(manifest, *identities):
-    return reviewable_draft(manifest) and any(
+def _pending_review(manifest, *identities, allow_internal=False):
+    return reviewable_draft(manifest, allow_internal=allow_internal) and any(
         row["card_id"] in identities for row in manifest["review_checklist"]
     )
 
@@ -233,7 +239,15 @@ def _citations(citations, identity, ledger_row, raw_by_id, source_responses):
 
 
 def validate_candidate_coverage(
-    manifest, report_ids, outcomes, collection, ledger, plan, *, source_responses=None
+    manifest,
+    report_ids,
+    outcomes,
+    collection,
+    ledger,
+    plan,
+    *,
+    source_responses=None,
+    allow_internal=False,
 ):
     """Pure reconciliation; source_responses maps raw response IDs to verified JSON."""
     source_responses = source_responses or {}
@@ -294,7 +308,8 @@ def validate_candidate_coverage(
     }
     excluded = set(outcome_ids) - included - pending
     _require(
-        not pending or reviewable_draft(manifest), "Pending candidates lack a reviewable draft"
+        not pending or reviewable_draft(manifest, allow_internal=allow_internal),
+        "Pending candidates lack a reviewable draft",
     )
     records = collection.get("records", [])
     record_ids = [row["record_id"] for row in records]
@@ -308,7 +323,7 @@ def validate_candidate_coverage(
     _require(
         (
             included <= actual <= included | pending
-            if reviewable_draft(manifest)
+            if reviewable_draft(manifest, allow_internal=allow_internal)
             else actual == included
         )
         and included | pending
@@ -370,7 +385,9 @@ def validate_candidate_coverage(
             )
             if identity in pending:
                 _require(
-                    _pending_review(manifest, identity, candidate.get("event_id")),
+                    _pending_review(
+                        manifest, identity, candidate.get("event_id"), allow_internal=allow_internal
+                    ),
                     "Pending candidate is absent from the review checklist",
                 )
             continue
@@ -428,7 +445,10 @@ def validate_candidate_coverage(
     )
     _require(
         type(manifest.get("pending_cards")) is int
-        and (manifest["pending_cards"] == 0 or reviewable_draft(manifest)),
+        and (
+            manifest["pending_cards"] == 0
+            or reviewable_draft(manifest, allow_internal=allow_internal)
+        ),
         "Pending cards remain",
     )
     return {
@@ -669,7 +689,11 @@ def _paper_sources(card, record, *, abstract_locator=None):
         has_archived_abstract,
         "Paper card has no matching archived abstract: " + card["event"]["subject_id"],
     )
-    return sources
+    selected = select_paper_reader_blocks(
+        card["evidence_items"], metadata["identifier"], metadata["version"]
+    )
+    _require(bool(selected["sources"]), "Paper reader has no complete source block within budget")
+    return selected["sources"]
 
 
 def _reader_hash(value):
@@ -2008,6 +2032,90 @@ def _claim_byte_quantities(text):
 
 
 def _claim_display_quantity_text(text):
+    text = re.sub(
+        "第\\s*[零〇一二两三四五六七八九十百\\d]+\\s*(?:章|节|步|项|条|段|次|轮|个|行)", "", text
+    )
+    digits = dict(zip("零〇一二两三四五六七八九", "001223456789", strict=True))
+
+    def chinese(number):
+        whole, point, fraction = number.partition("点")
+        scale = 1
+        if point and fraction and (fraction[-1] in "千万亿"):
+            scale = {"千": 1000, "万": 10000, "亿": 100000000}[fraction[-1]]
+            fraction = fraction[:-1]
+        if point and (not fraction or any((char not in digits for char in fraction))):
+            return None
+        last_unit = max(
+            (index for index, char in enumerate(whole) if char in "十百千万亿"), default=-1
+        )
+        if (
+            last_unit >= 0
+            and whole[last_unit] != "十"
+            and whole[last_unit + 1 :]
+            and ("零" not in whole[last_unit + 1 :])
+            and ("〇" not in whole[last_unit + 1 :])
+        ):
+            return None
+        if all((char in digits for char in whole)):
+            value = "".join((digits[char] for char in whole))
+        else:
+            total = section = current = 0
+            for char in whole:
+                if char in digits:
+                    current = int(digits[char])
+                elif char in "十百千":
+                    section += (current or 1) * {"十": 10, "百": 100, "千": 1000}[char]
+                    current = 0
+                else:
+                    group_scale = {"万": 10000, "亿": 100000000}[char]
+                    section += current
+                    total = (
+                        (total + section) * group_scale
+                        if char == "亿"
+                        else total + section * group_scale
+                    )
+                    section = current = 0
+            value = str(total + section + current)
+        value += "." + "".join((digits[char] for char in fraction)) if point else ""
+        return format(Decimal(value) * scale, "f")
+
+    def quantity(match):
+        number, unit = (match["number"], match["unit"])
+        suffix = text[match.end() :]
+        if number in {"千", "万", "亿"} and re.search(
+            "\\d[\\d,.eE+-]*\\s*$", text[: match.start()]
+        ):
+            return match[0]
+        if (
+            unit in {"个", "次", "台", "卡"}
+            and number == "一"
+            or (unit == "次" and re.match("提交|启动|(?:时间|空间|计算)?复杂度", suffix))
+            or (unit == "个" and suffix.startswith("批次"))
+        ):
+            return match[0]
+        value = chinese(number)
+        if value is None:
+            return match[0]
+        if unit == "成":
+            value, unit = (format(Decimal(value) * 10, "f"), "%")
+        return ("-" if match["sign"] else "") + value + unit
+
+    text = re.sub(
+        "百分之([零〇一二两三四五六七八九十百千万亿点]+)",
+        lambda match: chinese(match[1]) + "%" if chinese(match[1]) is not None else match[0],
+        text,
+    )
+    text = re.sub(
+        "([一二两三四五六七八九十])成([零〇一二两三四五六七八九])",
+        lambda match: format(Decimal(chinese(match[1])) * 10 + Decimal(chinese(match[2])), "f")
+        + "%",
+        text,
+    )
+    text = re.sub(
+        "(?<![数几上负零〇一二两三四五六七八九十百千万亿点])(?P<sign>负?)(?P<number>[零〇一二两三四五六七八九十百千万亿点]+)\\s*(?P<unit>[毫微纳]?秒|倍|成|[%％]|台|卡|个|次|词元|令牌|请求|[千兆吉太]字节)",
+        quantity,
+        text,
+    )
     text = re.sub("(?<=[A-Za-z0-9_])(?<!\\de)(?<!\\dE)-(?=\\d)", " ", text)
     text = re.sub("\\bboth\\b", "two", text, flags=re.I)
     scales = {
@@ -2050,6 +2158,28 @@ def _claim_display_numbers_anchored(text, excerpts):
     if _claim_byte_quantities(text) - _claim_byte_quantities(excerpts):
         return False
     readings = _quantity_extract_numbers(text)
+    reported = _quantity_extract_numbers(excerpts)
+    for number in readings:
+        same_values = [raw for raw in reported if raw.value == number.value]
+        if (
+            number.unit
+            and same_values
+            and (
+                not any(
+                    (
+                        not raw.unit or _quantity_canonical(number) == _quantity_canonical(raw)
+                        for raw in same_values
+                    )
+                )
+            )
+            and (
+                not (
+                    number.unit in {"%", "x"}
+                    and _quantity_number_supported(number, text, [excerpts], _EvidenceProfile())
+                )
+            )
+        ):
+            return False
     required = set().union(*(_exact_numbers(n.raw) for n in readings))
     required.update(
         (
@@ -2058,14 +2188,30 @@ def _claim_display_numbers_anchored(text, excerpts):
                 "(?<![第负零〇一二两三四五六七八九十百千万亿点])[数几上]?[负零〇一二两三四五六七八九十百千万亿点]+\\s*(?:秒|倍|[%％]|台|卡|个|次)",
                 text,
             )
-            if not (match[0].endswith("次") and re.match("提交|启动", text[match.end() :]))
+            if not (
+                match[0].endswith("次")
+                and re.match("提交|启动", text[match.end() :])
+                or (
+                    match[0] in {"两个", "二个"}
+                    and text[match.end() :].startswith("批次")
+                    and (
+                        len(
+                            {
+                                n.raw
+                                for n in readings
+                                if _exact_numbers(n.raw) <= _exact_numbers(excerpts)
+                            }
+                        )
+                        >= 2
+                    )
+                )
+            )
             for number in _exact_numbers(match[0])
         )
     )
     missing = _claim_unanchored_fact_numbers(text, excerpts) & required
     if not missing:
         return True
-    reported = _quantity_extract_numbers(excerpts)
     for number in readings:
         tokens = _exact_numbers(number.raw) & missing
         if not tokens:
@@ -2074,6 +2220,13 @@ def _claim_display_numbers_anchored(text, excerpts):
         decline = bool(re.search("下降|降低|减少|缩短|回落|降|少|差", clause))
         approximate = bool(re.search("(?:约|大约|近)\\s*$", clause))
         for raw in reported:
+            if (
+                number.unit
+                and raw.unit
+                and (_quantity_canonical(number) == _quantity_canonical(raw))
+            ):
+                missing.difference_update(tokens)
+                break
             if number.unit and raw.unit and (number.unit != raw.unit):
                 continue
             value = abs(raw.value) if decline and number.value > 0 else raw.value
@@ -2465,6 +2618,8 @@ def _paper_coverage(
     publication_decisions=None,
     analysis_failed_ids=(),
     drafts=None,
+    *,
+    allow_internal=False,
 ):
     request, records = collection["request"], {}
     window = request["window"]
@@ -2511,7 +2666,8 @@ def _paper_coverage(
         "arXiv collection is incomplete",
     )
     _require(
-        not manifest.get("pending_papers") or reviewable_draft(manifest),
+        not manifest.get("pending_papers")
+        or reviewable_draft(manifest, allow_internal=allow_internal),
         "Pending paper remains in the native report",
     )
     native = {}
@@ -2562,7 +2718,10 @@ def _paper_coverage(
         set(publication_selection["pending_card_ids"]) if publication_selection else set()
     )
     _require(
-        all(_pending_review(manifest, identity) for identity in screen_pending),
+        all(
+            _pending_review(manifest, identity, allow_internal=allow_internal)
+            for identity in screen_pending
+        ),
         "Pending paper screen lacks review checklist entries",
     )
     publication_excluded = set(records) - set(native) - screen_pending
@@ -2572,7 +2731,10 @@ def _paper_coverage(
         "Invalid failed analysis identity",
     )
     _require(
-        all(_pending_review(manifest, identity) for identity in analysis_failed_ids),
+        all(
+            _pending_review(manifest, identity, allow_internal=allow_internal)
+            for identity in analysis_failed_ids
+        ),
         "Failed paper analysis lacks a review checklist entry",
     )
     publication_excluded -= set(analysis_failed_ids)
@@ -2584,7 +2746,24 @@ def _paper_coverage(
             excluded.add(identity)
             publication_excluded.add(identity)
             continue
-        if identity in report and _pending_review(manifest, identity):
+        if identity in report:
+            _require(
+                not any(
+                    reader_content_issue(report[identity]["content"].get(field))
+                    for field in PAPER_FIELDS
+                ),
+                "Paper reader text contains raw implementation diagnostics: " + identity,
+            )
+        if identity in report and _pending_review(
+            manifest, identity, allow_internal=allow_internal
+        ):
+            _paper_sources(
+                card, records[identity], abstract_locator=abstract_locators.get(identity)
+            )
+            _require(
+                not confirmed_fact_conflict(deliveries.get(identity, {})),
+                "Known paper fact conflict cannot count as written: " + identity,
+            )
             fields = ("title_zh", "problem", "optimization", "effects_and_limits")
             displayed = report[identity]
             final = deliveries.get(identity, {}).get("final", {})
@@ -2603,7 +2782,7 @@ def _paper_coverage(
         if (
             identity not in report
             and (selected_for_publication is None or identity in selected_for_publication)
-            and _pending_review(manifest, identity)
+            and _pending_review(manifest, identity, allow_internal=allow_internal)
         ):
             pending.add(identity)
             continue
@@ -2644,7 +2823,9 @@ def _paper_coverage(
             excluded.add(identity)
             publication_excluded.add(identity)
             continue
-        if identity not in report and _pending_review(manifest, identity):
+        if identity not in report and _pending_review(
+            manifest, identity, allow_internal=allow_internal
+        ):
             pending.add(identity)
             continue
         classification = card.get("report_section") or {}
@@ -2756,7 +2937,9 @@ def paper_selection_source_replay(generator_src):
     return replay
 
 
-def validate_coverage_files(report_dir, day_root, collection_dir, *, generator_src=None):
+def validate_coverage_files(
+    report_dir, day_root, collection_dir, *, generator_src=None, allow_internal=False
+):
     """Verify sealed full-run evidence before applying the pure identity gate."""
     report_dir, day_root, collection_dir = map(Path, (report_dir, day_root, collection_dir))
     _require(
@@ -2871,6 +3054,7 @@ def validate_coverage_files(report_dir, day_root, collection_dir, *, generator_s
     mixed = any(source.get("source_type") == "arxiv" for source in collection["request"]["sources"])
     _require(mixed or not papers, "Published arXiv entries have no native arXiv collection")
     paper_proof = {}
+    publication_selection = None
     if mixed:
         paper_files = {
             name: _read_verified(report_dir, name, artifacts)
@@ -2972,6 +3156,7 @@ def validate_coverage_files(report_dir, day_root, collection_dir, *, generator_s
             publication_decisions,
             analysis_failed_ids,
             drafts,
+            allow_internal=allow_internal,
         )
         blobs.update(paper_files)
     pr_collection = (
@@ -2990,6 +3175,7 @@ def validate_coverage_files(report_dir, day_root, collection_dir, *, generator_s
         ledger,
         json.loads(plan_raw),
         source_responses=responses,
+        allow_internal=allow_internal,
     )
     result.update(paper_proof)
     if manifest.get("disposition_table") is not None:
@@ -2997,7 +3183,9 @@ def validate_coverage_files(report_dir, day_root, collection_dir, *, generator_s
         stored = manifest.get("delivery_result", {})
         judgment = delivery_result(table)
         _require(
-            stored == judgment and judgment["state"] == "reviewable",
+            stored == judgment
+            and judgment["state"]
+            in ({"reviewable", "partial_draft"} if allow_internal else {"reviewable"}),
             "Internal partial draft is not eligible for public import",
         )
         _require(
@@ -3005,6 +3193,41 @@ def validate_coverage_files(report_dir, day_root, collection_dir, *, generator_s
             == set(pr_ids) | set(papers),
             "Disposition table differs from actual report entries",
         )
+        expected_prs = {
+            candidate_identity(row["candidate"])
+            for row in values["candidate-outcomes.json"]
+            if row["status"] != "excluded"
+        }
+        _require(
+            {
+                row["item_id"]
+                for row in table["items"]
+                if row["source"] == "engineering" and row["expected"]
+            }
+            == expected_prs,
+            "Disposition expected engineering scope differs from native candidates",
+        )
+        if mixed and publication_selection is None:
+            expected_papers = {
+                card["event"]["subject_id"]
+                for card in cards
+                if card.get("event", {}).get("subject_type") == "arxiv_paper"
+                and card.get("analysis", {}).get("relevant") is True
+            }
+            _require(
+                {
+                    row["item_id"]
+                    for row in table["items"]
+                    if row["source"] == "paper" and row["expected"]
+                }
+                == expected_papers,
+                "Disposition expected paper scope differs from native decisions",
+            )
+        elif not mixed:
+            _require(
+                not any(row["source"] == "paper" for row in table["items"]),
+                "Disposition has papers without a native paper source",
+            )
         if mixed and publication_selection is not None:
             for key, state in (
                 ("selected_card_ids", "keep"),
@@ -3030,7 +3253,8 @@ def validate_coverage_files(report_dir, day_root, collection_dir, *, generator_s
             failed_ids=sorted(analysis_failed_ids),
         )
         _require(
-            delivery_result(table)["state"] == "reviewable",
+            delivery_result(table)["state"]
+            in ({"reviewable", "partial_draft"} if allow_internal else {"reviewable"}),
             "Internal partial draft is not eligible for public import",
         )
     result["evidence_sha256"] = {
@@ -3116,8 +3340,13 @@ def disposition_table(engineering_ids, selection, written_ids, *, failed_ids=())
     ):
         raise ValueError("disposition_not_conserved")
     failed, written = (identities(failed_ids), identities(written_ids))
-    expected = engineering | selected | failed
-    if failed & (excluded | pending) or not written <= expected:
+    if (
+        any((cid.startswith("arxiv:") for cid in engineering))
+        or not failed <= engineering | eligible
+    ):
+        raise ValueError("disposition_failed_scope_unknown")
+    expected = engineering | selected
+    if not written <= expected:
         raise ValueError("disposition_written_scope")
     rows = [
         {
@@ -3150,6 +3379,8 @@ def disposition_table(engineering_ids, selection, written_ids, *, failed_ids=())
             "expected": len(expected),
             "writing_pending": len(expected - written),
             "engineering_expected": len(engineering),
+            "paper_expected": len(selected),
+            "unselected_failed": len(failed & (pending | excluded)),
             "engineering_pending": len(engineering - written),
             "paper_writing_pending": len(selected - written),
         },
@@ -3211,6 +3442,121 @@ def delivery_result(
         "state": "failed" if not valid else "partial_draft" if warnings else "reviewable",
         "warnings": sorted(set(warnings)),
     }
+
+
+PAPER_READER_SOURCE_CHARACTERS = 32000
+PAPER_READER_SELECTION_VERSION = "paper-reader-blocks/1"
+
+
+def select_paper_reader_blocks(items, arxiv_id, version, *, budget=PAPER_READER_SOURCE_CHARACTERS):
+    """Validate every block, then select whole blocks in archive order."""
+    if not isinstance(version, str) or not re.fullmatch("v[1-9]\\d*", version):
+        raise ValueError("reader_paper_version_required")
+    sources, omitted, seen, total = ({}, [], set(), 0)
+    expected = arxiv_id + version
+    for item in items:
+        if item["item_id"].startswith("arxiv_unavailable:") or not item["text"].strip():
+            continue
+        if item["source_type"] not in {"arxiv_abstract", "arxiv_section", "arxiv_table"}:
+            raise ValueError("reader_paper_source_type_invalid")
+        locator = urlsplit(item["locator"])
+        kind, separator, identifier = unquote(locator.path).lstrip("/").partition("/")
+        if (
+            locator.scheme not in {"http", "https"}
+            or locator.hostname not in {"arxiv.org", "www.arxiv.org"}
+            or locator.username
+            or locator.password
+            or (not separator)
+            or (kind not in {"abs", "html", "pdf"})
+            or (identifier.removesuffix(".pdf") != expected)
+        ):
+            raise ValueError("reader_paper_source_version_mismatch")
+        identity = (item["source_type"], item["locator"], item["text"])
+        if identity in seen:
+            continue
+        seen.add(identity)
+        source_id = item["item_id"] + " | " + item["locator"]
+        if source_id in sources or any((row["source_id"] == source_id for row in omitted)):
+            raise ValueError("reader_paper_source_id_duplicate")
+        size = len(source_id) + len(item["text"])
+        if total + size > budget:
+            omitted.append(
+                {
+                    "source_id": source_id,
+                    "characters": len(item["text"]),
+                    "reason": "evidence_budget",
+                }
+            )
+        else:
+            sources[source_id] = item["text"]
+            total += size
+    return {
+        "schema_version": PAPER_READER_SELECTION_VERSION,
+        "sources": sources,
+        "omitted_blocks": omitted,
+    }
+
+
+READER_FILE_PATH = re.compile("(?:[A-Za-z_][\\w.-]*[/\\\\])+([A-Za-z_][\\w.-]*\\.[A-Za-z]+)\\b")
+READER_EXCEPTION_DETAIL = re.compile(
+    "\\b([A-Z][A-Za-z]*(?:Error|Exception))\\s*[:(]\\s*[^\\u3400-\\u9fff，。；：\\n]+"
+)
+READER_INTERNAL_DIAGNOSTIC = re.compile(
+    "\\b(?:reader_[a-z_]+|hybrid_[a-z_]+|paper_selection_[a-z_]+|priority_selection_skipped|budget:\\s*(?:tokens?|seconds?|tool_calls?)\\s+limit reached)\\b"
+)
+
+
+def reader_content_issue(text):
+    """Evidence cannot authorize implementation coordinates or raw diagnostics."""
+    if not isinstance(text, str):
+        return None
+    if (
+        READER_FILE_PATH.search(text)
+        or READER_EXCEPTION_DETAIL.search(text)
+        or re.search("Traceback \\(most recent call last\\)|File [\\\"'].*?, line \\d+", text)
+    ):
+        return "源码路径、原始报错和堆栈不能进入读者正文，请改成可读的行为说明。"
+    if READER_INTERNAL_DIAGNOSTIC.search(text):
+        return "内部诊断信息不能进入读者正文。"
+    return None
+
+
+def confirmed_fact_conflict(record):
+    """A known false current assertion cannot be retained as a written draft."""
+    receipt = record.get("receipt") or {}
+    codes = {
+        "number_mismatch",
+        "fact_conflict",
+        "overclaim",
+        "reader_review_metric_fact",
+        "reader_review_source_mismatch",
+        "source_mismatch",
+        "device_mismatch",
+        "direction_mismatch",
+    }
+    if receipt.get("reason", "").split(":", 1)[0] in codes:
+        return True
+    rows = [
+        *receipt.get("fields", {}).values(),
+        *receipt.get("key_facts", []),
+        *receipt.get("claim_checks", []),
+        *receipt.get("diagnostics", []),
+    ]
+    return any(
+        (
+            row.get("diagnostic_code", row.get("code")) in codes
+            or (
+                row.get("category") == "fact_conflict"
+                and row.get("verdict") in {"failed", "contradicted"}
+            )
+            for row in rows
+        )
+    ) or any(
+        (
+            row.get("verdict") == "contradicted"
+            for row in receipt.get("paper_relations", {}).get("checks", {}).values()
+        )
+    )
 
 
 # END NATIVE COVERAGE MIRROR

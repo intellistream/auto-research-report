@@ -43,7 +43,7 @@ class CheckpointGenerator:
         if self.prior_report is not None:
             prior = next(row for row in self.prior_report.chapters if row.key == chapter)
             return GroupReply(
-                intro=prior.intro,
+                intro=f"以下续装本栏目已写出的 {len(cards)} 条草稿，待人工核对。",
                 groups=[]
                 if chapter == "papers"
                 else [
@@ -62,8 +62,6 @@ class CheckpointGenerator:
         )
 
     def summarize(self, entries):
-        if self.prior_report is not None:
-            return self.prior_report.summary
         return f"本期从既有检查点续装 {len(entries)} 条草稿。正文与原自动审读记录一并保留，待人工核对签字；本次未调用模型。"
 
 
@@ -198,6 +196,9 @@ def assemble_from_checkpoint(checkpoint, output, *, day, font_files=None):
         deliveries,
         expected_ids=paper.get("selected_card_ids", ()),
         failures=failures,
+        unscreened_failed_ids=old.get("automation_readiness", {}).get(
+            "unscreened_failed_item_ids", ()
+        ),
     )
     cards = adapt_cards(batch)
     prior_report = None
@@ -262,7 +263,7 @@ def assemble_from_checkpoint(checkpoint, output, *, day, font_files=None):
     for cid in readiness["expected_item_ids"]:
         decision = decisions.get(cid)
         record = deliveries.get(cid, {})
-        receipt = record.get("receipt", {})
+        receipt = record.get("receipt") or {}
         if (
             decision
             and decision["status"] == "ready"
@@ -313,7 +314,7 @@ def assemble_from_checkpoint(checkpoint, output, *, day, font_files=None):
             "card_id": "report-summary",
             "stage": "summary",
             "status": "needs_review",
-            "reason": "沿用检查点原有归纳与分组，未新增审读，请人工核对覆盖范围。"
+            "reason": "沿用检查点分组，按本次条目表重建数量说明；未新增事实审读，请人工核对覆盖范围。"
             if prior_report
             else "本次离线续装仅生成草稿目录导语与数量说明，需人工编写和复核本日归纳。",
         }
@@ -349,6 +350,11 @@ def assemble_from_checkpoint(checkpoint, output, *, day, font_files=None):
         "analysis_failures": len(failures),
         "writing_failures": old.get("writing_failures", 0),
     }
+    if projection and projection.get("coverage_notice"):
+        historical = {"day": str(batch.day), "text": projection["coverage_notice"]}
+        records = manifest.setdefault("historical_coverage_notices", [])
+        if historical not in records:
+            records.append(historical)
     for key in (
         "error_type",
         "error_code",
@@ -415,7 +421,7 @@ def assemble_from_checkpoint(checkpoint, output, *, day, font_files=None):
             }
         manifest["reader_delivery"] = {
             status: sum(
-                deliveries.get(card.card_id, {}).get("receipt", {}).get("status", "unverified")
+                (deliveries.get(card.card_id, {}).get("receipt") or {}).get("status", "unverified")
                 == status
                 for card in cards
             )
@@ -439,6 +445,18 @@ def assemble_from_checkpoint(checkpoint, output, *, day, font_files=None):
                 "ready": len(ready_papers),
                 "pending": len(set(paper["selected_card_ids"]) - ready_papers),
             }
+        from sage_vllm_daily.daily_report.draft_delivery import update_coverage_notice
+
+        update_coverage_notice(manifest, batch)
+        if prior_report:
+            historical_summary = {
+                "day": str(prior_report.day),
+                "text": prior_report.summary,
+            }
+            manifest.setdefault("historical_summary", historical_summary)
+            summaries = manifest.setdefault("historical_summaries", [])
+            if historical_summary not in summaries:
+                summaries.append(historical_summary)
         manifest["title_failures"] = sum(card.content.title_status == "failed" for card in cards)
         manifest["provisional_locations"] = sum(
             card.content.location_basis in {"title_hint", "default_scheduling"} for card in cards

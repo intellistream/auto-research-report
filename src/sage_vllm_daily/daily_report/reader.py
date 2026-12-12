@@ -6,8 +6,12 @@ import json
 import re
 from collections import Counter
 from difflib import SequenceMatcher
-from urllib.parse import unquote, urlsplit
 
+from sage_vllm_daily.contracts.reader_receipts import reader_content_issue
+from sage_vllm_daily.contracts.reader_sources import (
+    PAPER_READER_SOURCE_CHARACTERS as PAPER_READER_SOURCE_CHARACTERS,
+)
+from sage_vllm_daily.contracts.reader_sources import select_paper_reader_blocks
 from sage_vllm_daily.daily_report.benchmarks import protected_benchmark
 from sage_vllm_daily.daily_report.environment_scope import (
     is_environment_default_source,
@@ -425,11 +429,8 @@ def _reader_fact_issue(key, text, sources):
         return "缺少这个栏位。"
     if PLACEHOLDER.search(text):
         return "用来源里的具体行为替换过程说明。"
-    if re.search(
-        r"\b(?:reader_[a-z_]+|hybrid_[a-z_]+|paper_selection_[a-z_]+|priority_selection_skipped|budget:\s*(?:tokens?|seconds?|tool_calls?)\s+limit reached)\b",
-        text,
-    ):
-        return "内部诊断信息不能进入读者正文。"
+    if issue := reader_content_issue(text):
+        return issue
     if key == "title_zh" and _misplaced_startup_oom(text, sources):
         return "原文的启动剖析漏计了显存，显存不足发生在处理请求时。请把故障阶段写准确。"
     sources = tuple(sources)
@@ -491,13 +492,10 @@ def _reader_fact_issue(key, text, sources):
             return (
                 f"这组读数只来自请求数为 {profile['a']} 和 {profile['b']} 的采样，请写明实测批次。"
             )
-    from sage_vllm_daily.daily_report.prose import _numeric_literals
     from sage_vllm_daily.daily_report.reader_delivery import _display_numbers_anchored
 
     excerpts = "\n".join(sources)
-    if not _display_numbers_anchored(text, excerpts) and (
-        _numeric_literals(text) - _numeric_literals(excerpts)
-    ):
+    if not _display_numbers_anchored(text, excerpts):
         return "正文数字或推算缺少来源支持。"
     return None
 
@@ -545,7 +543,7 @@ def compress_reader_candidate(fields, sources, compress):
     """One optional edit; any factual or conditional change keeps the original draft.
 
     A deliberately strict guard permits only whitespace/punctuation changes and
-    deletion of exact duplicate sentences. Substantive rewrites require a new review.
+    no sentence additions, removals or reordering. Substantive rewrites require a new review.
     """
     original = dict(fields)
     revised = compress(dict(original))
@@ -553,7 +551,7 @@ def compress_reader_candidate(fields, sources, compress):
         return original
 
     def statements(text):
-        return set(filter(None, re.split(r"[。；;！!？?]+", re.sub(r"\s+", "", text))))
+        return tuple(filter(None, re.split(r"[。；;！!？?]+", re.sub(r"\s+", "", text))))
 
     if any(
         not isinstance(revised[key], str)
@@ -1119,9 +1117,6 @@ def _cited_reader_excerpt(text, quotes):
     return text[start : start + 8000]
 
 
-PAPER_READER_SOURCE_CHARACTERS = 32000
-
-
 class _ReaderSources(dict):
     """An ordinary source mapping with private evidence-budget omissions."""
 
@@ -1138,43 +1133,15 @@ class _ReaderSourceBudgetError(ValueError):
 
 def _paper_reader_sources(card):
     """Hand off bounded, version-pinned original paper material without row loss."""
-    from sage_vllm_daily.lookup.arxiv import is_unavailable
+    selected = select_paper_reader_blocks(
+        [item.model_dump(mode="json") for item in card.evidence_items],
+        card.event.arxiv_id,
+        card.event.version,
+    )
+    sources = _ReaderSources()
+    sources.update(selected["sources"])
+    sources.omitted_blocks = selected["omitted_blocks"]
 
-    event = card.event
-    if not event.version or not re.fullmatch(r"v[1-9]\d*", event.version):
-        raise ValueError("reader_paper_version_required")
-    expected = event.arxiv_id + event.version
-    sources, seen, total = _ReaderSources(), set(), 0
-    for item in card.evidence_items:
-        if is_unavailable(item) or not item.text.strip():
-            continue
-        if item.source_type not in {"arxiv_abstract", "arxiv_section", "arxiv_table"}:
-            raise ValueError("reader_paper_source_type_invalid")
-        locator = urlsplit(item.locator)
-        kind, separator, identifier = unquote(locator.path).lstrip("/").partition("/")
-        if (
-            locator.scheme not in {"http", "https"}
-            or locator.hostname not in {"arxiv.org", "www.arxiv.org"}
-            or locator.username
-            or locator.password
-            or not separator
-            or kind not in {"abs", "html", "pdf"}
-            or identifier.removesuffix(".pdf") != expected
-        ):
-            raise ValueError("reader_paper_source_version_mismatch")
-        identity = (item.source_type, item.locator, item.text)
-        if identity in seen:
-            continue
-        seen.add(identity)
-        source_id = f"{item.item_id} | {item.locator}"
-        size = len(source_id) + len(item.text)
-        if total + size > PAPER_READER_SOURCE_CHARACTERS:
-            sources.omitted_blocks.append(
-                {"source_id": source_id, "characters": len(item.text), "reason": "evidence_budget"}
-            )
-            continue
-        total += size
-        sources[source_id] = item.text
     if not sources:
         if sources.omitted_blocks:
             raise _ReaderSourceBudgetError(sources.omitted_blocks)

@@ -92,8 +92,9 @@ class Generator(Protocol):
 class ReportModelUnavailable(RuntimeError):
     """The model could not be reached after applying its transport retry policy."""
 
-    def __init__(self, retry_after: int | None):
+    def __init__(self, retry_after: int | None, *, delivery_state=None):
         self.retry_after = retry_after
+        self.delivery_state = delivery_state
         super().__init__("Model rate limit interrupted report generation")
 
 
@@ -155,11 +156,17 @@ class ModelGenerator:
                     else client.config.timeout_seconds,
                 ),
                 require_json=require_json,
-                **({"retry_rate_limit": False} if upstream_only else {}),
+                **(
+                    {"retry_rate_limit": False}
+                    if upstream_only or prompt == "model_priority"
+                    else {}
+                ),
             )
         except ModelRateLimited as error:
             if self.source_bound_overview and not upstream_only:
-                raise ReportModelUnavailable(error.retry_after) from error
+                raise ReportModelUnavailable(
+                    error.retry_after, delivery_state=error.delivery_state
+                ) from error
             raise
         return response.message["content"]
 

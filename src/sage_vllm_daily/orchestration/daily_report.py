@@ -1213,6 +1213,17 @@ def run_daily_report(
                     responses.get("reader_delivery", {}),
                     expected_ids=paper_selection["selected_card_ids"] if paper_selection else (),
                     failures=failures,
+                    unscreened_failed_ids=(
+                        {failure.event_id for failure in failures}
+                        & {
+                            f"arxiv:{record.metadata.identifier}@{record.metadata.version}"
+                            for record in source_collection.records
+                            if record.source_type == "arxiv"
+                        }
+                        - set(original_cards)
+                        if paper_selection is None
+                        else ()
+                    ),
                 )
                 manifest["automation_readiness"] = draft_readiness
             elif blockers and not isolate_reader_failures:
@@ -1302,9 +1313,6 @@ def run_daily_report(
                 if placements or unresolved_locations or confirm_location is not None:
                     diagnostics["reader_placement_unresolved"] = sorted(unresolved_locations)
                     manifest["reader_placements_verified"] = len(placements)
-        if direct_reader_writing and manifest.get("pending_papers"):
-            notice = f"{manifest['pending_papers']} 篇论文列入待核清单。"
-            batch.coverage_notice = "\n\n".join(filter(None, [batch.coverage_notice, notice]))
         batch = prepare_batch(batch, polish_title if hasattr(generator, "polish_title") else None)
         if replay_layout is not None:
             from sage_vllm_daily.daily_report.layout import FIELDS as BRIEF_FIELDS
@@ -1657,6 +1665,10 @@ def run_daily_report(
             manifest["pending_review_items"] = len(checklist)
             manifest["pending_cards"] = len(
                 {row["card_id"] for row in checklist} - {"report-summary"}
+            )
+            manifest["pending_papers"] = len(
+                {row["card_id"] for row in checklist if row["card_id"].startswith("arxiv:")}
+                - set((paper_selection or {}).get("pending_card_ids", []))
             )
             write_json(output / "review-checklist.json", checklist)
             if not draft_readiness["can_continue"]:

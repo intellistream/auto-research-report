@@ -108,7 +108,8 @@ def selection_readiness(audit, *, minimum=None):
     result = completion_readiness(
         total - len(audit["pending_card_ids"]), total, minimum=minimum, kind="screen"
     )
-    # A PR-only batch has no paper gate; an all-failed paper batch has ratio zero.
+    # Legacy replay retains 1.0 for an empty paper set. Current UI/delivery uses
+    # screen_coverage.applicable/ratio (False/None), never this compatibility ratio.
     if total == 0:
         result.update(decided_ratio=1.0, can_continue=True)
     return result
@@ -144,8 +145,11 @@ def disposition_table(engineering_ids, selection, written_ids, *, failed_ids=())
     ):
         raise ValueError("disposition_not_conserved")
     failed, written = identities(failed_ids), identities(written_ids)
-    expected = engineering | selected | failed
-    if failed & (excluded | pending) or not written <= expected:
+    if any(cid.startswith("arxiv:") for cid in engineering) or not failed <= engineering | eligible:
+        raise ValueError("disposition_failed_scope_unknown")
+    # An archived, unscreened failure belongs to pending, never the writing denominator.
+    expected = engineering | selected
+    if not written <= expected:
         raise ValueError("disposition_written_scope")
     rows = [
         {
@@ -178,6 +182,8 @@ def disposition_table(engineering_ids, selection, written_ids, *, failed_ids=())
             "expected": len(expected),
             "writing_pending": len(expected - written),
             "engineering_expected": len(engineering),
+            "paper_expected": len(selected),
+            "unselected_failed": len(failed & (pending | excluded)),
             "engineering_pending": len(engineering - written),
             "paper_writing_pending": len(selected - written),
         },

@@ -258,7 +258,14 @@ def run_command(args):
                 file=sys.stderr,
             )
             return 2
-        print(f"Draft ready for review: {output} (model_calls=0)")
+        from sage_vllm_daily.daily_report.draft_delivery import internal_partial_notice
+
+        manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+        if notice := internal_partial_notice(manifest, output):
+            print(notice)
+            print("model_calls=0")
+        else:
+            print(f"Draft ready for review: {output} (model_calls=0)")
         return 0
     if args.command == "validate-reader-once":
         return run_validate_reader_once_command(args)
@@ -536,10 +543,14 @@ def run_command(args):
         )
         return 2
     manifest = json.loads((result / "manifest.json").read_text(encoding="utf-8"))
+    from sage_vllm_daily.daily_report.draft_delivery import internal_partial_notice
+
     if manifest["status"] == "no_cards":
         print(f"No eligible cards; coverage and pending diagnostics: {result}")
         return 0
-    if manifest["status"] in {"partial_draft", "internal_partial"}:
+    if notice := internal_partial_notice(manifest, result):
+        print(notice)
+    elif manifest["status"] == "partial_draft":
         print(f"Draft generated; see quality diagnostics: {result / 'manifest.json'}")
     else:
         print(f"Program checks completed: {result / 'report.md'}")

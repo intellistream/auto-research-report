@@ -369,7 +369,22 @@ def test_paper_budget_omits_whole_blocks_and_rejects_wrong_version():
 
 @pytest.mark.parametrize(
     "error",
-    [ModelRateLimited(), ModelTransportError(), HarnessError("Model request failed with HTTP 503")],
+    [
+        ModelTransportError(
+            retry_safe=True,
+            delivery_state={"stage": "not_sent", "usage": "none", "retry_safe": True},
+        ),
+        ModelRateLimited(
+            delivery_state={
+                "stage": "server_rejected",
+                "usage": "known",
+                "retry_safe": True,
+                "http_status": 429,
+                "billing_source": "go",
+                "amount_usd": 0,
+            }
+        ),
+    ],
 )
 def test_transient_priority_failure_uses_authorized_ordinary_model_without_retry(error, tmp_path):
     flash, deep = FakeClient(), FakeClient(deep=True)
@@ -395,6 +410,10 @@ def test_transient_priority_failure_uses_authorized_ordinary_model_without_retry
         HarnessError("Model request failed with HTTP 401"),
         HarnessError("Model request failed with HTTP 403"),
         HarnessError("Request contains a credential; request was discarded"),
+        ModelTransportError(),
+        ModelTransportError(retry_safe=True),
+        ModelRateLimited(),
+        HarnessError("Model request failed with HTTP 503"),
     ],
 )
 def test_priority_authorization_failure_remains_hard(error):

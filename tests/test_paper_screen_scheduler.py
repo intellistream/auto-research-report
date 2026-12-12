@@ -758,10 +758,52 @@ def test_normal_pending_stops_before_analysis_and_preserves_previous_resume(
     assert record["resume"] == previous_resume
     assert record["paper_selection"]["mode"] == "normal"
     assert record["paper_selection"]["sha256"] == scheduler.digest(selection)
+    assert record["legacy_pending_reuse"] is True
     assert "before analysis" in record["last_error"]
     assert "candidate" not in record and "retry_after" in record
     controller.reconcile(record, DAY, NOW)
     assert record["status"] == "failed"
+
+
+@pytest.mark.parametrize("change", ["valid", "checksum", "resume"])
+def test_legacy_pending_automatic_next_job_reuses_real_sealed_selection(
+    controller, monkeypatch, change
+):
+    record, _, _ = resolved_normal(controller, monkeypatch)
+    selection = Path(record["paper_selection"]["path"])
+    original = copy.deepcopy(record["paper_selection"])
+    before = {path: path.read_bytes() for path in selection.parent.rglob("*") if path.is_file()}
+    record.update(
+        status="failed",
+        legacy_pending_reuse=True,
+        retry_after=scheduler.stamp(NOW - timedelta(seconds=1)),
+    )
+    if change == "checksum":
+        record["paper_selection"]["sha256"] = "0" * 64
+    elif change == "resume":
+        record["resume"] = {"cards": "unrelated"}
+    save_retained(controller, record)
+    calls = fake_worker(controller, monkeypatch)
+    # No new screening or source acquisition can occur while planning/reusing.
+    import test_resolve_paper_screen_once as resolver
+
+    monkeypatch.setattr(resolver.operator, "_screen", no_call)
+    monkeypatch.setattr(resolver.operator, "LLMClient", no_call)
+    result = controller.run_once(now=NOW + timedelta(seconds=901))
+    if change == "valid":
+        assert result["status"] == "running" and len(calls) == 1
+        job = scheduler.read_json(Path(result["job_file"]))
+        command = job["command"]
+        assert command[command.index("--paper-selection-checkpoint") + 1] == str(selection)
+        assert command[command.index("--paper-selection-sha256") + 1] == original["sha256"]
+        assert "--collection" in command and "--collect" not in command
+        assert job["paper_selection_pending_proof"] == original
+        assert scheduler.read_json(selection)["pending_card_ids"] == original["pending_card_ids"]
+    else:
+        assert result["status"] == "review_blocked" and not calls
+        assert f"run-once --date {DAY} --retry --paper-selection-checkpoint" in result["last_error"]
+        assert "retry_after" not in result
+    assert before == {path: path.read_bytes() for path in before}
 
 
 def test_delivered_internal_partial_is_not_misclassified_as_legacy_preanalysis_stop(

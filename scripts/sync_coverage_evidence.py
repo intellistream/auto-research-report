@@ -28,6 +28,7 @@ IMPORTS = {
     ("claim", "_numbers"): ("exact", "_numbers"),
     ("claim", "extract_numbers"): ("quantity", "extract_numbers"),
     ("claim", "_rounded"): ("quantity", "_rounded"),
+    ("claim", "_canonical"): ("quantity", "_canonical"),
     ("claim", "_number_supported"): ("quantity", "_number_supported"),
     ("claim", "_ARCHITECTURE_NAME"): ("device", "_ARCHITECTURE_NAME"),
 }
@@ -190,6 +191,23 @@ def main():
         + "\n"
     )
     coverage_before, marker, tail = after.partition(COVERAGE_BEGIN)
+    for filename in ("reader_sources.py", "reader_receipts.py"):
+        selection_contract = ast.parse(
+            (ROOT / "src/sage_vllm_daily/contracts" / filename).read_text("utf-8")
+        )
+        coverage += (
+            ast.unparse(
+                ast.Module(
+                    body=[
+                        node
+                        for node in selection_contract.body
+                        if isinstance(node, (ast.Assign, ast.FunctionDef))
+                    ],
+                    type_ignores=[],
+                )
+            )
+            + "\n"
+        )
     existing_coverage, end_marker, coverage_after = tail.partition(COVERAGE_END)
     if not marker or not end_marker:
         raise ValueError("Missing coverage mirror markers")

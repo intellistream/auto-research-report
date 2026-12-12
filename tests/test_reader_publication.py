@@ -576,7 +576,11 @@ def test_real_twenty_ready_plus_hardware_evidence_and_binding_omissions(pipeline
     assert {row["item_id"] for row in omissions} == set(failing)
     assert all(failing[row["item_id"]] in row["categories"] for row in omissions)
     report = json.loads((output / "report.json").read_bytes())
-    assert set(report["numbers"]) == {card.card_id for card in cards}
+    assert set(report["numbers"]) == {card.card_id for card in cards} - {
+        cid for cid, category in failing.items() if category == "fact_conflict"
+    }
+    manifest = json.loads((output / "manifest.json").read_bytes())
+    assert (manifest["written_cards"], manifest["expected_cards"]) == (22, 23)
     rows = json.loads((output / "candidate-outcomes.json").read_bytes())
     assert sum(row["status"] == "included" for row in rows) == 20
     assert sum(row["status"] == "pending" for row in rows) == 3

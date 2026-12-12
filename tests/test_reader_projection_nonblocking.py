@@ -240,11 +240,13 @@ def test_december_checkpoint_exports_all_drafts_and_real_website_inspects(
             "-X",
             "utf8",
             "-B",
+            "-c",
+            "import json,runpy,sys; from pathlib import Path; "
+            "sys.path.insert(0,str(Path(sys.argv[1]).parent)); "
+            "report,figure=runpy.run_path(sys.argv[1])['read_run'](Path(sys.argv[2])); "
+            "print(json.dumps({'status':report['pipelineStatus'],'day':report['day'],'counts':report['counts']}))",
             str(IMPORTER),
             str(output),
-            "--inspect",
-            "--expected-day",
-            day.isoformat(),
         ],
         capture_output=True,
         text=True,
@@ -252,6 +254,8 @@ def test_december_checkpoint_exports_all_drafts_and_real_website_inspects(
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["status"] == "complete_with_pending"
+    assert json.loads(result.stdout)["day"] == day.isoformat()
+    assert json.loads(result.stdout)["counts"]["papers"] == 40
 
 
 @pytest.mark.parametrize("count", [0, 43])
@@ -586,9 +590,13 @@ def test_assemble_checkpoint_can_reuse_an_existing_input_projection(pipeline, tm
     output = assemble_from_checkpoint(previous, tmp_path / "after-assemble", day=DAY)
     report = json.loads((output / "report.json").read_bytes())
     assert set(report["numbers"]) == {row.card_id for row in cards}
-    assert report["summary"] == json.loads((previous / "report.json").read_bytes())["summary"]
+    assert "续装 2 条草稿" in report["summary"]
     manifest = json.loads((output / "manifest.json").read_bytes())
     assert manifest["model_calls"] == 0 and manifest["checkpoint_synthesis"] == "reused"
+    assert manifest["historical_summary"] == {
+        "day": DAY.isoformat(),
+        "text": json.loads((previous / "report.json").read_bytes())["summary"],
+    }
 
 
 def test_scheduler_accepts_pending_and_missing_receipts_with_exact_draft_prose(
