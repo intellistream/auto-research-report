@@ -26,6 +26,10 @@
 
 新快照显式记录任意 `source_version=vN`，验证只重放已封存字节。相同正文/parser/选择库存复用零 HTTP；相同版本 URL 的正文漂移保留两代快照并硬报 source drift。全部可读节、表或页构成库存，预算只选择整段；未展示库存及旧 supplement 的未选节/物理页必须保留在 omitted 中。`omitted_source_count>0` 时禁止 insufficient，仍允许 pending；逐字引文、8 键 schema 及原 v1 source-review 规则均保持。
 
+初筛显式启用 `screening_identity=True` 时，缺少标准正文标题的长完整标题还可核对开篇相邻标题块：最多前256个节点、4个段落/标题块、2048字符，并在摘要、首个章节或其他明确非正文边界之前停止；嵌套或后置 article 不能重启头部搜索。只比较从首块开始顺序拼接的完整候选，沿用严格标题排版比较，不从正文或参考文献找标题。无法识别标题仍可按 `html_title_unavailable` 获取同版 PDF；已识别的标题冲突或版本冲突硬拒绝，不回退 PDF，也不能由普通段落覆盖标准标题冲突。共享及专题读取器不启用此回退。
+
+新封存库存另写 `extraction_parser=paper-screen-body-inventory/1`，继续从章节中拆出表格，并排除摘要、致谢和参考文献。旧 `parser=lookup.arxiv.ArxivClient.paper_sections` 且无 `extraction_parser` 的 `lookup-source.json` 则按 `754a19a1` 的默认章节语义重放：保留内嵌表格/公式的原始文本、原定位及顺序，不补入新默认章节兜底；未知协议标记拒绝。版本标记只选择原解析语义，所有原 SHA、逐项提取与逐字引用核验照常执行。
+
 ## 集合与版本
 
 完成补筛后的 `/1` normal 检查点可由 `run --collection ARCHIVE --daily-report --direct-reader-writing --paper-high-value-screen --paper-selection-checkpoint PATH --paper-selection-sha256 HEX` 只读消费。路径与 SHA 成对且精确绑定，拒绝新采集、snapshot/synthetic、旧分析或 Reader 检查点；要求 `mode=normal`、无 Reader ref、`status=complete`、`pending_card_ids=[]`。离线验证全部引用并比较当前 PreparedInput 的全部 analysis_inputs 与原 parent 的内容和顺序，包含每个 PR，之后才筛出 keep 论文；不重做来源 HTTP 或筛选 LLM。

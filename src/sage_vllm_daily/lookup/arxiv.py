@@ -91,6 +91,7 @@ class ArxivSourceIntegrityError(ValueError):
 
 FIXED_HTML_PARSER = "lookup.arxiv._HTML/_sections/_tables/1"
 SCREEN_IDENTITY_PARSER = "paper-screen-layout/1"
+SCREEN_EXTRACTION_PARSER = "paper-screen-body-inventory/1"
 
 
 def bounded_pdf_pages(
@@ -242,6 +243,14 @@ def parse_fixed_version_source(
         parser = {"parser": FIXED_HTML_PARSER, "parser_version": "1"}
         headings = [_text(node) for node in root.walk() if node.tag == "h1"]
         title_candidates = _document_titles(root)
+        if (
+            screening_identity
+            and title_normalizer is None
+            and len(title.split()) >= 3
+            and len(re.sub(r"\W", "", title)) >= 24
+            and not title_candidates
+        ):
+            title_candidates = _document_titles(root, include_header=True)
         # Head metadata can be copied onto an unrelated page. A body document
         # heading is required, including for the topic typography policy.
         declared = re.findall(r"arXiv:\s*(" + re.escape(base) + r"v[1-9]\d*)", visible)
@@ -740,8 +749,8 @@ class _HTML(HTMLParser):
         self.current.children.append(data)
 
 
-def _document_titles(root):
-    """Topic-only identity candidates; head metadata is never a body identity.
+def _document_titles(root, *, include_header=False):
+    """Body identity candidates; screening may opt into bounded opening blocks.
 
     Keep both literal inline rendering and word boundaries: LaTeX uses inline
     nodes both inside a word/math expression and between separate title words.
@@ -795,6 +804,71 @@ def _document_titles(root):
                     )
                     if candidate not in candidates:
                         candidates.append(candidate)
+    if include_header:
+        scope = next(
+            (
+                node
+                for tag in ("article", "main", "body")
+                for node in root.walk()
+                if node.tag == tag
+            ),
+            root,
+        )
+        # A nested/late article is not a new document header. Respect boundaries
+        # before the preferred container as well as those inside it.
+        for node in root.walk():
+            if node is scope:
+                break
+            if node.tag == "section" or _nonbody_node(node):
+                return candidates
+        blocks = []
+        for index, node in enumerate(scope.walk()):
+            if index >= 256:
+                break
+            ancestors = list(node.ancestors())
+            if any(
+                part.tag in {"head", "nav", "script", "style", "noscript"}
+                for part in (node, *ancestors)
+            ):
+                continue
+            classes = set((node.attrs.get("class") or "").split())
+            document = (
+                bool(classes & {"ltx_title_document", "document-title"})
+                or node.attrs.get("role") == "doc-title"
+            )
+            # Never search the abstract, prose sections, back matter, or tables.
+            if (
+                node.tag in {"section", "table", "figure"}
+                or _nonbody_node(node)
+                or (re.fullmatch(r"h[2-6]", node.tag) and not document)
+            ):
+                break
+            if node.tag not in {"p", "h1"} and not document:
+                continue
+            if any(
+                part.tag in {"p", "h1"}
+                or {"ltx_title_document", "document-title"}
+                & set((part.attrs.get("class") or "").split())
+                or part.attrs.get("role") == "doc-title"
+                for part in ancestors
+            ):
+                continue
+            text = " ".join(render(node, False).split())
+            if re.match(r"^(?:abstract|摘要)(?:\s*[:：.]|\s*$)", text, re.I):
+                break
+            if not text or re.fullmatch(r"arXiv:\s*\S+", text):
+                continue
+            blocks.append(node)
+            if len(blocks) > 4 or sum(len(render(part, False)) for part in blocks) > 2048:
+                break
+            # Only prefixes of adjacent opening blocks, never arbitrary windows.
+            for spaced in (False, True):
+                candidates.append(
+                    (
+                        "opening_blocks",
+                        " ".join(" ".join(render(part, spaced).split()) for part in blocks),
+                    )
+                )
     return candidates
 
 
@@ -877,7 +951,13 @@ def _in_nonbody(node):
 
 
 def _sections(
-    root: _Node, url: str, want: tuple[str, ...], *, include_abstract=True, exclude_nonbody=False
+    root: _Node,
+    url: str,
+    want: tuple[str, ...],
+    *,
+    include_abstract=True,
+    exclude_nonbody=False,
+    skip_tables=True,
 ):
     for node in root.walk():
         if node.tag != "section" or not _heading(node):
@@ -900,7 +980,9 @@ def _sections(
             for title in headings
         ):
             continue
-        content = _text(node, skip_sections=True, skip_tables=True, skip_nonbody=exclude_nonbody)
+        content = _text(
+            node, skip_sections=True, skip_tables=skip_tables, skip_nonbody=exclude_nonbody
+        )
         if content:
             anchor = node.attrs.get("id")
             # Without a real id, cite the fixed document plus its heading in text.
@@ -1208,6 +1290,7 @@ class ArxivClient:
         want=DEFAULT_WANT,
         table_numbers=None,
         retrieved_round: int = 0,
+        legacy_extraction=False,
     ) -> list[EvidenceItem]:
         if isinstance(want, str) or any(
             not isinstance(term, str) or not term.strip() for term in want
@@ -1220,16 +1303,24 @@ class ArxivClient:
         url, root = self._html(arxiv_id, version)
         if root is None:
             return self._unavailable(url, "arxiv_section", retrieved_round)
-        sections = list(_sections(root, url, tuple(want)))
+        sections = list(_sections(root, url, tuple(want), skip_tables=not legacy_extraction))
         if tuple(want) == DEFAULT_WANT:
-            if not sections:
+            # Unversioned lookup-source snapshots freeze the 754a19a1 output:
+            # embedded tables/equations and no default-heading fallback.
+            if not sections and not legacy_extraction:
                 sections = list(
                     _sections(root, url, (), include_abstract=False, exclude_nonbody=True)
                 )
             # A long algorithm section must not use the caller's evidence budget
             # before we reach the measured results and their testing conditions.
             measured = {
-                loc for loc, _ in _sections(root, url, ("experiment", "evaluation", "limitation"))
+                loc
+                for loc, _ in _sections(
+                    root,
+                    url,
+                    ("experiment", "evaluation", "limitation"),
+                    skip_tables=not legacy_extraction,
+                )
             }
             sections.sort(key=lambda item: item[0] not in measured)
         if table_numbers:
@@ -1237,7 +1328,11 @@ class ArxivClient:
             # Keep the target's explanation before unrelated early sections can
             # consume the caller's context budget. Include it even when its
             # heading does not use our generic method/evaluation vocabulary.
-            context = [(loc, text) for loc, text in _sections(root, url, ()) if loc in targets]
+            context = [
+                (loc, text)
+                for loc, text in _sections(root, url, (), skip_tables=not legacy_extraction)
+                if loc in targets
+            ]
             sections = context + [(loc, text) for loc, text in sections if loc not in targets]
         return [_item("arxiv_section", loc, text, retrieved_round) for loc, text in sections]
 

@@ -28,6 +28,24 @@ ABSTRACT = (
     "hardware configurations, workload sizes, and numerical precision settings."
 )
 NONBODY_TEXT = "This text only credits funding or lists bibliographic references."
+HECO_TITLE = (
+    "HeCo: Fast-Slow Hebbian Co-Processors for Frozen Language Models: "
+    "Compositional State Tracking with Single-Token Answers and Optimizer-Free Updates"
+)
+HECO_HEADER = (
+    '<div class="ltx_para"><p class="ltx_p">HeCo: Fast-Slow Hebbian Co-Processors '
+    'for Frozen Language Models</p></div>\n<div class="ltx_para"><p class="ltx_p">'
+    "Compositional State Tracking with Single-Token Answers and Optimizer-Free Updates</p></div>"
+)
+LEGACY_EMBEDDED_HTML = (
+    "<p>Inline <math><mi>y</mi><mo>=</mo><mn>3</mn>"
+    "<annotation>ignored math annotation</annotation></math> stays.</p> "
+    '<figure class="ltx_table" id="T1"><figcaption><p>Table 1: Cache latency</p></figcaption>'
+    "<table><tr><td>Device A </td><td>100 ms</td></tr></table></figure> "
+    '<table class="ltx_equation"><tr><td><math><mi>x</mi><mo>=</mo><mn>2</mn></math> '
+    "</td><td>(7)</td></tr></table>"
+)
+LEGACY_EMBEDDED_TEXT = "Inline y=3 stays. Table 1: Cache latencyDevice A100 ms x=2(7)"
 NONBODY_VARIANTS = [
     ("Acknowledgments", ""),
     ("Acknowledgements", ""),
@@ -112,6 +130,94 @@ def test_four_title_layouts_keep_literal_source_text(identifier, title, node):
     assert "Abstract" not in items[0].text
 
 
+def test_heco_opening_paragraph_title_matches_without_semantic_title():
+    body = document(HECO_HEADER, identifier="2612.16354").replace(
+        b"</body>", nonbody_section("References").encode() + b"</body>"
+    )
+    assert arxiv._document_titles(arxiv._HTML(body.decode()).root) == []
+    items, _ = parse(body, HECO_TITLE, identifier="2612.16354")
+    assert len(items) == 1 and engine.TEXT in items[0].text
+    assert not any(NONBODY_TEXT in item.text for item in items)
+    # The shared/topic reader has not opted into screening's header fallback.
+    with pytest.raises(arxiv.ArxivSourceIntegrityError, match="title_mismatch"):
+        arxiv.parse_fixed_version_source(
+            body,
+            arxiv_id="2612.16354",
+            version="v1",
+            title=HECO_TITLE,
+            format="html",
+            deadline=time.monotonic() + 30,
+        )
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "body",
+        "references",
+        "abstract",
+        "plain_abstract",
+        "nested_article",
+        "late_article",
+        "wrong_opening",
+        "half_title",
+        "late_header",
+        "long_header",
+    ],
+)
+def test_heco_header_identity_cannot_be_found_in_prose_or_partial_titles(fault):
+    header = ""
+    tail = ""
+    if fault in {"body", "references"}:
+        heading = "Discussion" if fault == "body" else "References"
+        tail = f'<section id="late"><h2>{heading}</h2>{HECO_HEADER}</section>'
+    elif fault == "abstract":
+        header = f'<div role="doc-abstract">{HECO_HEADER}</div>'
+    elif fault == "plain_abstract":
+        header = "<p>Abstract: Some opening abstract prose.</p>" + HECO_HEADER
+    elif fault == "nested_article":
+        header = f"<section><h2>References</h2><article>{HECO_HEADER}</article></section>"
+    elif fault == "late_article":
+        tail = f"<article>{HECO_HEADER}</article>"
+    elif fault == "wrong_opening":
+        header = "<p>A Different Paper on Inference Execution and Verification</p>" + HECO_HEADER
+    elif fault == "half_title":
+        header = HECO_HEADER.split("</div>", 1)[0] + "</div>"
+    elif fault == "long_header":
+        header = "<p>" + "header " * 400 + "</p>" + HECO_HEADER
+    else:
+        header = "<p>Unrelated header information.</p>" * 10 + HECO_HEADER
+    body = document(header, identifier="2612.16354").replace(b"</body>", tail.encode() + b"</body>")
+    with pytest.raises((arxiv.ArxivError, arxiv.ArxivSourceIntegrityError)):
+        parse(body, HECO_TITLE, identifier="2612.16354")
+
+
+@pytest.mark.parametrize("fault", ["paper", "version", "title", "semantic_title"])
+def test_heco_header_identity_conflicts_never_fall_back_to_pdf(monkeypatch, fault):
+    body = document(HECO_HEADER, identifier="2612.16354")
+    if fault == "paper":
+        body = body.replace(b"2612.16354v1", b"2612.99999v1")
+    elif fault == "version":
+        body = body.replace(b"2612.16354v1", b"2612.16354v2")
+    elif fault == "title":
+        body = body.replace(b"Frozen Language Models", b"Trainable Vision Models")
+    else:
+        body = body.replace(
+            b'<section id="S0">',
+            b'<h1>A Different Paper on Inference Execution</h1><section id="S0">',
+        )
+    requests = engine.http_sources(monkeypatch, lambda _: httpx.Response(200, content=body))
+    with pytest.raises(arxiv.ArxivSourceIntegrityError):
+        arxiv.fetch_fixed_version_sources(
+            "2612.16354",
+            "v1",
+            HECO_TITLE,
+            screening_identity=True,
+            deadline=time.monotonic() + 30,
+        )
+    assert requests == ["https://arxiv.org/html/2612.16354v1"]
+
+
 @pytest.mark.parametrize(
     "fault", ["title", "abstract", "version", "paper", "mixed_paper", "short_title"]
 )
@@ -175,6 +281,52 @@ def test_default_heading_miss_uses_fourteen_sections_with_existing_budget(tmp_pa
     )
     assert len(json.loads(Path(proofs[0]["path"]).read_bytes())["items"]) == 14
     assert usage["http_requests"] == 1 and not usage.get("source_unavailable")
+
+
+def test_legacy_default_heading_miss_does_not_gain_new_fallback_sections():
+    body = document("<h1>Synthetic paper 0</h1>", identifier="2612.00001")
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, content=body))
+    ) as client:
+        with arxiv.ArxivClient(client=client) as reader:
+            assert reader.paper_sections("2612.00001", "v1", legacy_extraction=True) == []
+            assert len(reader.paper_sections("2612.00001", "v1")) == 1
+
+
+def test_new_snapshot_versions_extraction_and_keeps_tables_separate(tmp_path, monkeypatch):
+    body = (
+        engine.html_body()
+        .replace(b"Unusual heading", b"Method")
+        .replace(b"</section>", LEGACY_EMBEDDED_HTML.encode() + b"</section>")
+        .replace(
+            b"</html>",
+            (nonbody_section("Acknowledgements") + nonbody_section("References")).encode()
+            + b"</html>",
+        )
+    )
+    requests = engine.http_sources(monkeypatch, lambda _: httpx.Response(200, content=body))
+    candidate = {"arxiv_id": "2612.00001", "version": "v1", "title": "Synthetic paper 0"}
+    proofs, usage = LOOKUP(candidate, tmp_path / "sources", _fulltext_title)
+    snapshot = json.loads(Path(proofs[0]["path"]).read_bytes())
+    assert snapshot["parser"] == "fixed-version-full-inventory/1"
+    assert snapshot["extraction_parser"] == arxiv.SCREEN_EXTRACTION_PARSER
+    assert [item["source_type"] for item in snapshot["items"]] == ["arxiv_section", "arxiv_table"]
+    assert snapshot["items"][0]["text"] == "Method " + engine.TEXT + " Inline y=3 stays."
+    assert "100 ms" in snapshot["items"][1]["text"]
+    assert all(NONBODY_TEXT not in item["text"] for item in snapshot["items"])
+    assert usage["http_requests"] == len(requests) == 1
+    replay = sources.make_source_snapshot_replay()
+    contract._verified_source_snapshot(proofs[0], candidate, None, source_snapshot_replay=replay)
+    for index, parser in enumerate(
+        (snapshot["parser"], "lookup.arxiv.ArxivClient.paper_sections", "unknown")
+    ):
+        changed = {**snapshot, "parser": parser, "extraction_parser": "unknown"}
+        proof = sources.write(tmp_path / f"changed-snapshot-{index}.json", changed)
+        with pytest.raises(ValueError, match="snapshot_parser_changed"):
+            contract._verified_source_snapshot(
+                proof, candidate, None, source_snapshot_replay=replay
+            )
+    assert len(requests) == 1  # Verification never reads a live source.
 
 
 @pytest.mark.parametrize("title_node", ["", "<h1>Synthetic paper 0</h1>"])
@@ -371,7 +523,7 @@ def test_mixed_body_excludes_nonbody_subtrees_and_cannot_cite_them_for_insuffici
 
 
 @pytest.mark.parametrize("channel", ["normal", "resolve"])
-@pytest.mark.parametrize("html_status", [404, 410, "titleless", "empty_body"])
+@pytest.mark.parametrize("html_status", [404, 410, "titleless", "buried_title", "empty_body"])
 def test_both_channels_use_same_version_pdf(tmp_path, monkeypatch, channel, html_status):
     parent = engine.original(tmp_path, monkeypatch, missing=(0,))
     _, inputs = engine.validate(parent)
@@ -383,6 +535,13 @@ def test_both_channels_use_same_version_pdf(tmp_path, monkeypatch, channel, html
             return httpx.Response(200, content=body)
         if html_status == "titleless":
             return httpx.Response(200, content=document("", identifier="2612.00001"))
+        if html_status == "buried_title":
+            return httpx.Response(
+                200,
+                content=document("", identifier="2612.00001").replace(
+                    engine.TEXT.encode(), b"<p>Synthetic paper 0</p>" + engine.TEXT.encode()
+                ),
+            )
         if html_status == "empty_body":
             return httpx.Response(
                 200, content=b"<html>arXiv:2612.00001v1<h1>Synthetic paper 0</h1></html>"
@@ -760,14 +919,16 @@ def production_shape(tmp_path, monkeypatch):
         )
         if index == 52:
             body = body.replace(engine.TEXT.encode(), fuseflow.encode())
+        if index != 0:
+            body = body.replace(b"</section>", LEGACY_EMBEDDED_HTML.encode() + b"</section>")
         body_path = directory / "legacy.html"
         body_path.write_bytes(body)
         url = f"https://arxiv.org/html/{subject['arxiv_id']}v1"
-        root = arxiv._HTML(body.decode()).root
-        items = [
-            arxiv._item("arxiv_section", loc, text, 0)
-            for loc, text in arxiv._sections(root, url, arxiv.DEFAULT_WANT)
-        ]
+        # Frozen 754a19a1 text, independent of today's extraction implementation.
+        text = "Method " + (fuseflow if index == 52 else engine.TEXT)
+        if index != 0:
+            text += " " + LEGACY_EMBEDDED_TEXT
+        items = [arxiv._item("arxiv_section", url + "#S1", text, 0)]
         receipt = {
             "requested_url": url,
             "final_url": url,
@@ -859,6 +1020,26 @@ def test_released_44_decisions_and_eleven_pending_load_and_resolve_without_drift
         return audit, inputs
 
     old, old_inputs = validate(parent)
+    assert old["policy_version"] == "paper-high-value-v4-domain"
+    assert (
+        old["policy_sha256"] == "4f7a342d25b8cc2d898d392df029c6d2681193e2370d9c3420280c44083600ba"
+    )
+    assert (
+        old_inputs["model_fingerprint"]
+        == "4a1b0c01b1e77af6d6e5d828188e288edf954239abcb2c1bd507fd7f3bf7784d"
+    )
+    snapshots = [
+        json.loads(Path(ref["path"]).read_bytes())
+        for candidate in old_inputs["candidates"].values()
+        for ref in candidate["source_proof_refs"]
+    ]
+    assert len(snapshots) == 42
+    assert sum(LEGACY_EMBEDDED_TEXT in s["items"][0]["text"] for s in snapshots) == 41
+    # The old lookup-source.json cache follows the same offline protocol replay.
+    first_proof = old_inputs["candidates"][old["eligible_card_ids"][1]]["source_proof_refs"][0]
+    cache_candidate = old_inputs["candidates"][old["eligible_card_ids"][1]]
+    cached, usage = LOOKUP(cache_candidate, Path(first_proof["path"]).parent, _fulltext_title)
+    assert cached == [first_proof] and usage == {"http_requests": 0, "cached_source": True}
     frozen = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
     assert [
         len(old[key]) for key in ("selected_card_ids", "excluded_card_ids", "pending_card_ids")

@@ -355,6 +355,7 @@ def refresh_fixed_version_sources(
             "runtime_extraction_verified": True,
             "parser": "fixed-version-full-inventory/1",
             "identity_parser": arxiv.SCREEN_IDENTITY_PARSER,
+            "extraction_parser": arxiv.SCREEN_EXTRACTION_PARSER,
             "documents": documents,
             "items": [item.model_dump(mode="json") for item in acquired["items"]],
         }
@@ -543,6 +544,8 @@ def make_source_snapshot_replay(
             document = documents[0]
             if snapshot.get("identity_parser") not in {None, arxiv.SCREEN_IDENTITY_PARSER}:
                 raise ValueError("paper_screen_snapshot_parser_changed")
+            if snapshot.get("extraction_parser") not in {None, arxiv.SCREEN_EXTRACTION_PARSER}:
+                raise ValueError("paper_screen_snapshot_parser_changed")
             receipts = json.loads(document["http_receipts"])
             if not isinstance(receipts, list) or receipts.count(document["acquisition"]) != 1:
                 raise ValueError("paper_screen_snapshot_receipt_changed")
@@ -652,6 +655,11 @@ def make_source_snapshot_replay(
             if proof != snapshot["original_supplement_proof"]:
                 raise ValueError("paper_screen_supplement_proof_changed")
         else:
+            if (
+                snapshot.get("parser") != "lookup.arxiv.ArxivClient.paper_sections"
+                or snapshot.get("extraction_parser") is not None
+            ):
+                raise ValueError("paper_screen_snapshot_parser_changed")
             if title_normalizer is None:
                 raise ValueError("paper_screen_title_normalizer_required")
             bodies = {d["acquisition"]["requested_url"]: d["body"] for d in documents}
@@ -663,7 +671,9 @@ def make_source_snapshot_replay(
                     return bodies[url]
 
             with OfflineClient() as client:
-                items = client.paper_sections(candidate["arxiv_id"], candidate["version"])
+                items = client.paper_sections(
+                    candidate["arxiv_id"], candidate["version"], legacy_extraction=True
+                )
                 visible = " ".join(
                     arxiv._text(root) for root in client._html_cache.values() if root is not None
                 )
