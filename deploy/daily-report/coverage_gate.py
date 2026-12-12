@@ -521,7 +521,9 @@ def _announcement_abstract_locator(collection, record, source, start):
     versioned_id = metadata["identifier"] + metadata["version"]
     locator = "https://arxiv.org/abs/" + versioned_id
     _require(
-        metadata.get("announcement_date") == day and metadata["version"] == "v1",
+        metadata.get("announcement_date") == day
+        and metadata["version"] == "v1"
+        and metadata.get("atom_id") in (None, locator),
         "Paper announcement date or first version differs from the report day",
     )
     events = [
@@ -854,6 +856,24 @@ def _exact_without_inexact_multipliers(text):
     )
 
 
+_exact_ENGLISH_COUNTS = dict(
+    zip("zero one two three four five six seven eight nine ten".split(), range(11), strict=True)
+)
+
+
+def _exact_word_multipliers(text):
+    """Read standalone signed ratios after masking inexact multipliers."""
+    for match in re.finditer(
+        "(?<![\\w-])(?P<sign>[+-]?)(?P<word>two|three|four|five|six|seven|eight|nine|ten)fold(?![\\w-])",
+        text,
+        re.I,
+    ):
+        prefix = text[max(0, match.start() - 40) : match.start()]
+        negative = re.search("\\b(?:minus|negative)\\s+$", prefix, re.I)
+        sign = "-" if negative else match["sign"]
+        yield int(sign + str(_exact_ENGLISH_COUNTS[match["word"].lower()]))
+
+
 def _exact_numbers(value):
     if isinstance(value, dict):
         return set().union(
@@ -878,25 +898,13 @@ def _exact_numbers(value):
     )
     text = re.sub("(?<=\\d)[-–—](?=\\d)", " ", text)
     text = re.sub("(?<=[A-Za-z0-9_])-(?=\\d+(?:\\.\\d+)?[MBT]\\b)", " ", text)
-    english = dict(
-        zip("zero one two three four five six seven eight nine ten".split(), range(11), strict=True)
-    )
-    words = set()
+    words = {_exact_canonical_number(str(n)) for n in _exact_word_multipliers(text)}
     for match in re.finditer(
         "\\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)\\b", text, re.I
     ):
         prefix = text[max(0, match.start() - 16) : match.start()]
         sign = "-" if re.search("(?:-|\\bminus|\\bnegative)\\s*$", prefix, re.I) else ""
-        words.add(_exact_canonical_number(sign + str(english[match[0].lower()])))
-    for match in re.finditer(
-        "(?<![\\w-])(?P<sign>[+-]?)(?P<word>two|three|four|five|six|seven|eight|nine|ten)fold(?![\\w-])",
-        text,
-        re.I,
-    ):
-        prefix = text[max(0, match.start() - 40) : match.start()]
-        negative = re.search("\\b(?:minus|negative)\\s+$", prefix, re.I)
-        sign = "-" if negative else match["sign"]
-        words.add(_exact_canonical_number(sign + str(english[match["word"].lower()])))
+        words.add(_exact_canonical_number(sign + str(_exact_ENGLISH_COUNTS[match[0].lower()])))
     quantities = {
         _exact_chinese_quantity(match, text)
         for match in _exact_CHINESE_QUANTITY.finditer(text)
@@ -928,7 +936,8 @@ def _exact_numbers(value):
 
 _quantity_VALUE = "[+-]?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?"
 _quantity_LATEX_MULTIPLIER = "(?:\\$[ \\t]*)?\\\\+times(?:[ \\t]*\\$)?"
-_quantity_UNIT = f"tokens?\\s*/\\s*s|toks?\\s*/\\s*s|requests?\\s*/\\s*s|req\\s*/\\s*s|(?:词元|令牌|请求)\\s*/\\s*秒|[kmgt]i?b\\s*/\\s*s|milliseconds?|microseconds?|nanoseconds?|seconds?|secs?|[numμµ]?s|毫秒|微秒|纳秒|秒钟?|minutes?|mins?|hours?|hrs?|h|分钟|小时|钟头|[kmgt]i?b|bytes?|%|％|倍|{_quantity_LATEX_MULTIPLIER}|[x×]|qps|rps"
+_quantity_DEVICE_COUNT_UNIT = "(?:[张块颗枚台个]\\s*)?(?:显卡|加速卡|卡|设备|(?:local\\s+)?(?:GPUs?|NPUs?|TPUs?|devices?|(?:graphics\\s+)?cards?))"
+_quantity_UNIT = f"tokens?\\s*/\\s*s|toks?\\s*/\\s*s|requests?\\s*/\\s*s|req\\s*/\\s*s|(?:词元|令牌|请求)\\s*/\\s*秒|[kmgt]i?b\\s*/\\s*s|milliseconds?|microseconds?|nanoseconds?|seconds?|secs?|[numμµ]?s|毫秒|微秒|纳秒|秒钟?|minutes?|mins?|hours?|hrs?|h|分钟|小时|钟头|{_quantity_DEVICE_COUNT_UNIT}|[kmgt]i?b|bytes?|%|％|倍|{_quantity_LATEX_MULTIPLIER}|[x×]|qps|rps"
 _quantity_NUMBER = re.compile(
     f"(?<![a-zA-Z0-9_.])(?P<value>{_quantity_VALUE})[\\s\\u200b\\u2060]*(?P<unit>{_quantity_UNIT})(?![a-zA-Z0-9_])|(?<![a-zA-Z0-9_.])(?P<bare>{_quantity_VALUE})(?![a-zA-Z0-9_.])",
     re.I,
@@ -1017,6 +1026,8 @@ class _quantity_ExtractedNumber:
 
 
 def _quantity_unit_name(unit):
+    if re.fullmatch(_quantity_DEVICE_COUNT_UNIT, unit, re.I):
+        return "device_count"
     unit = re.sub("\\s+", "", unit).lower()
     if re.fullmatch(_quantity_LATEX_MULTIPLIER, unit):
         return "x"
@@ -1024,7 +1035,7 @@ def _quantity_unit_name(unit):
 
 
 def _quantity_extract_numbers(text):
-    """Extract decimal/scientific numbers, %, x, time, rates and byte units."""
+    """Extract decimal/scientific numbers, %, x, time, devices, rates and byte units."""
     result = []
     for match in _quantity_NUMBER.finditer(text.replace("−", "-")):
         literal = (match.group("value") or match.group("bare")).replace(",", "")
@@ -1708,6 +1719,7 @@ def _quantity_pairs(text, profile):
             if _quantity_canonical(before)[0] != _quantity_canonical(after)[0] or before.unit in {
                 "%",
                 "x",
+                "device_count",
             }:
                 continue
             if not before.unit and _quantity_metric(prefix, profile) is None:
@@ -1736,7 +1748,7 @@ def _quantity_pairs(text, profile):
             b, bm = before[0]
             a, am = after[0]
             if (
-                b.unit not in {"%", "x"}
+                b.unit not in {"%", "x", "device_count"}
                 and _quantity_canonical(b)[0] == _quantity_canonical(a)[0]
                 and _quantity_compatible(bm, am)
             ):
@@ -2009,6 +2021,9 @@ def _quantity_condition_is_undisclosed(text, name):
 
 
 _quantity_UNIT_LABEL = re.compile(f"(?<![\\w])({_quantity_UNIT})(?![\\w])", re.I)
+_runtime_DECLARATION = re.compile(
+    "(?m)^\\+[ \\t]*(?P<name>[A-Z][A-Z_0-9]*_(?P<unit>US|MS|S))[ \\t]*=[ \\t]*(?P<amount>\\d[\\d_]*(?:\\.\\d+)?)[ \\t]*(?:#[^\\r\\n]*)?(?=\\r?$)"
+)
 _claim_PAIR_VALUE = "(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?"
 _claim_DECLINE_PERCENT = re.compile(
     f"(?:下降|降低|减少|缩短|回落|降)(?:了)?\\s*(?:大约|约|近)?\\s*(?P<amount>{_claim_PAIR_VALUE})\\s*[%％]"
@@ -2110,7 +2125,7 @@ def _claim_display_quantity_text(text):
         ):
             return match[0]
         if (
-            unit in {"个", "次", "台", "卡"}
+            unit in {"个", "次", "台"}
             and number == "一"
             or (unit == "次" and re.match("提交|启动|(?:时间|空间|计算)?复杂度", suffix))
             or (unit == "个" and suffix.startswith("批次"))
@@ -2121,7 +2136,7 @@ def _claim_display_quantity_text(text):
             return match[0]
         if unit == "成":
             value, unit = (format(Decimal(value) * 10, "f"), "%")
-        if re.fullmatch("(?:[张块颗枚台个]\\s*)?(?:显卡|加速卡|GPUs?|NPUs?|卡)", unit, re.I):
+        if re.fullmatch(_quantity_DEVICE_COUNT_UNIT, unit, re.I):
             unit = "卡"
         return ("-" if match["sign"] else "") + value + unit
 
@@ -2137,13 +2152,27 @@ def _claim_display_quantity_text(text):
         text,
     )
     text = re.sub(
-        "(?<![数几上负零〇一二两三四五六七八九十百千万亿点])(?P<sign>负?)(?P<number>[零〇一二两三四五六七八九十百千万亿点]+)\\s*(?P<unit>(?:[张块颗枚台个]\\s*)?(?:显卡|加速卡|GPUs?|NPUs?|卡)|[毫微纳]?秒钟?|分钟|小时|钟头|倍|成|[%％]|台|个|次|词元|令牌|请求|[千兆吉太]字节)",
+        f"(?<![数几上负零〇一二两三四五六七八九十百千万亿点])(?P<sign>负?)(?P<number>[零〇一二两三四五六七八九十百千万亿点]+)\\s*(?P<unit>{_quantity_DEVICE_COUNT_UNIT}|[毫微纳]?秒钟?|分钟|小时|钟头|倍|成|[%％]|台|个|次|词元|令牌|请求|[千兆吉太]字节)",
         quantity,
         text,
         flags=re.I,
     )
     text = re.sub("(?<=[A-Za-z0-9_])(?<!\\de)(?<!\\dE)-(?=\\d)", " ", text)
     text = re.sub("\\bboth\\b", "two", text, flags=re.I)
+    text = re.sub(f"\\bsingle[ -]+(?={_quantity_DEVICE_COUNT_UNIT}\\b)", "1 ", text, flags=re.I)
+    text = re.sub(
+        f"(\\d|\\b(?:{'|'.join(_quantity_CARDINALS)}))-(?={_quantity_DEVICE_COUNT_UNIT}\\b)",
+        "\\1 ",
+        text,
+        flags=re.I,
+    )
+    text = re.sub("(?<=\\d)\\s*(?:个?百分点|percent(?:age\\s+points?)?\\b)", "%", text, flags=re.I)
+    text = re.sub(
+        f"\\b({'|'.join(_quantity_CARDINALS)})\\b(?=\\s+(?:{_quantity_DEVICE_COUNT_UNIT}|(?:milli|micro|nano)?seconds?|minutes?|hours?)\\b)",
+        lambda match: str(_quantity_CARDINALS[match[1].lower()]),
+        text,
+        flags=re.I,
+    )
     scales = {
         "千": 1000,
         "万": 10000,
@@ -2184,7 +2213,7 @@ def _claim_display_quantity_matches(number, raw, *, decline=False, approximate=F
     value = raw.value
     source_quantum = Decimal(10) ** (-raw.decimal_places)
     target_quantum = Decimal(10) ** (-number.decimal_places)
-    if number.unit and raw.unit:
+    if number.unit:
         dimension, base = _quantity_canonical(raw)
         target_dimension, _ = _quantity_canonical(number)
         if dimension != target_dimension:
@@ -2201,38 +2230,50 @@ def _claim_display_quantity_matches(number, raw, *, decline=False, approximate=F
     )
 
 
+def _claim_display_source_numbers(excerpts):
+    """Read units declared next to a value, including runtime and log labels."""
+    excerpts = re.sub(
+        "(?<=\\d)[ \\t]+times(?=[ \\t]+(?:as|baseline|faster|slower|higher|lower)\\b)",
+        "x",
+        excerpts,
+        flags=re.I,
+    )
+    excerpts = re.sub(
+        f"(?m)\\((?P<unit>{_quantity_UNIT})\\):[ \\t]*(?P<amount>[+-]?{_claim_PAIR_VALUE})[ \\t]*\\r?$",
+        "\\g<amount> \\g<unit>",
+        excerpts,
+        flags=re.I,
+    )
+    excerpts = _runtime_DECLARATION.sub(
+        lambda m: m["amount"].replace("_", "") + " " + m["unit"]
+        if m["name"].endswith((f"_POLL_INTERVAL_{m['unit']}", f"_TIMEOUT_{m['unit']}"))
+        else m[0],
+        excerpts,
+    )
+    parallel_counts = set()
+    for server in re.finditer(
+        "(?m)^[ \\t]*vllm[ \\t]+serve[ \\t]+[^\\r\\n]*?--tensor-parallel-size(?:[ \\t]+|=)(\\d+)(?=[ \\t]*(?:--|\\r?$))",
+        excerpts,
+    ):
+        if re.search(f"\\bTP[ \\t]*[:=][ \\t]*{server[1]}\\b", excerpts, re.I):
+            parallel_counts.add(server.start(1))
+    return [
+        replace(n, unit="device_count") if n.start in parallel_counts and (not n.unit) else n
+        for n in _quantity_extract_numbers(excerpts)
+    ]
+
+
 def _claim_display_numbers_anchored(text, excerpts):
     text, excerpts = (_claim_display_quantity_text(text), _claim_display_quantity_text(excerpts))
     if _claim_byte_quantities(text) - _claim_byte_quantities(excerpts):
         return False
     readings = _quantity_extract_numbers(text)
-    reported = _quantity_extract_numbers(excerpts)
-    for number in readings:
-        same_values = [raw for raw in reported if raw.value == number.value]
-        clause = re.split("[。；;\\n]", text[: number.start])[-1]
-        decline = bool(re.search("下降|降低|减少|缩短|回落|降|少|差", clause))
-        approximate = bool(re.search("(?:约|大约|近)\\s*$", clause))
-        if (
-            number.unit
-            and same_values
-            and (
-                not any(
-                    (
-                        _claim_display_quantity_matches(
-                            number, raw, decline=decline, approximate=approximate
-                        )
-                        for raw in reported
-                    )
-                )
-            )
-            and (
-                not (
-                    number.unit in {"%", "x"}
-                    and _quantity_number_supported(number, text, [excerpts], _EvidenceProfile())
-                )
-            )
-        ):
-            return False
+    reported = _claim_display_source_numbers(excerpts)
+    ratios = (
+        set(_exact_word_multipliers(_exact_without_inexact_multipliers(excerpts.replace("−", "-"))))
+        if any((n.unit == "x" for n in readings))
+        else set()
+    )
     required = set().union(*(_exact_numbers(n.raw) for n in readings))
     required.update(
         (
@@ -2263,27 +2304,36 @@ def _claim_display_numbers_anchored(text, excerpts):
         )
     )
     missing = _claim_unanchored_fact_numbers(text, excerpts) & required
-    if not missing:
-        return True
     for number in readings:
-        tokens = _exact_numbers(number.raw) & missing
-        if not tokens:
+        dimension = _quantity_canonical(number)[0]
+        measured = dimension in {"time", "device_count", "%", "x"}
+        check_unit = measured or (
+            number.unit and any((raw.value == number.value for raw in reported))
+        )
+        tokens = _exact_numbers(number.raw) & missing if missing else set()
+        if not check_unit and (not tokens):
             continue
         clause = re.split("[。；;\\n]", text[: number.start])[-1]
         decline = bool(re.search("下降|降低|减少|缩短|回落|降|少|差", clause))
         approximate = bool(re.search("(?:约|大约|近)\\s*$", clause))
-        for raw in reported:
-            if _claim_display_quantity_matches(
-                number, raw, decline=decline, approximate=approximate
-            ):
-                missing.difference_update(tokens)
-                break
         if (
-            tokens & missing
-            and number.unit in {"%", "x"}
-            and _quantity_number_supported(number, text, [excerpts], _EvidenceProfile())
+            any(
+                (
+                    _claim_display_quantity_matches(
+                        number, raw, decline=decline, approximate=approximate
+                    )
+                    for raw in reported
+                )
+            )
+            or (dimension == "x" and number.value in ratios)
+            or (
+                measured
+                and _quantity_number_supported(number, text, [excerpts], _EvidenceProfile())
+            )
         ):
             missing.difference_update(tokens)
+        elif check_unit:
+            return False
     if re.search("[数几上]百\\s*秒", text) and any(
         (n.unit == "s" and 100 <= n.value < 1000 for n in reported)
     ):
@@ -3205,36 +3255,39 @@ def validate_coverage_files(
                 blobs["events.jsonl"] = event_raw
                 events = [json.loads(line) for line in event_raw.splitlines() if line.strip()]
             try:
+                (date_basis,) = (
+                    source.get("date_basis", "first_submission")
+                    for source in collection["request"]["sources"]
+                    if source.get("source_type") == "arxiv"
+                )
                 failure_scope = legacy_paper_failure_scope(
-                    collection["records"], cards, events, failure_rows
+                    collection["records"],
+                    cards,
+                    events,
+                    failure_rows,
+                    date_basis=date_basis,
+                    day=report["day"],
                 )
             except (ValueError, KeyError, TypeError) as error:
                 raise CoverageError("Legacy paper failure attribution is invalid") from error
             unscreened_failed_ids = set(failure_scope["unscreened_failed_item_ids"])
             analysis_failed_ids = unscreened_failed_ids
+            if "legacy_archive_paper_ids" in manifest:
+                _require(
+                    manifest["legacy_archive_paper_ids"] == failure_scope["archive_paper_ids"],
+                    "Legacy archive identities differ from the sealed collection",
+                )
             if "legacy-paper-failure-scope.json" in artifacts:
                 proof_raw = _read_verified(report_dir, "legacy-paper-failure-scope.json", artifacts)
                 blobs["legacy-paper-failure-scope.json"] = proof_raw
                 proof = json.loads(proof_raw)
-                records = [
-                    {
-                        "source_type": "arxiv",
-                        "record_id": record["record_id"],
-                        "title": record["title"],
-                        "metadata": {
-                            key: record["metadata"][key]
-                            for key in ("identifier", "version", "atom_id")
-                        },
-                    }
-                    for record in collection["records"]
-                    if record.get("source_type") == "arxiv"
-                ]
                 _require(
                     proof
                     == {
                         "schema_version": "legacy-paper-failure-scope/1",
                         "collection_manifest_sha256": _sha(collection_manifest_raw),
-                        "records": records,
+                        "date_basis": date_basis,
+                        "records": legacy_paper_records(collection["records"]),
                         **failure_scope,
                     },
                     "Legacy paper failure scope differs from the sealed collection",
@@ -3615,7 +3668,7 @@ READER_FILE_PATH = re.compile(
     "(?<![A-Za-z0-9_])(?:[A-Za-z_][A-Za-z0-9_.-]*[/\\\\])+([A-Za-z_][A-Za-z0-9_.-]*\\.[A-Za-z]+)(?![A-Za-z0-9_])"
 )
 READER_EXCEPTION_DETAIL = re.compile(
-    "(?<![A-Za-z0-9_])([A-Z][A-Za-z]*(?:Error|Exception))(?![A-Za-z0-9_])\\s*[:：(]\\s*[^\\u3400-\\u9fff，。；：\\n]+"
+    "(?<![A-Za-z0-9_])([A-Z][A-Za-z0-9_]*(?:Error|Exception))\\s*[:：(]\\s*\\S[^，。；\\n]*"
 )
 READER_INTERNAL_DIAGNOSTIC = re.compile(
     "(?<![A-Za-z0-9_])(?:reader_[a-z_]+|hybrid_[a-z_]+|paper_selection_[a-z_]+|priority_selection_skipped|budget[:：]\\s*(?:tokens?|seconds?|tool_calls?)\\s+limit reached)(?![A-Za-z0-9_])"
@@ -3626,7 +3679,7 @@ def reader_content_issue(text):
     """Evidence cannot authorize implementation coordinates or raw diagnostics."""
     if not isinstance(text, str):
         return None
-    text = re.sub("https?://[^\\s<>\\u3400-\\u9fff，。；：]+", "", text)
+    text = re.sub("https?://[^\\s<>\\u3400-\\u9fff，。；：]+", "URL", text)
     if (
         READER_FILE_PATH.search(text)
         or READER_EXCEPTION_DETAIL.search(text)
@@ -3703,7 +3756,47 @@ def legacy_analysis_failures(rows):
     return result
 
 
-def legacy_paper_failure_scope(records, cards, events, failures):
+def legacy_paper_records(records):
+    """Seal just the identity, date and abstract binding from the replayed archive."""
+    result = []
+    for record in records:
+        if record.get("source_type") != "arxiv":
+            continue
+        metadata = record["metadata"]
+        content = record.get("content")
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("legacy_paper_missing_abstract")
+        result.append(
+            {
+                "source_type": "arxiv",
+                "record_id": record["record_id"],
+                "title": record["title"],
+                "abstract_sha256": hashlib.sha256(content.encode("utf-8")).hexdigest(),
+                "metadata": {
+                    key: metadata.get(key)
+                    for key in (
+                        "identifier",
+                        "version",
+                        "atom_id",
+                        "published",
+                        "announcement_date",
+                    )
+                },
+            }
+        )
+    return result
+
+
+def _paper_time(value):
+    if not isinstance(value, str):
+        raise ValueError("legacy_paper_failure_date")
+    moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if moment.utcoffset() is None:
+        raise ValueError("legacy_paper_failure_date")
+    return moment.astimezone(timezone(timedelta(hours=8)))
+
+
+def legacy_paper_failure_scope(records, cards, events, failures, *, date_basis=None, day=None):
     archive, native = ({}, {})
     for record in records:
         if record.get("source_type") != "arxiv":
@@ -3756,24 +3849,70 @@ def legacy_paper_failure_scope(records, cards, events, failures):
     missing = set(archive) - set(native)
     if not missing <= set(failed):
         raise ValueError("legacy_paper_missing_decision_or_failure")
+    by_version, occurrences = ({}, {})
+    for event in events:
+        if event.get("source_type") == "arxiv":
+            key = f"arxiv:{event.get('arxiv_id')}@{event.get('version')}"
+            by_version.setdefault(key, []).append(event)
+            event_id = event.get("event_id")
+            occurrences[event_id] = occurrences.get(event_id, 0) + 1
     for identity in missing:
         record = archive[identity]
         metadata = record["metadata"]
-        evidence = [
-            event
-            for event in events
-            if event.get("source_type") == "arxiv"
-            and f"arxiv:{event.get('arxiv_id')}@{event.get('version')}" == identity
-        ]
-        if len(evidence) != 1:
+        evidence = by_version.get(identity, [])
+        if (
+            len(evidence) != 1
+            or not evidence[0].get("event_id")
+            or occurrences[evidence[0]["event_id"]] != 1
+        ):
             raise ValueError("legacy_paper_failure_event_missing_or_duplicate")
         event = evidence[0]
         url = f"https://arxiv.org/abs/{metadata['identifier']}{metadata['version']}"
+        announcement = metadata.get("announcement_date")
+        basis = (
+            date_basis
+            if date_basis is not None
+            else "announcement"
+            if announcement is not None
+            else "first_submission"
+        )
+        atom = metadata.get("atom_id")
+        occurred = _paper_time(event.get("occurred_at"))
+        if day is not None and occurred.date().isoformat() != day:
+            raise ValueError("legacy_paper_failure_date")
+        if basis == "announcement":
+            valid = (
+                metadata["version"] == "v1"
+                and announcement == occurred.date().isoformat()
+                and (occurred.time() == datetime.min.time())
+                and (event.get("event_type") == "publication")
+                and (event.get("event_id") == f"{record['record_id']}:publication:{announcement}")
+                and (atom in (None, url))
+            )
+        elif basis == "first_submission":
+            valid = (
+                announcement is None
+                and atom == url
+                and (event.get("event_type") == "first_submission")
+                and (occurred == _paper_time(metadata.get("published")))
+            )
+        else:
+            raise ValueError("legacy_paper_failure_date_basis")
+        if not valid:
+            raise ValueError("legacy_paper_failure_date_or_identity")
+        abstract = event.get("abstract")
         if (
             event.get("provenance") != "arxiv"
             or event.get("title") != record["title"]
             or event.get("url") != url
-            or (metadata.get("atom_id", url) != url)
+            or (not isinstance(abstract, str))
+            or (not abstract.strip())
+            or (
+                abstract != record["content"]
+                if "content" in record
+                else hashlib.sha256(abstract.encode("utf-8")).hexdigest()
+                != record.get("abstract_sha256")
+            )
         ):
             raise ValueError("legacy_paper_failure_event_version")
     return {

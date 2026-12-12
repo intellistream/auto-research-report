@@ -155,31 +155,65 @@ def assemble_from_checkpoint(checkpoint, output, *, day, font_files=None):
     paper = read("paper-selection.json", {})
     inventory = read("pr-inventory.json", {})
     unscreened = ()
-    if not paper and any(row.event_id.startswith("arxiv:") for row in failures):
-        from sage_vllm_daily.contracts.paper_failures import legacy_paper_failure_scope
-
-        proof = read("legacy-paper-failure-scope.json", {})
-        if (
-            proof.get("schema_version") != "legacy-paper-failure-scope/1"
-            or proof.get("collection_manifest_sha256")
-            != read("diagnostics.json", {}).get("reader_source_sha256")
-            or inventory
-            and proof["collection_manifest_sha256"] != inventory.get("collection_manifest_sha256")
-        ):
-            raise ValueError("legacy_paper_failure_scope_binding")
-        scope = legacy_paper_failure_scope(
-            proof["records"],
-            [json.loads(line) for line in blobs["cards.jsonl"].splitlines() if line.strip()],
-            [
-                json.loads(line)
-                for line in blobs.get("events.jsonl", b"").splitlines()
-                if line.strip()
-            ],
-            [row.model_dump(mode="json") for row in failures],
+    if not paper and (
+        "legacy-paper-failure-scope.json" in blobs
+        or old.get("legacy_archive_paper_ids")
+        or any(row.event_id.startswith("arxiv:") for row in failures)
+        or any(
+            row.get("event_id", "").startswith("arxiv:")
+            for row in inventory.get("analysis_failures", [])
         )
-        if any(proof.get(key) != value for key, value in scope.items()):
-            raise ValueError("legacy_paper_failure_scope_changed")
-        unscreened = scope["unscreened_failed_item_ids"]
+    ):
+        from sage_vllm_daily.contracts.paper_failures import (
+            legacy_analysis_failures,
+            legacy_paper_failure_scope,
+        )
+
+        native = [json.loads(line) for line in blobs["cards.jsonl"].splitlines() if line.strip()]
+        ledger = [row.model_dump(mode="json") for row in failures]
+        if inventory and legacy_analysis_failures(inventory.get("analysis_failures", [])) != ledger:
+            raise ValueError("legacy_paper_failure_ledger_changed")
+        if "legacy-paper-failure-scope.json" in blobs:
+            proof = read("legacy-paper-failure-scope.json")
+            if (
+                not isinstance(proof, dict)
+                or proof.get("schema_version") != "legacy-paper-failure-scope/1"
+                or proof.get("date_basis") not in {"announcement", "first_submission"}
+                or not proof.get("collection_manifest_sha256")
+                or proof["collection_manifest_sha256"]
+                != read("diagnostics.json", {}).get("reader_source_sha256")
+                or inventory
+                and proof["collection_manifest_sha256"]
+                != inventory.get("collection_manifest_sha256")
+            ):
+                raise ValueError("legacy_paper_failure_scope_binding")
+            scope = legacy_paper_failure_scope(
+                proof["records"],
+                native,
+                [
+                    json.loads(line)
+                    for line in blobs.get("events.jsonl", b"").splitlines()
+                    if line.strip()
+                ],
+                ledger,
+                date_basis=proof["date_basis"],
+                day=day.isoformat(),
+            )
+            if any(proof.get(key) != value for key, value in scope.items()) or (
+                scope["archive_paper_ids"] != old.get("legacy_archive_paper_ids")
+            ):
+                raise ValueError("legacy_paper_failure_scope_changed")
+            unscreened = scope["unscreened_failed_item_ids"]
+        else:
+            native_ids = sorted(
+                f"arxiv:{event['arxiv_id']}@{event['version']}"
+                for card in native
+                if (event := card.get("event", {})).get("arxiv_id")
+            )
+            if native_ids != old.get("legacy_archive_paper_ids") or any(
+                row.event_id.startswith("arxiv:") for row in failures
+            ):
+                raise ValueError("legacy_paper_missing_decision_or_failure")
     days = {
         value.get("day")
         for value in (old, inventory, paper, read("input.json", {}), read("selection.json", {}))

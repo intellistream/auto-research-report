@@ -900,6 +900,108 @@ def test_persisted_legacy_pending_versions_inherit_only_the_original_sealed_sele
         assert f"run-once --date {DAY} --retry --paper-selection-checkpoint" in result["last_error"]
 
 
+def _broken_pending_record(controller, status, fault):
+    selection = controller.root / "old-selection.json"
+    write_json(selection, {"status": "pending", "day": DAY})
+    proof = dict(
+        mode="normal",
+        status="pending",
+        path=str(selection),
+        sha256=scheduler.digest(selection),
+        pending_card_ids=["arxiv:2610.00001@v1"],
+    )
+    record = dict(
+        status=status,
+        source_qa="pending",
+        command=["python", "entrypoint.py", "run", "--paper-high-value-screen"],
+        last_exit_code=2,
+        resume={},
+        paper_selection=proof,
+        automatic_attempts=1,
+        attempts=[
+            dict(
+                paper_selection_output=proof["path"],
+                paper_selection_sha256=proof["sha256"],
+                paper_selection_status="pending",
+                returncode=2,
+            )
+        ],
+    )
+    if status == "failed":
+        record["retry_after"] = scheduler.stamp(NOW - timedelta(seconds=1))
+    if fault == "absent":
+        record.pop("paper_selection")
+    elif fault == "null":
+        record["paper_selection"] = None
+    elif fault == "not_dict":
+        record["paper_selection"] = ["pending"]
+    elif fault == "missing_status":
+        proof.pop("status")
+    elif fault == "missing_mode":
+        proof.pop("mode")
+    elif fault == "checksum":
+        proof["sha256"] = record["attempts"][0]["paper_selection_sha256"] = "0" * 64
+    elif fault == "command":
+        record["command"] = ["python", "entrypoint.py", "resolve-paper-screen-once"]
+    elif fault == "no_attempt":
+        record.pop("attempts")
+    elif fault == "bad_attempt":
+        record["attempts"] = [None]
+    elif fault == "bad_attempts":
+        record["attempts"] = {"last": None}
+    return record
+
+
+@pytest.mark.parametrize("status", ["review_blocked", "failed"])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "absent",
+        "null",
+        "not_dict",
+        "missing_status",
+        "missing_mode",
+        "checksum",
+        "command",
+        "no_attempt",
+        "bad_attempt",
+        "bad_attempts",
+    ],
+)
+def test_bad_pending_evidence_is_blocked_before_any_launch(controller, monkeypatch, status, fault):
+    save_retained(controller, _broken_pending_record(controller, status, fault))
+    monkeypatch.setattr(scheduler.subprocess, "Popen", no_call)
+    monkeypatch.setattr(scheduler, "private_environment", lambda path: {})
+    options = (
+        dict(requested=date.fromisoformat(DAY), retry=True) if status == "review_blocked" else {}
+    )
+    result = controller.run_once(now=NOW, **options)
+    assert result["status"] == "review_blocked" and "retry_after" not in result
+    assert f"run-once --date {DAY} --retry --paper-selection-checkpoint" in result["last_error"]
+    assert controller.load()["days"][DAY]["last_error"] == result["last_error"]
+
+
+def test_null_pending_proof_does_not_block_another_due_day(controller, monkeypatch):
+    other = (date.fromisoformat(DAY) + timedelta(days=1)).isoformat()
+    state = controller.load()
+    state["days"] = {
+        DAY: _broken_pending_record(controller, "review_blocked", "null"),
+        other: dict(
+            status="failed", attempts=[], automatic_attempts=1, source_qa="pending", resume={}
+        ),
+    }
+    controller.save(state)
+    reconcile = controller.reconcile
+    calls = fake_worker(controller, monkeypatch)
+    monkeypatch.setattr(controller, "reconcile", lambda *args: None if calls else reconcile(*args))
+    result = controller.run_once(now=NOW + timedelta(days=1))
+    assert result["day"] == other and result["status"] == "running" and len(calls) == 1
+    assert scheduler.read_json(Path(result["job_file"]))["day"] == other
+    blocked = controller.load()["days"][DAY]
+    assert blocked["status"] == "review_blocked" and "retry_after" not in blocked
+    assert f"run-once --date {DAY} --retry --paper-selection-checkpoint" in blocked["last_error"]
+
+
 def test_delivered_internal_partial_is_not_misclassified_as_legacy_preanalysis_stop(
     controller, monkeypatch
 ):

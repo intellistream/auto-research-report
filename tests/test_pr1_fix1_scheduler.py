@@ -22,6 +22,7 @@ from sage_vllm_daily.contracts.report_sections import ReportSectionAssignment
 from sage_vllm_daily.daily_report.reader_delivery import review_passages
 from sage_vllm_daily.daily_report.relation_audit import bind_relation_audit
 from sage_vllm_daily.orchestration.daily_report import DailyReportFailed, run_daily_report
+from sage_vllm_daily.retrieval.contracts import ArxivSource, SourceRecord
 
 card, pipeline = fixtures.card, fixtures.pipeline
 ROOT = Path(__file__).resolve().parents[1]
@@ -115,12 +116,19 @@ def native_run(pipeline, tmp_path):
                     title=paper.event.title,
                     content=evidence.text,
                     content_temporality="versioned_record",
+                    canonical_url="https://arxiv.org/abs/2610.00001",
+                    observed_at=start,
+                    material_ids=[],
                     metadata=dict(
                         identifier="2610.00001",
                         version="v1",
                         kind="arxiv_paper",
                         atom_id=str(paper.event.url),
                         published=start,
+                        updated=start,
+                        authors=["Offline author"],
+                        categories=["cs.DC"],
+                        pdf_url=None,
                     ),
                 )
             )
@@ -133,33 +141,20 @@ def native_run(pipeline, tmp_path):
                     useful_records=1,
                 )
             )
-            from sage_vllm_daily.retrieval.storage import replay_collection
-
-            replay_collection(replay_archive).records.append(
-                SimpleNamespace(
-                    source_type="arxiv",
-                    record_id="arxiv:2610.00001",
-                    title=paper.event.title,
-                    metadata=SimpleNamespace(identifier="2610.00001", version="v1"),
-                )
-            )
+            replay = replay_collection(replay_archive)
+            replay.request.sources.append(ArxivSource(queries=["all:cache"]))
+            replay.records.append(SourceRecord.model_validate(records[-1]))
         if legacy_failure:
             assert mixed
             missing = copy.deepcopy(records[-1])
             missing.update(record_id="arxiv:2610.00002", title="Processing a different cache")
+            missing["canonical_url"] = "https://arxiv.org/abs/2610.00002"
             missing["metadata"].update(
                 identifier="2610.00002", atom_id="https://arxiv.org/abs/2610.00002v1"
             )
             records.append(missing)
             outcomes[-1]["useful_records"] += 1
-            replay_collection(replay_archive).records.append(
-                SimpleNamespace(
-                    source_type="arxiv",
-                    record_id=missing["record_id"],
-                    title=missing["title"],
-                    metadata=SimpleNamespace(identifier="2610.00002", version="v1"),
-                )
-            )
+            replay.records.append(SourceRecord.model_validate(missing))
             write(
                 source.with_name("events.jsonl"),
                 dict(

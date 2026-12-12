@@ -19,12 +19,16 @@ from sage_vllm_daily.schemas import EvidenceCard, EvidenceCardV2, ReviewIssue, c
 
 _VALUE = r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?"
 _LATEX_MULTIPLIER = r"(?:\$[ \t]*)?\\+times(?:[ \t]*\$)?"
+_DEVICE_COUNT_UNIT = (
+    r"(?:[张块颗枚台个]\s*)?(?:显卡|加速卡|卡|设备|"
+    r"(?:local\s+)?(?:GPUs?|NPUs?|TPUs?|devices?|(?:graphics\s+)?cards?))"
+)
 _UNIT = (
     r"tokens?\s*/\s*s|toks?\s*/\s*s|requests?\s*/\s*s|req\s*/\s*s|"
     r"(?:词元|令牌|请求)\s*/\s*秒|"
     r"[kmgt]i?b\s*/\s*s|milliseconds?|microseconds?|nanoseconds?|seconds?|secs?|[numμµ]?s|毫秒|微秒|纳秒|秒钟?|"
     r"minutes?|mins?|hours?|hrs?|h|分钟|小时|钟头|"
-    rf"[kmgt]i?b|bytes?|%|％|倍|{_LATEX_MULTIPLIER}|[x×]|qps|rps"
+    rf"{_DEVICE_COUNT_UNIT}|[kmgt]i?b|bytes?|%|％|倍|{_LATEX_MULTIPLIER}|[x×]|qps|rps"
 )
 _NUMBER = re.compile(
     rf"(?<![a-zA-Z0-9_.])(?P<value>{_VALUE})[\s\u200b\u2060]*(?P<unit>{_UNIT})(?![a-zA-Z0-9_])"
@@ -116,6 +120,8 @@ class ExtractedNumber:
 
 
 def _unit_name(unit: str) -> str:
+    if re.fullmatch(_DEVICE_COUNT_UNIT, unit, re.I):
+        return "device_count"
     unit = re.sub(r"\s+", "", unit).lower()
     if re.fullmatch(_LATEX_MULTIPLIER, unit):
         return "x"
@@ -123,7 +129,7 @@ def _unit_name(unit: str) -> str:
 
 
 def extract_numbers(text: str) -> list[ExtractedNumber]:
-    """Extract decimal/scientific numbers, %, x, time, rates and byte units."""
+    """Extract decimal/scientific numbers, %, x, time, devices, rates and byte units."""
     result = []
     # Unicode minus is a sign, not punctuation to discard. Same width keeps offsets.
     for match in _NUMBER.finditer(text.replace("−", "-")):
@@ -802,7 +808,11 @@ def _pairs(text: str, profile: ReportProfile) -> list[_Pair]:
                 before = replace(before, unit=after.unit)
             if not after.unit and before.unit:
                 after = replace(after, unit=before.unit)
-            if _canonical(before)[0] != _canonical(after)[0] or before.unit in {"%", "x"}:
+            if _canonical(before)[0] != _canonical(after)[0] or before.unit in {
+                "%",
+                "x",
+                "device_count",
+            }:
                 continue
             if not before.unit and _metric(prefix, profile) is None:
                 continue
@@ -826,7 +836,7 @@ def _pairs(text: str, profile: ReportProfile) -> list[_Pair]:
             b, bm = before[0]
             a, am = after[0]
             if (
-                b.unit not in {"%", "x"}
+                b.unit not in {"%", "x", "device_count"}
                 and _canonical(b)[0] == _canonical(a)[0]
                 and _compatible(bm, am)
             ):

@@ -348,6 +348,24 @@ def _without_inexact_multipliers(text):
     )
 
 
+_ENGLISH_COUNTS = dict(
+    zip("zero one two three four five six seven eight nine ten".split(), range(11), strict=True)
+)
+
+
+def _word_multipliers(text):
+    """Read standalone signed ratios after masking inexact multipliers."""
+    for match in re.finditer(
+        r"(?<![\w-])(?P<sign>[+-]?)(?P<word>two|three|four|five|six|seven|eight|nine|ten)fold(?![\w-])",
+        text,
+        re.I,
+    ):
+        prefix = text[max(0, match.start() - 40) : match.start()]
+        negative = re.search(r"\b(?:minus|negative)\s+$", prefix, re.I)
+        sign = "-" if negative else match["sign"]
+        yield int(sign + str(_ENGLISH_COUNTS[match["word"].lower()]))
+
+
 def _numbers(value: JsonValue) -> set[str]:
     if isinstance(value, dict):
         return set().union(
@@ -384,26 +402,13 @@ def _numbers(value: JsonValue) -> set[str]:
     # A parameter-size suffix belongs to a model identifier: OPT-66B and 66B
     # denote the same size. A standalone -66B or -66% keeps its measured sign.
     text = re.sub(r"(?<=[A-Za-z0-9_])-(?=\d+(?:\.\d+)?[MBT]\b)", " ", text)
-    english = dict(
-        zip("zero one two three four five six seven eight nine ten".split(), range(11), strict=True)
-    )
-    words = set()
+    words = {_canonical_number(str(n)) for n in _word_multipliers(text)}
     for match in re.finditer(
         r"\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)\b", text, re.I
     ):
         prefix = text[max(0, match.start() - 16) : match.start()]
         sign = "-" if re.search(r"(?:-|\bminus|\bnegative)\s*$", prefix, re.I) else ""
-        words.add(_canonical_number(sign + str(english[match[0].lower()])))
-    # Only standalone exact multipliers; never take the tail of twenty-threefold.
-    for match in re.finditer(
-        r"(?<![\w-])(?P<sign>[+-]?)(?P<word>two|three|four|five|six|seven|eight|nine|ten)fold(?![\w-])",
-        text,
-        re.I,
-    ):
-        prefix = text[max(0, match.start() - 40) : match.start()]
-        negative = re.search(r"\b(?:minus|negative)\s+$", prefix, re.I)
-        sign = "-" if negative else match["sign"]
-        words.add(_canonical_number(sign + str(english[match["word"].lower()])))
+        words.add(_canonical_number(sign + str(_ENGLISH_COUNTS[match[0].lower()])))
     # A lone 一 before these classifiers can be the article "a" in prose.
     quantities = {
         _chinese_quantity(match, text)

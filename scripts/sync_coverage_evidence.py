@@ -22,10 +22,17 @@ MODULES = {
     "device": "daily_report/prose.py",
     "exact": "agents/research.py",
     "quantity": "review/rules.py",
+    "runtime": "daily_report/runtime_settings.py",
     "claim": "daily_report/reader_delivery.py",
 }
 IMPORTS = {
+    ("claim", "_DEVICE_COUNT_UNIT"): ("quantity", "_DEVICE_COUNT_UNIT"),
+    ("claim", "_MEASUREMENT_UNIT"): ("quantity", "_UNIT"),
+    ("claim", "_RUNTIME_DECLARATION"): ("runtime", "_DECLARATION"),
+    ("claim", "_CARDINALS"): ("quantity", "_CARDINALS"),
     ("claim", "_numbers"): ("exact", "_numbers"),
+    ("claim", "_word_multipliers"): ("exact", "_word_multipliers"),
+    ("claim", "_without_inexact_multipliers"): ("exact", "_without_inexact_multipliers"),
     ("claim", "extract_numbers"): ("quantity", "extract_numbers"),
     ("claim", "_rounded"): ("quantity", "_rounded"),
     ("claim", "_canonical"): ("quantity", "_canonical"),

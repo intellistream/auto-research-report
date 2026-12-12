@@ -12,6 +12,8 @@ from pydantic import Field, StrictBool
 from sage_vllm_daily.agents.research import (
     _canonical_chinese_quantity,
     _numbers,
+    _without_inexact_multipliers,
+    _word_multipliers,
     exact_citation_quote,
 )
 from sage_vllm_daily.contracts.base import Contract, NonEmptyText
@@ -44,6 +46,9 @@ from sage_vllm_daily.daily_report.reader import (
     repeated_effect,
 )
 from sage_vllm_daily.daily_report.runtime_settings import (
+    _DECLARATION as _RUNTIME_DECLARATION,
+)
+from sage_vllm_daily.daily_report.runtime_settings import (
     retained_cache_weight_scope,
     runtime_setting,
 )
@@ -57,11 +62,16 @@ from sage_vllm_daily.editorial.measurement_provenance import BEFORE_FINAL_REWORK
 from sage_vllm_daily.operators.search.screen_input import measurement_comparisons
 from sage_vllm_daily.review.profile import ReportProfile
 from sage_vllm_daily.review.rules import (
+    _CARDINALS,
+    _DEVICE_COUNT_UNIT,
     _canonical,
     _has_condition,
     _number_supported,
     _rounded,
     extract_numbers,
+)
+from sage_vllm_daily.review.rules import (
+    _UNIT as _MEASUREMENT_UNIT,
 )
 
 _PERFORMANCE_COLUMN = re.compile(
@@ -588,7 +598,7 @@ def _display_quantity_text(text):
         if number in {"千", "万", "亿"} and re.search(r"\d[\d,.eE+-]*\s*$", text[: match.start()]):
             return match[0]  # The scale in 1.5 亿 belongs to the Arabic number.
         if (
-            unit in {"个", "次", "台", "卡"}
+            unit in {"个", "次", "台"}
             and number == "一"
             or unit == "次"
             and re.match(r"提交|启动|(?:时间|空间|计算)?复杂度", suffix)
@@ -601,7 +611,7 @@ def _display_quantity_text(text):
             return match[0]
         if unit == "成":
             value, unit = format(Decimal(value) * 10, "f"), "%"
-        if re.fullmatch(r"(?:[张块颗枚台个]\s*)?(?:显卡|加速卡|GPUs?|NPUs?|卡)", unit, re.I):
+        if re.fullmatch(_DEVICE_COUNT_UNIT, unit, re.I):
             unit = "卡"
         return ("-" if match["sign"] else "") + value + unit
 
@@ -618,13 +628,28 @@ def _display_quantity_text(text):
     )
 
     text = re.sub(
-        r"(?<![数几上负零〇一二两三四五六七八九十百千万亿点])(?P<sign>负?)(?P<number>[零〇一二两三四五六七八九十百千万亿点]+)\s*(?P<unit>(?:[张块颗枚台个]\s*)?(?:显卡|加速卡|GPUs?|NPUs?|卡)|[毫微纳]?秒钟?|分钟|小时|钟头|倍|成|[%％]|台|个|次|词元|令牌|请求|[千兆吉太]字节)",
+        r"(?<![数几上负零〇一二两三四五六七八九十百千万亿点])(?P<sign>负?)(?P<number>[零〇一二两三四五六七八九十百千万亿点]+)\s*"
+        rf"(?P<unit>{_DEVICE_COUNT_UNIT}|[毫微纳]?秒钟?|分钟|小时|钟头|倍|成|[%％]|台|个|次|词元|令牌|请求|[千兆吉太]字节)",
         quantity,
         text,
         flags=re.I,
     )
     text = re.sub(r"(?<=[A-Za-z0-9_])(?<!\de)(?<!\dE)-(?=\d)", " ", text)
     text = re.sub(r"\bboth\b", "two", text, flags=re.I)
+    text = re.sub(rf"\bsingle[ -]+(?={_DEVICE_COUNT_UNIT}\b)", "1 ", text, flags=re.I)
+    text = re.sub(
+        rf"(\d|\b(?:{'|'.join(_CARDINALS)}))-(?={_DEVICE_COUNT_UNIT}\b)",
+        r"\1 ",
+        text,
+        flags=re.I,
+    )
+    text = re.sub(r"(?<=\d)\s*(?:个?百分点|percent(?:age\s+points?)?\b)", "%", text, flags=re.I)
+    text = re.sub(
+        rf"\b({'|'.join(_CARDINALS)})\b(?=\s+(?:{_DEVICE_COUNT_UNIT}|(?:milli|micro|nano)?seconds?|minutes?|hours?)\b)",
+        lambda match: str(_CARDINALS[match[1].lower()]),
+        text,
+        flags=re.I,
+    )
     scales = {
         "千": 1000,
         "万": 10000,
@@ -668,7 +693,7 @@ def _display_quantity_matches(number, raw, *, decline=False, approximate=False):
     value = raw.value
     source_quantum = Decimal(10) ** -raw.decimal_places
     target_quantum = Decimal(10) ** -number.decimal_places
-    if number.unit and raw.unit:
+    if number.unit:
         dimension, base = _canonical(raw)
         target_dimension, _ = _canonical(number)
         if dimension != target_dimension:
@@ -685,30 +710,53 @@ def _display_quantity_matches(number, raw, *, decline=False, approximate=False):
     )
 
 
+def _display_source_numbers(excerpts):
+    """Read units declared next to a value, including runtime and log labels."""
+    excerpts = re.sub(
+        r"(?<=\d)[ \t]+times(?=[ \t]+(?:as|baseline|faster|slower|higher|lower)\b)",
+        "x",
+        excerpts,
+        flags=re.I,
+    )
+    excerpts = re.sub(
+        rf"(?m)\((?P<unit>{_MEASUREMENT_UNIT})\):[ \t]*(?P<amount>[+-]?{_PAIR_VALUE})[ \t]*\r?$",
+        r"\g<amount> \g<unit>",
+        excerpts,
+        flags=re.I,
+    )
+    excerpts = _RUNTIME_DECLARATION.sub(
+        lambda m: m["amount"].replace("_", "") + " " + m["unit"]
+        if m["name"].endswith((f"_POLL_INTERVAL_{m['unit']}", f"_TIMEOUT_{m['unit']}"))
+        else m[0],
+        excerpts,
+    )
+    # A matching vLLM server launch and TP setting establish the single
+    # tensor-parallel group size. A bare concurrency or batch count cannot.
+    parallel_counts = set()
+    for server in re.finditer(
+        r"(?m)^[ \t]*vllm[ \t]+serve[ \t]+[^\r\n]*?--tensor-parallel-size(?:[ \t]+|=)"
+        r"(\d+)(?=[ \t]*(?:--|\r?$))",
+        excerpts,
+    ):
+        if re.search(rf"\bTP[ \t]*[:=][ \t]*{server[1]}\b", excerpts, re.I):
+            parallel_counts.add(server.start(1))
+    return [
+        replace(n, unit="device_count") if n.start in parallel_counts and not n.unit else n
+        for n in extract_numbers(excerpts)
+    ]
+
+
 def _display_numbers_anchored(text, excerpts):
     text, excerpts = _display_quantity_text(text), _display_quantity_text(excerpts)
     if _byte_quantities(text) - _byte_quantities(excerpts):
         return False
     readings = extract_numbers(text)
-    reported = extract_numbers(excerpts)
-    for number in readings:
-        same_values = [raw for raw in reported if raw.value == number.value]
-        clause = re.split(r"[。；;\n]", text[: number.start])[-1]
-        decline = bool(re.search(r"下降|降低|减少|缩短|回落|降|少|差", clause))
-        approximate = bool(re.search(r"(?:约|大约|近)\s*$", clause))
-        if (
-            number.unit
-            and same_values
-            and not any(
-                _display_quantity_matches(number, raw, decline=decline, approximate=approximate)
-                for raw in reported
-            )
-            and not (
-                number.unit in {"%", "x"}
-                and _number_supported(number, text, [excerpts], ReportProfile())
-            )
-        ):
-            return False
+    reported = _display_source_numbers(excerpts)
+    ratios = (
+        set(_word_multipliers(_without_inexact_multipliers(excerpts.replace("−", "-"))))
+        if any(n.unit == "x" for n in readings)
+        else set()
+    )
     # Digits in identifiers (PP1, Qwen3, FP8) and conceptual prose counts
     # (两次提交) are not measured quantities. Hardware is checked separately.
     required = set().union(*(_numbers(n.raw) for n in readings))
@@ -729,25 +777,31 @@ def _display_numbers_anchored(text, excerpts):
         for number in _numbers(match[0])
     )
     missing = _unanchored_fact_numbers(text, excerpts) & required
-    if not missing:
-        return True
     for number in readings:
-        tokens = _numbers(number.raw) & missing
-        if not tokens:
+        # A token set cannot distinguish "8 ms" from "8 GPUs". Bind each
+        # measurement even when its digits already occur elsewhere in the source.
+        dimension = _canonical(number)[0]
+        measured = dimension in {"time", "device_count", "%", "x"}
+        check_unit = measured or (
+            number.unit and any(raw.value == number.value for raw in reported)
+        )
+        tokens = _numbers(number.raw) & missing if missing else set()
+        if not check_unit and not tokens:
             continue
         clause = re.split(r"[。；;\n]", text[: number.start])[-1]
         decline = bool(re.search(r"下降|降低|减少|缩短|回落|降|少|差", clause))
         approximate = bool(re.search(r"(?:约|大约|近)\s*$", clause))
-        for raw in reported:
-            if _display_quantity_matches(number, raw, decline=decline, approximate=approximate):
-                missing.difference_update(tokens)
-                break
         if (
-            tokens & missing
-            and number.unit in {"%", "x"}
-            and _number_supported(number, text, [excerpts], ReportProfile())
+            any(
+                _display_quantity_matches(number, raw, decline=decline, approximate=approximate)
+                for raw in reported
+            )
+            or (dimension == "x" and number.value in ratios)
+            or (measured and _number_supported(number, text, [excerpts], ReportProfile()))
         ):
             missing.difference_update(tokens)
+        elif check_unit:
+            return False
     # An approximate magnitude is not an invented exact count: a source's
     # measured hundreds of seconds supports 数百秒, but never an exact 100 s.
     if re.search(r"[数几上]百\s*秒", text) and any(

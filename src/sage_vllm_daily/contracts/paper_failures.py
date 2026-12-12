@@ -5,7 +5,9 @@ provide the sealed archive, original native Cards, events and failure ledger.
 The standalone deployment gate mirrors this exact rule and reopens those files.
 """
 
+import hashlib
 import re
+from datetime import datetime, timedelta, timezone
 
 
 def legacy_analysis_failures(rows):
@@ -35,7 +37,47 @@ def legacy_analysis_failures(rows):
     return result
 
 
-def legacy_paper_failure_scope(records, cards, events, failures):
+def legacy_paper_records(records):
+    """Seal just the identity, date and abstract binding from the replayed archive."""
+    result = []
+    for record in records:
+        if record.get("source_type") != "arxiv":
+            continue
+        metadata = record["metadata"]
+        content = record.get("content")
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("legacy_paper_missing_abstract")
+        result.append(
+            {
+                "source_type": "arxiv",
+                "record_id": record["record_id"],
+                "title": record["title"],
+                "abstract_sha256": hashlib.sha256(content.encode("utf-8")).hexdigest(),
+                "metadata": {
+                    key: metadata.get(key)
+                    for key in (
+                        "identifier",
+                        "version",
+                        "atom_id",
+                        "published",
+                        "announcement_date",
+                    )
+                },
+            }
+        )
+    return result
+
+
+def _paper_time(value):
+    if not isinstance(value, str):
+        raise ValueError("legacy_paper_failure_date")
+    moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if moment.utcoffset() is None:
+        raise ValueError("legacy_paper_failure_date")
+    return moment.astimezone(timezone(timedelta(hours=8)))
+
+
+def legacy_paper_failure_scope(records, cards, events, failures, *, date_basis=None, day=None):
     archive, native = {}, {}
     for record in records:
         if record.get("source_type") != "arxiv":
@@ -88,24 +130,72 @@ def legacy_paper_failure_scope(records, cards, events, failures):
     missing = set(archive) - set(native)
     if not missing <= set(failed):
         raise ValueError("legacy_paper_missing_decision_or_failure")
+    by_version, occurrences = {}, {}
+    for event in events:
+        if event.get("source_type") == "arxiv":
+            key = f"arxiv:{event.get('arxiv_id')}@{event.get('version')}"
+            by_version.setdefault(key, []).append(event)
+            event_id = event.get("event_id")
+            occurrences[event_id] = occurrences.get(event_id, 0) + 1
     for identity in missing:
         record = archive[identity]
         metadata = record["metadata"]
-        evidence = [
-            event
-            for event in events
-            if event.get("source_type") == "arxiv"
-            and f"arxiv:{event.get('arxiv_id')}@{event.get('version')}" == identity
-        ]
-        if len(evidence) != 1:
+        evidence = by_version.get(identity, [])
+        if (
+            len(evidence) != 1
+            or not evidence[0].get("event_id")
+            or occurrences[evidence[0]["event_id"]] != 1
+        ):
             raise ValueError("legacy_paper_failure_event_missing_or_duplicate")
         event = evidence[0]
         url = f"https://arxiv.org/abs/{metadata['identifier']}{metadata['version']}"
+        # The archive replay verifies the original listing and abstract. Bind
+        # the projected failure to that same announcement, never its older
+        # submission date. Standalone callers with raw records have the native
+        # announcement_date marker. Production callers pass the request basis.
+        announcement = metadata.get("announcement_date")
+        basis = (
+            date_basis
+            if date_basis is not None
+            else ("announcement" if announcement is not None else "first_submission")
+        )
+        atom = metadata.get("atom_id")
+        occurred = _paper_time(event.get("occurred_at"))
+        if day is not None and occurred.date().isoformat() != day:
+            raise ValueError("legacy_paper_failure_date")
+        if basis == "announcement":
+            valid = (
+                metadata["version"] == "v1"
+                and announcement == occurred.date().isoformat()
+                and occurred.time() == datetime.min.time()
+                and event.get("event_type") == "publication"
+                and event.get("event_id") == f"{record['record_id']}:publication:{announcement}"
+                and atom in (None, url)
+            )
+        elif basis == "first_submission":
+            valid = (
+                announcement is None
+                and atom == url
+                and event.get("event_type") == "first_submission"
+                and occurred == _paper_time(metadata.get("published"))
+            )
+        else:
+            raise ValueError("legacy_paper_failure_date_basis")
+        if not valid:
+            raise ValueError("legacy_paper_failure_date_or_identity")
+        abstract = event.get("abstract")
         if (
             event.get("provenance") != "arxiv"
             or event.get("title") != record["title"]
             or event.get("url") != url
-            or metadata.get("atom_id", url) != url
+            or not isinstance(abstract, str)
+            or not abstract.strip()
+            or (
+                abstract != record["content"]
+                if "content" in record
+                else hashlib.sha256(abstract.encode("utf-8")).hexdigest()
+                != record.get("abstract_sha256")
+            )
         ):
             raise ValueError("legacy_paper_failure_event_version")
     return {

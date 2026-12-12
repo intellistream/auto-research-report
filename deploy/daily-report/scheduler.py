@@ -248,7 +248,12 @@ def validate_paper_selection(
     replay = coverage["paper_selection_source_replay"](generator_src)
     before = digest(selection)
     # Inspect original names before the portable contract normalizes references.
-    for name, checksum in read_json(selection).get("files_sha256", {}).items():
+    audit_value = read_json(selection)
+    if not isinstance(audit_value, dict) or not isinstance(
+        audit_value.get("files_sha256", {}), dict
+    ):
+        raise ValueError("Invalid paper selection archive")
+    for name, checksum in audit_value.get("files_sha256", {}).items():
         if digest(persistent_file(Path(name), data_root)) != checksum:
             raise ValueError("Paper selection archive input changed")
     references = helper["selection_references"](selection)
@@ -266,7 +271,6 @@ def validate_paper_selection(
         if digest(path) != checksum:
             raise ValueError("Paper selection archive input changed")
         snapshots[path] = checksum
-    audit_value = read_json(selection)
     coverage_disposition = None
     if audit_value.get("mode") == "normal":
         native_ids = {helper["paper_identity"](row) for row in helper["load_items"](cards)}
@@ -297,6 +301,62 @@ def validate_paper_selection(
     return audit
 
 
+def _pending_selection(record, root):
+    """A pending marker on either side requires a matching proof and attempt."""
+    command = record.get("command")
+    if not isinstance(command, (list, tuple)):
+        command = ()
+    attempts = record.get("attempts")
+    last = attempts[-1] if isinstance(attempts, list) and attempts else None
+    proof = record.get("paper_selection")
+    if (
+        "--paper-screen-only" in command
+        and isinstance(proof, dict)
+        and proof.get("mode") == "recovery"
+    ):
+        return None
+    if not (
+        record.get("legacy_pending_reuse") is True
+        or isinstance(last, dict)
+        and (last.get("paper_selection_status") == "pending" or "paper_selection_output" in last)
+        or isinstance(proof, dict)
+        and proof.get("mode") == "normal"
+        or "paper_selection" in record
+        and "--paper-high-value-screen" in command
+    ):
+        return None
+    if (
+        not isinstance(proof, dict)
+        or not isinstance(last, dict)
+        or "run" not in command
+        or "--paper-high-value-screen" not in command
+        or "--paper-screen-only" in command
+        or proof.get("mode") != "normal"
+        or proof.get("status") != "pending"
+        or not isinstance(proof.get("pending_card_ids"), list)
+        or not proof["pending_card_ids"]
+        or not isinstance(proof.get("path"), str)
+        or not isinstance(proof.get("sha256"), str)
+        or last.get("paper_selection_output") != proof["path"]
+        or last.get("paper_selection_sha256") != proof["sha256"]
+        or last.get("paper_selection_status") != "pending"
+        or record.get("last_exit_code") not in (None, 2)
+        or last.get("returncode") not in (None, 2)
+    ):
+        raise GateError("Original pre-analysis selection inheritance is unproven")
+    selection = persistent_file(Path(proof["path"]), root)
+    if digest(selection) != proof["sha256"]:
+        raise GateError("Inherited paper selection changed")
+    return selection, proof["sha256"]
+
+
+def _pending_recovery_hint(day):
+    return (
+        f"Cannot inherit sealed paper selection; review then use run-once --date {day} "
+        "--retry --paper-selection-checkpoint <verified-path>"
+    )
+
+
 def validate_normal_paper_recovery(
     selection: Path,
     checksum: str,
@@ -311,6 +371,7 @@ def validate_normal_paper_recovery(
     if not isinstance(proof, dict) or (
         proof.get("mode") != "normal"
         or proof.get("status") != "pending"
+        or not isinstance(proof.get("pending_card_ids"), list)
         or not proof.get("pending_card_ids")
     ):
         raise ValueError("Normal recovery requires the original pending paper selection proof")
@@ -320,11 +381,15 @@ def validate_normal_paper_recovery(
         if digest(path) != expected:
             raise ValueError("Paper selection changed while planning the attempt")
         value = read_json(path)
+        if not isinstance(value, dict) or not isinstance(value.get("inputs_ref"), dict):
+            raise ValueError("Invalid paper selection input reference")
         ref = value["inputs_ref"]
         inputs_path = persistent_file(Path(ref["path"]), data_root)
         if digest(inputs_path) != ref["sha256"]:
             raise ValueError("Paper selection inputs changed")
         inputs = read_json(inputs_path)
+        if not isinstance(inputs, dict) or not isinstance(inputs.get("parent_cards_ref"), dict):
+            raise ValueError("Invalid paper selection parent reference")
         parent_ref = inputs["parent_cards_ref"]
         parent = persistent_file(Path(parent_ref["path"]), data_root)
         if digest(parent) != parent_ref["sha256"]:
@@ -1477,8 +1542,11 @@ class Scheduler:
 
     def reconcile(self, record: dict[str, Any], day: str, now: datetime) -> None:
         day_root = self.root / "days" / day
-        require_arxiv = "--arxiv-inference" in record.get("command", ())
-        screen_only = "--paper-screen-only" in record.get("command", ())
+        command = record.get("command")
+        if not isinstance(command, (list, tuple)):
+            command = ()
+        require_arxiv = "--arxiv-inference" in command
+        screen_only = "--paper-screen-only" in command
         if screen_only and record["status"] != "running":
             if record["status"] in SUCCESS:
                 self._failure(
@@ -1508,23 +1576,15 @@ class Scheduler:
                         review=True,
                     )
             return
-        if (
-            record["status"] == "review_blocked"
-            and record.get("paper_selection", {}).get("mode") == "normal"
-            and record["paper_selection"]["status"] == "pending"
-        ):
-            proof = record["paper_selection"]
+        if record["status"] in {"failed", "review_blocked"}:
             try:
-                if digest(persistent_file(Path(proof["path"]), self.root)) != proof["sha256"]:
-                    raise GateError("Pending selection changed")
+                if _pending_selection(record, self.root) is not None:
+                    return
             except (OSError, ValueError, KeyError, TypeError):
-                self._failure(
-                    record,
-                    "Pending paper selection archive changed; review is required",
-                    now,
-                    review=True,
-                )
-            return
+                hint = _pending_recovery_hint(day)
+                if record.get("last_error") != hint or record["status"] != "review_blocked":
+                    self._failure(record, hint, now, review=True)
+                return
         if record["status"] in SUCCESS:
             candidate = record.get("candidate", {})
             try:
@@ -1789,12 +1849,16 @@ class Scheduler:
             raise ValueError(
                 "Paper selection recovery requires retained Cards, reader and complete sources"
             )
-        normal_analysis_resume = (
+        normal_analysis_resume = False
+        if (
             paper_selection_checkpoint is not None
             and not resume.get("cards")
-            and bool(resume.get("analysis_checkpoint"))
-            and read_json(paper_selection_checkpoint).get("mode") == "normal"
-        )
+            and resume.get("analysis_checkpoint")
+        ):
+            selection_data = read_json(paper_selection_checkpoint)
+            if not isinstance(selection_data, dict):
+                raise ValueError("Invalid paper selection checkpoint")
+            normal_analysis_resume = selection_data.get("mode") == "normal"
         normal_selection = paper_selection_checkpoint is not None and (
             record.get("resume") == {} or normal_analysis_resume
         )
@@ -2144,9 +2208,17 @@ class Scheduler:
         fingerprint = checkpoint_fingerprint(override) if override is not None else None
         with file_lock(self.root / "state.lock"):
             state = self.load()
+            newly_blocked = []
+            before = json.dumps(state, sort_keys=True)
             for key, previous in state["days"].items():
+                prior = previous.get("last_error")
                 self.reconcile(previous, key, now)
-            self.save(state)
+                if previous.get("last_error") != prior and previous.get(
+                    "last_error"
+                ) == _pending_recovery_hint(key):
+                    newly_blocked.append(key)
+            if json.dumps(state, sort_keys=True) != before:
+                self.save(state)
             running = [
                 (key, value) for key, value in state["days"].items() if value["status"] == "running"
             ]
@@ -2161,6 +2233,9 @@ class Scheduler:
                         break
                     selected += timedelta(days=1)
             if selected > due:
+                if requested is None and newly_blocked:
+                    key = min(newly_blocked)
+                    return {"day": key, **state["days"][key]}
                 return {"status": "not_due", "due_through": due.isoformat(), "source_qa": "pending"}
             day = selected.isoformat()
             record = state["days"].get(day)
@@ -2186,6 +2261,8 @@ class Scheduler:
                         if collection is None:
                             raise ValueError("Paper selection collection is incomplete")
                         value = read_json(selection)
+                        if not isinstance(value, dict):
+                            raise ValueError("Invalid paper selection checkpoint")
                         if value.get("mode") == "normal":
                             validate_normal_paper_recovery(
                                 selection,
@@ -2225,12 +2302,6 @@ class Scheduler:
                     and not self._automatic_retry(record, now)
                 ):
                     return {"day": day, **record}
-            # Validate credentials before creating an attempted model run; never store their values.
-            private_environment(self.config.env_file)
-            if not self.config.source_dir.is_dir() or not self.config.font_file.is_file():
-                raise ValueError("Frozen source directory or Chinese font is unavailable")
-            if is_locked(self.root / "generator.lock"):
-                raise Busy("A generation worker is still active")
             record = record or {
                 "status": "new",
                 "attempts": [],
@@ -2238,55 +2309,22 @@ class Scheduler:
                 "source_qa": "pending",
                 "resume": {},
             }
-            proof = record.get("paper_selection", {})
-            previous = record.get("attempts", [{}])[-1] if record.get("attempts") else {}
-            legacy_stop = (
-                "run" in record.get("command", ())
-                and "--paper-high-value-screen" in record.get("command", ())
-                and isinstance(previous, dict)
-                and previous.get("paper_selection_status") == "pending"
-            )
-            inherited_selection = selection is None and (
-                record.get("legacy_pending_reuse") is True
-                or legacy_stop
-                or isinstance(proof, dict)
-                and proof.get("mode") == "normal"
-                and proof.get("status") == "pending"
-            )
-            if inherited_selection:
+            inherited_selection = None
+            if selection is None and not paper_screen_only:
                 try:
-                    proof = record["paper_selection"]
-                    original_command = record.get("command", ())
-                    previous = record["attempts"][-1]
-                    if not isinstance(proof, dict) or not isinstance(previous, dict):
-                        raise ValueError("Invalid original paper selection proof or attempt")
-                    if (
-                        "run" not in original_command
-                        or "--paper-high-value-screen" not in original_command
-                        or "--paper-screen-only" in original_command
-                        or proof.get("mode") != "normal"
-                        or proof.get("status") != "pending"
-                        or not proof.get("pending_card_ids")
-                        or previous.get("paper_selection_output") != proof["path"]
-                        or previous.get("paper_selection_sha256") != proof["sha256"]
-                        or previous.get("paper_selection_status") != "pending"
-                        or record.get("last_exit_code") not in (None, 2)
-                        or previous.get("returncode") not in (None, 2)
-                    ):
-                        raise ValueError("Original pre-analysis selection inheritance is unproven")
-                    selection = persistent_file(Path(proof["path"]), self.root)
-                    selection_sha256 = proof["sha256"]
-                    if digest(selection) != selection_sha256:
-                        raise ValueError("Inherited paper selection changed")
-                except (OSError, ValueError, KeyError, TypeError, IndexError):
-                    self._failure(
-                        record,
-                        f"Cannot inherit sealed paper selection; review then use run-once --date {day} --retry --paper-selection-checkpoint <verified-path>",
-                        now,
-                        review=True,
-                    )
+                    inherited_selection = _pending_selection(record, self.root)
+                except (OSError, ValueError, KeyError, TypeError):
+                    self._failure(record, _pending_recovery_hint(day), now, review=True)
                     self.save(state)
                     return {"day": day, **record}
+                if inherited_selection:
+                    selection, selection_sha256 = inherited_selection
+            # Validate credentials before creating an attempted model run; never store their values.
+            private_environment(self.config.env_file)
+            if not self.config.source_dir.is_dir() or not self.config.font_file.is_file():
+                raise ValueError("Frozen source directory or Chinese font is unavailable")
+            if is_locked(self.root / "generator.lock"):
+                raise Busy("A generation worker is still active")
             attempt_root = self.root / "days" / day / "attempts"
             sequence = len(record["attempts"]) + 1
             attempt = attempt_root / f"attempt-{sequence:04d}"
@@ -2442,6 +2480,7 @@ class Scheduler:
                 record["automatic_attempts"] += 1
             record.pop("candidate", None)
             record.pop("paper_selection", None)
+            record.pop("legacy_pending_reuse", None)
             record.pop("worker_pid", None)
             record.pop("worker_identity", None)
             state["days"][day] = record

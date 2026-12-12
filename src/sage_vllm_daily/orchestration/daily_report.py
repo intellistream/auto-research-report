@@ -502,22 +502,24 @@ def run_daily_report(
             if day is None:
                 raise ValueError("production cards.jsonl requires --date")
             failed_events = []
+            paper_events = []
             events_path = input_path.with_name("events.jsonl")
             if failures and not allow_legacy_analysis and events_path.is_file():
                 failed_ids = {failure.event_id for failure in failures}
-                seen_failures = set()
                 for line in events_path.read_text("utf-8-sig").splitlines():
                     if line.strip():
                         event = json.loads(line)
                         if event.get("source_type") == "arxiv":
                             paper_event = PaperEvent.model_validate(event)
+                            # Keep every original row until the archive has established
+                            # which version and which single source event own the failure.
+                            paper_events.append(event)
                             subject_id = f"arxiv:{paper_event.arxiv_id}@{paper_event.version}"
                             failure_id = (
                                 subject_id if subject_id in failed_ids else paper_event.event_id
                             )
-                            if failure_id in failed_ids and failure_id not in seen_failures:
+                            if failure_id in failed_ids:
                                 failed_events.append((failure_id, paper_event))
-                                seen_failures.add(failure_id)
                         elif pr_candidates is None and event["event_id"] in failed_ids:
                             failed_events.append(
                                 (event["event_id"], RawEvent.model_validate(event))
@@ -663,49 +665,48 @@ def run_daily_report(
                 diagnostics["paper_conflict_ids"] = conflict_ids
             body_history = {}
             unscreened_paper_failures = ()
-            if (
-                direct_reader_writing
-                and paper_selection is None
-                and any(failure.event_id.startswith("arxiv:") for failure in failures)
-            ):
-                from sage_vllm_daily.contracts.paper_failures import legacy_paper_failure_scope
+            if direct_reader_writing and paper_selection is None:
+                native_versions = {card_paper(card) for card in originals if is_paper_source(card)}
+                missing_versions = paper_versions - native_versions
+                if paper_versions:
+                    manifest["legacy_archive_paper_ids"] = sorted(
+                        f"arxiv:{identifier}@{version}" for identifier, version in paper_versions
+                    )
+                if missing_versions or any(row.event_id.startswith("arxiv:") for row in failures):
+                    from sage_vllm_daily.contracts.paper_failures import (
+                        legacy_paper_failure_scope,
+                        legacy_paper_records,
+                    )
 
-                archive_papers = [
-                    {
-                        "source_type": "arxiv",
-                        "record_id": record.record_id,
-                        "title": record.title,
-                        "metadata": {
-                            "identifier": record.metadata.identifier,
-                            "version": record.metadata.version,
-                            "atom_id": str(
-                                getattr(
-                                    record.metadata,
-                                    "atom_id",
-                                    f"https://arxiv.org/abs/{record.metadata.identifier}{record.metadata.version}",
-                                )
-                            ),
+                    (paper_source,) = (
+                        source
+                        for source in source_collection.request.sources
+                        if source.source_type == "arxiv"
+                    )
+                    archive_papers = legacy_paper_records(
+                        record.model_dump(mode="json")
+                        for record in source_collection.records
+                        if record.source_type == "arxiv"
+                    )
+                    scope = legacy_paper_failure_scope(
+                        archive_papers,
+                        [card.model_dump(mode="json") for card in originals],
+                        paper_events,
+                        [failure.model_dump(mode="json") for failure in failures],
+                        date_basis=paper_source.date_basis,
+                        day=day.isoformat(),
+                    )
+                    unscreened_paper_failures = scope["unscreened_failed_item_ids"]
+                    write_json(
+                        output / "legacy-paper-failure-scope.json",
+                        {
+                            "schema_version": "legacy-paper-failure-scope/1",
+                            "collection_manifest_sha256": diagnostics["reader_source_sha256"],
+                            "date_basis": paper_source.date_basis,
+                            "records": archive_papers,
+                            **scope,
                         },
-                    }
-                    for record in source_collection.records
-                    if record.source_type == "arxiv"
-                ]
-                scope = legacy_paper_failure_scope(
-                    archive_papers,
-                    [card.model_dump(mode="json") for card in originals],
-                    [event.model_dump(mode="json") for _, event in failed_events],
-                    [failure.model_dump(mode="json") for failure in failures],
-                )
-                unscreened_paper_failures = scope["unscreened_failed_item_ids"]
-                write_json(
-                    output / "legacy-paper-failure-scope.json",
-                    {
-                        "schema_version": "legacy-paper-failure-scope/1",
-                        "collection_manifest_sha256": diagnostics["reader_source_sha256"],
-                        "records": archive_papers,
-                        **scope,
-                    },
-                )
+                    )
             if select_report_body:
                 from collections import Counter
 

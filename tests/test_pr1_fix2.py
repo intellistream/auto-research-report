@@ -41,6 +41,13 @@ DIAGNOSTICS = (
     "处理core/worker/sample.py中的导入。",
     "出现RuntimeError：cache failed。",
 )
+CHINESE_DETAILS = (
+    "出现RuntimeError：缓存加载失败。",
+    "出现ImportError:无法导入模块。",
+    "出现ValueError：输入不能为空。",
+    "出现RuntimeError:缓存初始化失败。",
+    "出现FileNotFoundError：找不到指定文件。",
+)
 
 
 def assert_exports_omit(output, texts):
@@ -100,74 +107,79 @@ def test_scan_all_source_quantities_before_rejecting_conversion(reverse, text):
     )
 
 
-@pytest.mark.parametrize("sourced", [False, True])
-def test_twenty_quantities_in_generate_resume_assemble_and_real_scheduler(
-    native_run, tmp_path, monkeypatch, sourced
-):
-    from test_daily_report_deployment import scheduler
+def _reader_runs(run):
+    def destination(mode):
+        return run.root / mode / DAY.isoformat() / "live-case/daily-report"
 
-    if sourced:
-        monkeypatch.setitem(
-            fixtures.SOURCES,
-            "body",
-            fixtures.SOURCES["body"] + " On 8 GPUs, reuse takes 3 minutes.",
-        )
-    run = native_run(
-        20,
-        field_overrides={16 + i: {"effects_and_limits": text} for i, text in enumerate(UNSOURCED)},
-    )
-    assert run.failure is None
     resumed = run_daily_report(
         run.source,
-        tmp_path / "resume",
+        destination("resume"),
         run.writer(),
         day=DAY,
         source_collection_path=run.archive,
         direct_reader_writing=True,
         reader_checkpoint=run.folder,
     )
-    assembled = assemble_from_checkpoint(run.folder, tmp_path / "assembled", day=DAY)
-    written = 20 if sourced else 16
-    for folder in (run.folder, resumed, assembled):
+    assembled = assemble_from_checkpoint(run.folder, destination("assembled"), day=DAY)
+    return run.folder, resumed, assembled
+
+
+def _check_written(folder, run, written):
+    from test_daily_report_deployment import scheduler
+
+    args = (folder.parents[2], DAY.isoformat(), run.root)
+    if written == 20:
+        assert scheduler.check_program_output(*args, generator_src=ROOT / "src")["entries"] == 20
+    else:
+        with pytest.raises(scheduler.GateError):
+            scheduler.check_program_output(*args, generator_src=ROOT / "src")
+    result = scheduler.check_program_output(*args, generator_src=ROOT / "src", allow_internal=True)
+    assert result["entries"] == written
+    assert result["delivery_state"] == ("reviewable" if written == 20 else "partial_draft")
+
+
+@pytest.mark.parametrize(
+    "suffix,unit,written",
+    [
+        ("", "张卡", 16),
+        ("", "块显卡", 16),
+        (" On 8 GPUs, reuse takes 3 minutes.", "张卡", 20),
+        (" On 3 GPUs, reuse takes 8 ms.", "张卡", 16),
+    ],
+)
+def test_twenty_quantities_in_generate_resume_assemble_and_real_scheduler(
+    native_run, monkeypatch, suffix, unit, written
+):
+    monkeypatch.setitem(fixtures.SOURCES, "body", fixtures.SOURCES["body"] + suffix)
+    texts = tuple(text.replace("张卡", unit) for text in UNSOURCED)
+    run = native_run(
+        20,
+        field_overrides={16 + i: {"effects_and_limits": text} for i, text in enumerate(texts)},
+    )
+    assert run.failure is None
+    for folder in _reader_runs(run):
         manifest = read(folder / "manifest.json")
         assert manifest["written_coverage"]["decided"] == written
         assert manifest["written_coverage"]["total"] == 20
         assert manifest["delivery_result"]["state"] == (
-            "reviewable" if sourced else "partial_draft"
+            "reviewable" if written == 20 else "partial_draft"
         )
         assert len(read(folder / "report.json")["numbers"]) == written
-        if not sourced:
-            assert_exports_omit(folder, UNSOURCED)
+        assert manifest["publication_ready"] is False
+        if written == 16:
+            assert manifest["status"] == "internal_partial"
+            assert_exports_omit(folder, texts)
             assert set(run.ids[16:]) <= {row["card_id"] for row in manifest["review_checklist"]}
         proof = gate["validate_coverage_files"](
             folder, run.root, run.archive, generator_src=ROOT / "src", allow_internal=True
         )
         assert proof
-    if sourced:
-        assert (
-            scheduler.check_program_output(
-                run.output, DAY.isoformat(), run.root, generator_src=ROOT / "src"
-            )["entries"]
-            == 20
-        )
-    else:
-        with pytest.raises(scheduler.GateError):
-            scheduler.check_program_output(
-                run.output, DAY.isoformat(), run.root, generator_src=ROOT / "src"
-            )
-        assert (
-            scheduler.check_program_output(
-                run.output,
-                DAY.isoformat(),
-                run.root,
-                generator_src=ROOT / "src",
-                allow_internal=True,
-            )["entries"]
-            == 16
-        )
+        _check_written(folder, run, written)
 
 
-@pytest.mark.parametrize("text", DIAGNOSTICS)
+@pytest.mark.parametrize(
+    "text", (*DIAGNOSTICS, *CHINESE_DETAILS, "出现RuntimeError：[缓存]加载失败。")
+)
 def test_mixed_script_diagnostics_are_hard_in_both_writers(text):
     assert reader_content_issue(text)
     assert gate["reader_content_issue"](text)
@@ -194,6 +206,8 @@ def test_mixed_script_diagnostics_are_hard_in_both_writers(text):
         "Hopper、Humming、MXFP8、Marlin、Blackwell、Azure 可以复用缓存。",
         "来源为 https://example.com/core/worker/sample.py 。",
         "ImportErrors 和 SomeImportErrorDetails 是示例名称。",
+        "发生缓存加载失败时，系统会跳过该条记录。",
+        "链接 https://example.org/docs/RuntimeError:details 可以阅读。",
     ],
 )
 def test_legitimate_names_urls_and_compound_words_are_not_raw_diagnostics(text):
@@ -201,11 +215,18 @@ def test_legitimate_names_urls_and_compound_words_are_not_raw_diagnostics(text):
     assert gate["reader_content_issue"](text) is None
 
 
-def test_twenty_diagnostics_in_native_and_legacy_no_assessment_checkpoint(native_run, tmp_path):
+@pytest.mark.parametrize("texts", [DIAGNOSTICS, CHINESE_DETAILS])
+def test_twenty_diagnostics_in_native_and_legacy_no_assessment_checkpoint(
+    native_run, monkeypatch, texts
+):
+    monkeypatch.setitem(fixtures.SOURCES, "body", fixtures.SOURCES["body"] + " ".join(texts))
     run = native_run(
-        20, field_overrides={15 + i: {"optimization": text} for i, text in enumerate(DIAGNOSTICS)}
+        20, field_overrides={15 + i: {"optimization": text} for i, text in enumerate(texts)}
     )
     assert run.failure is None
+    folders = _reader_runs(run)
+    for folder in folders:
+        _check_written(folder, run, 15)
     entries, deliveries = (
         read(run.folder / "reader-entries.json"),
         read(run.folder / "reader-delivery.json"),
@@ -215,7 +236,7 @@ def test_twenty_diagnostics_in_native_and_legacy_no_assessment_checkpoint(native
     entries[legal].pop("assessment", None)
     deliveries[legal].pop("assessment", None)
     deliveries[legal]["receipt"] = None
-    for i, text in enumerate(DIAGNOSTICS):
+    for i, text in enumerate(texts):
         identity = run.ids[15 + i]
         entries[identity]["fields"] = {**fixtures.FIELDS_VALUE, "optimization": text}
         entries[identity].pop("assessment", None)
@@ -225,13 +246,17 @@ def test_twenty_diagnostics_in_native_and_legacy_no_assessment_checkpoint(native
     for name, value in (("reader-entries.json", entries), ("reader-delivery.json", deliveries)):
         write(run.folder / name, value)
     seal(run.folder, read(run.folder / "manifest.json"))
-    assembled = assemble_from_checkpoint(run.folder, tmp_path / "assembled", day=DAY)
-    for folder in (run.folder, assembled):
+    assembled = assemble_from_checkpoint(
+        run.folder, run.root / "legacy" / DAY.isoformat() / "live-case/daily-report", day=DAY
+    )
+    _check_written(assembled, run, 15)
+    for folder in (*folders, assembled):
         manifest = read(folder / "manifest.json")
         assert manifest["written_coverage"]["decided"] == 15
         assert manifest["written_coverage"]["total"] == 20
         assert manifest["status"] == "internal_partial"
-        assert_exports_omit(folder, DIAGNOSTICS)
+        assert_exports_omit(folder, texts)
+        assert read(folder / "review-checklist.json") == manifest["review_checklist"]
         checklist = {row["card_id"]: row for row in manifest["review_checklist"]}
         assert all("hard_content" in checklist[identity]["categories"] for identity in run.ids[15:])
         assert legal in read(folder / "report.json")["numbers"]
