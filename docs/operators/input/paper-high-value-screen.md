@@ -9,7 +9,7 @@
 | 恢复入口 | `assemble-report --paper-screen-only`，已有版本化 Card → 同一算子 → 独立选择记录；审核选稿后显式续跑组稿 |
 | 源码 | `operators/search/paper_high_value.py`、`orchestration/paper_screening.py` |
 | 契约 | [论文选择记录](../../contracts/paper-screening.md)，`contracts/paper_screening.py` |
-| 核对日期 | 2026-12-09；旧 v1 日志按完整指纹绑定历史用量，图连接保持 |
+| 核对日期 | 2026-12-12；旧来源快照按原提取协议回放，初筛开篇标题块身份检查，图连接保持 |
 | 责任交接 | 搜索与取材阶段提供，首次分析和组稿阶段接收，见[负责人表](../../contributing/ownership.md) |
 
 ## 职责与判断依据
@@ -38,6 +38,8 @@ v2只兼容固定v1策略下、当前来源/模型/历史未变且仍满足原�
 旧 v1 日志缺少 `reply_context` 时，仅在固定 v1 策略重算的完整候选指纹一致后，才给其历史用量引用绑定当前封存的 inputs；新 v2 判断仍写入自己的指纹目录。不同指纹且有上下文的历史日志按自身上下文重放。旧文件原地保留，费用不清零，同指纹上下文漂移继续报 `paper_selection_journal_reply_context`。跨日期和失败边界见 `tests/test_cross_day_closeout.py`。
 
 构图层注入原同版本补充来源读取器和标题比较函数，沿用 `orchestration → operators` 的依赖方向。缺少依赖时遇到相应取材需求显式拒绝或待核，不能跳过原来源或标题检查。
+
+来源快照按[提取协议](../../contracts/paper-screening.md)区分旧章节回放与新正文/独立表格库存；初筛可核对摘要和首个章节之前的有限开篇标题块。错论文、错版本仍硬拒绝，无法证明 HTML 标题时才可按安全不可用回退同版 PDF。离线旧快照逐字兼容、完整标题及反冒认边界见 `tests/test_paper_screen_resilience.py`。
 
 ## 输入与输出
 

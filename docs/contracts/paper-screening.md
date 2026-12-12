@@ -26,6 +26,10 @@
 
 新快照显式记录任意 `source_version=vN`，验证只重放已封存字节。相同正文/parser/选择库存复用零 HTTP；相同版本 URL 的正文漂移保留两代快照并硬报 source drift。全部可读节、表或页构成库存，预算只选择整段；未展示库存及旧 supplement 的未选节/物理页必须保留在 omitted 中。`omitted_source_count>0` 时禁止 insufficient，仍允许 pending；逐字引文、8 键 schema 及原 v1 source-review 规则均保持。
 
+初筛显式启用 `screening_identity=True` 时，缺少标准正文标题的长完整标题还可核对开篇相邻标题块。从 `body` 开始（无 `body` 则从根节点），按文档顺序连续遍历，跳过 head/nav/script/style/noscript 子树；容器及行内节点共用最多256个访问节点的总预算，进入 main/article 不重置。标题块必须在预算内完整遍历后才能加入候选，累积最多4个段落/标题块、2048字符。遇 section、h2–h6、table、figure、摘要/致谢/参考文献语义区或页脚（footer、contentinfo、ltx_page_footer/ltx_footer、doc-pagefooter/doc-footer、page-footer/document-footer）即停止；ltx_section/ltx_subsection/ltx_subsubsection、ltx_table/ltx_tabular/ltx_figure及heading/table/figure语义标记也不能作为布局包装。以独立单词 Abstract 或“摘要”开头的普通标题/段落同样终止搜索。至多进入首个开篇 article，允许它到 body/根节点之间仅由纯布局 div/main 祖先链包裹（包括 LaTeXML 的 ltx_page_main/ltx_page_content）；这些祖先仍须依次经过同一停止检查，包装不重置任何预算、已收集标题或停止状态。aside等非布局包装、article内嵌套或第二个article立即停止，不另起搜索。只比较从首块开始顺序拼接的完整候选，沿用严格标题排版比较，不从正文或参考文献找标题。无法识别标题仍可按 `html_title_unavailable` 获取同版 PDF；已识别的标题冲突或版本冲突硬拒绝，不回退 PDF，也不能由普通段落覆盖标准标题冲突。共享及专题读取器不启用此回退。
+
+新封存库存另写 `extraction_parser=paper-screen-body-inventory/1`，继续从章节中拆出表格，并排除摘要、致谢和参考文献。旧 `parser=lookup.arxiv.ArxivClient.paper_sections`（或早期 `/1` 快照省略 `parser`）且无 `extraction_parser` 的快照则按 `754a19a1` 的默认章节语义重放：保留内嵌表格/公式的原始文本、原定位及顺序，不补入新默认章节兜底；显式空值或未知 `parser`、旧快照携带非空 `extraction_parser` 均拒绝。版本标记只选择原解析语义，所有原 SHA、逐项提取与逐字引用核验照常执行；即使重算快照和条目哈希，伪造提取仍须因与原字节回放不符而拒绝。
+
 ## 集合与版本
 
 完成补筛后的 `/1` normal 检查点可由 `run --collection ARCHIVE --daily-report --direct-reader-writing --paper-high-value-screen --paper-selection-checkpoint PATH --paper-selection-sha256 HEX` 只读消费。路径与 SHA 成对且精确绑定，拒绝新采集、snapshot/synthetic、旧分析或 Reader 检查点；要求 `mode=normal`、无 Reader ref、`status=complete`、`pending_card_ids=[]`。离线验证全部引用并比较当前 PreparedInput 的全部 analysis_inputs 与原 parent 的内容和顺序，包含每个 PR，之后才筛出 keep 论文；不重做来源 HTTP 或筛选 LLM。

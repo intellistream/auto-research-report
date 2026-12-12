@@ -580,6 +580,98 @@ def test_active_source_replay_rejects_rehashed_forged_extraction_without_http(
         _verified_source_snapshot(reference, candidate, None, source_snapshot_replay=replay)
 
 
+@pytest.mark.parametrize(
+    "parser_fields,accepted",
+    [
+        ({}, True),
+        ({"parser": "lookup.arxiv.ArxivClient.paper_sections"}, True),
+        ({"parser": None}, False),
+        ({"parser": ""}, False),
+        ({"parser": "unknown"}, False),
+        ({"extraction_parser": "paper-screen-body-inventory/1"}, False),
+        (
+            {
+                "parser": "lookup.arxiv.ArxivClient.paper_sections",
+                "extraction_parser": "paper-screen-body-inventory/1",
+            },
+            False,
+        ),
+        ({"extraction_parser": "unknown"}, False),
+    ],
+)
+def test_active_legacy_snapshot_parser_contract(tmp_path, monkeypatch, parser_fields, accepted):
+    import httpx
+
+    from sage_vllm_daily.contracts.paper_screening import _verified_source_snapshot, sha
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Snapshot replay cannot make a new HTTP request")
+
+    monkeypatch.setattr(httpx.Client, "send", forbidden)
+    replay = gate.paper_selection_source_replay(Path(__file__).resolve().parents[1] / "src")
+    title = "Synthetic cache scheduling"
+    url = "https://arxiv.org/html/2610.00001v1"
+    raw = (
+        f'<h1>{title}</h1><p>arXiv:2610.00001v1</p><section id="S1">'
+        "<h2>Method</h2><p>The scheduler prepares cache before dispatch.</p>"
+        "<table><tr><td>100 ms</td></tr></table>"
+        "<math><mi>y</mi><mo>=</mo><mn>3</mn></math></section>"
+    ).encode()
+    path = tmp_path / "source.html"
+    path.write_bytes(raw)
+    document = {
+        "format": "html",
+        "raw_ref": {"path": str(path), "sha256": sha(raw)},
+        "acquisition": {
+            "requested_url": url,
+            "final_url": url,
+            "http_status": 200,
+            "redirects": [],
+            "error": None,
+            "versioned_id": "2610.00001v1",
+            "body_sha256": sha(raw),
+            "body_bytes": len(raw),
+        },
+    }
+    candidate = {"arxiv_id": "2610.00001", "version": "v1", "title": title}
+    snapshot = {
+        "schema_version": "paper-screen-source-snapshot/1",
+        "card_id": "arxiv:2610.00001@v1",
+        "title": title,
+        "runtime_extraction_verified": True,
+        "documents": [document],
+        **parser_fields,
+    }
+    if not accepted:
+        snapshot["items"] = []
+        saved = tmp_path / "snapshot.json"
+        saved.write_text(json.dumps(snapshot), encoding="utf8")
+        reference = {"path": str(saved), "sha256": sha(saved.read_bytes())}
+        with pytest.raises(ValueError, match="snapshot_parser_changed"):
+            _verified_source_snapshot(reference, candidate, None, source_snapshot_replay=replay)
+        return
+
+    snapshot["items"] = replay(snapshot, candidate, [{**document, "body": raw}])
+    assert len(snapshot["items"]) == 1
+    assert snapshot["items"][0]["text"] == (
+        "Method The scheduler prepares cache before dispatch. 100 msy=3"
+    )
+    saved = tmp_path / "snapshot.json"
+    saved.write_text(json.dumps(snapshot), encoding="utf8")
+    reference = {"path": str(saved), "sha256": sha(saved.read_bytes())}
+    valid, _ = _verified_source_snapshot(reference, candidate, None, source_snapshot_replay=replay)
+    assert list(valid.values()) == [snapshot["items"][0]["text"]]
+    item = snapshot["items"][0]
+    item["text"] += " Invented result that is absent from original HTML."
+    item["item_id"] = "arxiv:" + sha(
+        f"{item['source_type']}\0{item['locator']}\0{item['text']}".encode()
+    )
+    saved.write_text(json.dumps(snapshot), encoding="utf8")
+    reference["sha256"] = sha(saved.read_bytes())
+    with pytest.raises(ValueError, match="snapshot_extraction_changed"):
+        _verified_source_snapshot(reference, candidate, None, source_snapshot_replay=replay)
+
+
 def test_snapshot_replay_refuses_foreign_loaded_source_and_preserves_import_path(tmp_path):
     import sys
 
