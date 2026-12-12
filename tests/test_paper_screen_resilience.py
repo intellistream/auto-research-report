@@ -1227,14 +1227,14 @@ def test_released_44_decisions_and_eleven_pending_load_and_resolve_without_drift
         == 39
     )
     replay = sources.make_source_snapshot_replay(title_normalizer=_fulltext_title)
-    with pytest.raises(ValueError, match="requires_complete_normal_checkpoint"):
-        operator.load_normal_selection(
-            parent,
-            contract.sha(parent.read_bytes()),
-            day=old["day"],
-            collection_path=old_inputs["collection"]["path"],
-            source_snapshot_replay=replay,
-        )
+    _, loaded, loaded_inputs = operator.load_normal_selection(
+        parent,
+        contract.sha(parent.read_bytes()),
+        day=old["day"],
+        collection_path=old_inputs["collection"]["path"],
+        source_snapshot_replay=replay,
+    )
+    assert loaded == old and loaded_inputs == old_inputs
     monkeypatch.setenv("SAGE_DAILY_MIN_COMPLETION_RATIO", "0.80")
     _, loaded, loaded_inputs = operator.load_normal_selection(
         parent,

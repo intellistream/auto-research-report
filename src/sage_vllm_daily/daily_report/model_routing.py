@@ -10,8 +10,14 @@ from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from uuid import uuid4
 
-from sage_vllm_daily.agents.harness import HarnessError, LLMResponse, _InvalidFinalJSON
-from sage_vllm_daily.daily_report.generation import ModelGenerator
+from sage_vllm_daily.agents.harness import (
+    HarnessError,
+    LLMResponse,
+    ModelRateLimited,
+    ModelTransportError,
+    _InvalidFinalJSON,
+)
+from sage_vllm_daily.daily_report.generation import ModelGenerator, ReportModelUnavailable
 
 _WRITING = {"reader_entry", "reader_edit", "reader_single"}
 _SUMMARY = {"summary", "summary_day", "summary_day_structured"}
@@ -376,6 +382,24 @@ class HybridModelGenerator(ModelGenerator):
             )
         ):
             raise RuntimeError("hybrid_state_plan_error_code_invalid")
+        if (
+            plan is not None
+            and "priority_selection_skipped" in plan
+            and (
+                plan["priority_selection_skipped"] is not True
+                or plan["status"] != "selection_failed"
+                or plan.get("error_code") != "selector_failed"
+                or plan.get("selected") != []
+                or plan.get("error_type")
+                not in {
+                    "HarnessError",
+                    "ModelRateLimited",
+                    "ModelTransportError",
+                    "ReportModelUnavailable",
+                }
+            )
+        ):
+            raise RuntimeError("hybrid_state_plan_skip_invalid")
         if plan is not None and "recovery" in plan:
             audit = plan["recovery"]
             if (
@@ -488,7 +512,11 @@ class HybridModelGenerator(ModelGenerator):
                 self.priority_plan = None
                 self._priority_ids.clear()
             else:
-                if self.priority_plan["status"] == "selection_failed":
+                if self.priority_plan[
+                    "status"
+                ] == "selection_failed" and not self.priority_plan.get(
+                    "priority_selection_skipped"
+                ):
                     raise HarnessError("hybrid_priority_selection_failed")
                 return self.priority_plan
         if (
@@ -496,6 +524,10 @@ class HybridModelGenerator(ModelGenerator):
             and self._saved_plan["input_hash"] == input_hash
             and self._saved_plan["status"] == "selection_failed"
         ):
+            if self._saved_plan.get("priority_selection_skipped"):
+                self.priority_plan = copy.deepcopy(self._saved_plan)
+                self._priority_ids.clear()
+                return self.priority_plan
             raise HarnessError("hybrid_priority_selection_failed")
         if self._saved_plan is not None and self._saved_plan["input_hash"] != input_hash:
             # New sources permit a new plan, but never a new daily call budget.
@@ -614,14 +646,25 @@ class HybridModelGenerator(ModelGenerator):
             self._priority_ids = {row["subject_id"] for row in selected}
             self._save_state()
             return plan
-        except (ValueError, TypeError, HarnessError) as error:
+        except (ValueError, TypeError, HarnessError, ReportModelUnavailable) as error:
+            transient = isinstance(
+                error, (ModelRateLimited, ModelTransportError, ReportModelUnavailable)
+            ) or (
+                type(error) is HarnessError
+                and bool(
+                    re.fullmatch(
+                        r"(?:Model request failed with HTTP 5\d\d|Model transport failed|offline timeout)",
+                        str(error),
+                    )
+                )
+            )
             code = (
                 error.error_code
                 if isinstance(error, _SelectionInvalid)
                 else "invalid_json"
                 if isinstance(error, (json.JSONDecodeError, _InvalidFinalJSON))
                 else "selector_failed"
-                if isinstance(error, HarnessError)
+                if isinstance(error, (HarnessError, ReportModelUnavailable))
                 else "candidate_invalid"
             )
             plan.update(
@@ -630,7 +673,13 @@ class HybridModelGenerator(ModelGenerator):
                 error_code=code,
             )
             self.fallbacks.append({"stage": "hybrid-priority", "reason": "selection_failed"})
+            if transient:
+                plan["priority_selection_skipped"] = True
+                self._priority_ids.clear()
+                self.fallbacks[-1]["reason"] = "priority_selection_skipped"
             self._save_state()
+            if transient:
+                return plan
             raise HarnessError("hybrid_priority_selection_failed") from error
 
     def _validate_selected(self, selected, valid_ids):

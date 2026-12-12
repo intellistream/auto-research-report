@@ -348,8 +348,6 @@ def validate_normal_paper_recovery(
     new, after = load(selection, checksum)
     if old["status"] != "pending" or old["pending_card_ids"] != proof["pending_card_ids"]:
         raise ValueError("Original pending paper selection proof differs")
-    if not paper_selection_ready(new):
-        raise ValueError("Paper selection still has pending decisions")
     if (
         set(before) != set(after)
         or json.dumps({k: v for k, v in before.items() if k != "candidates"}, sort_keys=True)
@@ -632,6 +630,8 @@ def generator_environment(secret: dict[str, str]) -> dict[str, str]:
         "SSL_CERT_FILE",
         "SSL_CERT_DIR",
         "SAGE_DAILY_MIN_COMPLETION_RATIO",
+        "SAGE_DAILY_MIN_SCREEN_RATIO",
+        "SAGE_DAILY_MIN_WRITTEN_RATIO",
     }
     result = {key: value for key, value in os.environ.items() if key in keep}
     result.update(secret)
@@ -987,6 +987,8 @@ def check_program_output(
     coverage_helpers = runpy.run_path(str(Path(__file__).with_name("coverage_gate.py")))
     draft = coverage_helpers["reviewable_draft"](manifest)
     errors = []
+    if manifest.get("delivery_result", {}).get("state") in {"partial_draft", "failed"}:
+        errors.append("Internal partial drafts cannot enter public import or publication")
     if (
         manifest.get("schema_version") != "daily-report-run/0.1"
         or manifest.get("status")
@@ -1319,7 +1321,13 @@ class Scheduler:
         """Recognize the one real pre-Analyze pending selection of this attempt."""
         if "--paper-high-value-screen" not in record.get("command", ()):
             return False
+        if returncode not in (None, 2):
+            return False
         output = inside(Path(record["output_root"]), self.root)
+        # A new worker can finish an honest internal partial with pending papers.
+        # Let the artifact gate classify it; it is not a pre-analysis legacy stop.
+        if any((output / day).glob("live-*/daily-report/manifest.json")):
+            return False
         paths = list((output / day).glob("live-*.paper-screen/selection.json"))
         if len(paths) != 1:
             return False
@@ -1366,8 +1374,6 @@ class Scheduler:
                 or not audit["pending_card_ids"]
             ):
                 raise GateError("Invalid pending paper selection")
-            if paper_selection_ready(audit):
-                return False
             proof = {
                 "path": str(selection),
                 "sha256": digest(selection),
@@ -1380,13 +1386,18 @@ class Scheduler:
                 record, "Pending paper selection archive requires review", now, review=True
             )
             return True
+        self._failure(
+            record,
+            "Legacy worker stopped before analysis; retry reuses the sealed selection",
+            now,
+            review=False,
+        )
         record.update(
-            status="review_blocked",
             source_qa="pending",
             finished_at=finished_at,
             last_exit_code=returncode,
             paper_selection=proof,
-            last_error="Paper selection has pending decisions; review before analysis",
+            last_error="Legacy worker stopped before analysis; retry reuses the sealed selection",
         )
         record["attempts"][-1].update(
             paper_selection_output=proof["path"],
@@ -1394,7 +1405,6 @@ class Scheduler:
             paper_selection_status="pending",
         )
         record.pop("candidate", None)
-        record.pop("retry_after", None)
         return True
 
     def reconcile(self, record: dict[str, Any], day: str, now: datetime) -> None:
@@ -1856,8 +1866,6 @@ class Scheduler:
                         raise ValueError(
                             "Retained Cards recovery requires a recovery checkpoint, not parent-cards"
                         )
-                    if not paper_selection_ready(audit):
-                        raise ValueError("Paper selection still has pending decisions")
                     args += [
                         "--paper-selection-checkpoint",
                         str(selection),
@@ -2136,7 +2144,7 @@ class Scheduler:
                             )
                         else:
                             cards = record["resume"]["cards"]
-                        audit = validate_paper_selection(
+                        validate_paper_selection(
                             selection,
                             persistent_file(Path(cards), self.root),
                             day=day,
@@ -2145,8 +2153,6 @@ class Scheduler:
                             generator_src=self.config.source_dir / "src",
                             data_root=self.root,
                         )
-                        if not paper_selection_ready(audit):
-                            raise ValueError("Paper selection still has pending decisions")
                         if digest(selection) != selection_sha256:
                             raise ValueError("Paper selection changed while checking the retry")
                     return {"day": day, **record}

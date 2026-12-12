@@ -265,11 +265,18 @@ def test_checkpoint_below_draft_threshold_is_blocked(december_checkpoint, tmp_pa
     )
     (checkpoint / "reader-delivery.json").write_text("{}", encoding="utf8")
     seal(checkpoint, manifest)
-    with pytest.raises(DailyReportFailed):
+    if not count:
+        with pytest.raises(DailyReportFailed):
+            assemble_from_checkpoint(checkpoint, tmp_path / "below", day=day)
+    else:
         assemble_from_checkpoint(checkpoint, tmp_path / "below", day=day)
     saved = json.loads((tmp_path / "below/manifest.json").read_bytes())
-    assert saved["error_code"] == "report_completion_below_minimum"
-    assert not (tmp_path / "below/report.docx").exists()
+    if not count:
+        assert saved["error_code"] == "report_completion_below_minimum"
+        assert not (tmp_path / "below/report.docx").exists()
+    else:
+        assert saved["status"] == "internal_partial" and saved["publication_ready"] is False
+        assert (tmp_path / "below/report.docx").is_file()
 
 
 def test_checkpoint_rejects_overwrite_tampering_and_wrong_date(december_checkpoint, tmp_path):
@@ -321,10 +328,10 @@ def test_checkpoint_respects_configured_completion_minimum(
 ):
     checkpoint, day, _, _, _ = december_checkpoint
     monkeypatch.setenv("SAGE_DAILY_MIN_COMPLETION_RATIO", "0.98")
-    with pytest.raises(DailyReportFailed):
-        assemble_from_checkpoint(checkpoint, tmp_path / "higher-minimum", day=day)
+    assemble_from_checkpoint(checkpoint, tmp_path / "higher-minimum", day=day)
     manifest = json.loads((tmp_path / "higher-minimum/manifest.json").read_bytes())
     assert manifest["min_completion_ratio"] == 0.98
+    assert manifest["status"] == "internal_partial" and manifest["publication_ready"] is False
 
 
 @pytest.mark.parametrize("reference_kind", ["absolute", "parent_escape"])
@@ -528,8 +535,8 @@ def test_native_low_draft_completion_still_blocks(pipeline, tmp_path, written):
         def write_reader_entry(self, card_id, sources):
             return dict(FIELDS_VALUE) if written and card_id == cards[0].card_id else {}
 
-    with pytest.raises(DailyReportFailed):
-        run_daily_report(
+    def run():
+        return run_daily_report(
             source,
             tmp_path / "partial",
             Partial(),
@@ -537,8 +544,17 @@ def test_native_low_draft_completion_still_blocks(pipeline, tmp_path, written):
             source_collection_path=archive,
             direct_reader_writing=True,
         )
+
+    if written:
+        run()
+    else:
+        with pytest.raises(DailyReportFailed):
+            run()
     manifest = json.loads((tmp_path / "partial/manifest.json").read_bytes())
-    assert manifest["error_code"] == "report_completion_below_minimum"
+    if written:
+        assert manifest["status"] == "internal_partial" and manifest["publication_ready"] is False
+    else:
+        assert manifest["error_code"] == "report_completion_below_minimum"
     assert manifest["completion_ratio"] == written / 2
     assert (tmp_path / "partial/review-checklist.json").is_file()
 

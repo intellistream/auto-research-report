@@ -116,6 +116,15 @@ class ModelGenerator:
     def _request_client(self, prompt, payload, identity, role):
         return self.client
 
+    def _record_reader_candidate(self, card_id, reply, sources):
+        """Persist the complete wire candidate before normalization or field filtering."""
+        records = getattr(self, "reader_candidates", None)
+        if records is None:
+            self.reader_candidates = records = {}
+        records.setdefault(card_id, []).append(copy.deepcopy(reply))
+        if sink := getattr(self, "reader_candidate_sink", None):
+            sink(records)
+
     def _generate(self, prompt, payload, identity, *, require_json, correction="", role="research"):
         template = (
             "summary_day_structured"
@@ -600,6 +609,7 @@ class ModelGenerator:
             except (HarnessError, ValueError):
                 continue
             previous = reply
+            self._record_reader_candidate(card_id, reply, source_texts)
             for key in requested:
                 value = reply.get(key) if isinstance(reply, dict) else None
                 for candidate in value[:2] if isinstance(value, list) else [value]:
@@ -647,8 +657,8 @@ class ModelGenerator:
         )
         try:
             confirmed = classifier.confirm_archived(title, sources, candidate=candidate)
-        except ModelRateLimited as error:
-            raise ReportModelUnavailable(error.retry_after) from error
+        except ModelRateLimited:
+            return None
         except (ValueError, HarnessError):
             return None
         return {"source_sha256": reader_source_hash(sources), **confirmed} if confirmed else None
@@ -691,6 +701,7 @@ class ModelGenerator:
                 return None
 
         def assess(requested, reply, suffix):
+            self._record_reader_candidate(card_id, reply, source_texts)
             candidates, issues, owners = {}, {}, {}
             for key in requested:
                 raw = reply.get(key) if isinstance(reply, dict) else None
@@ -1767,6 +1778,7 @@ class ModelGenerator:
         comparison_repair = first["fields"].get(effect_key, {}).get("runtime_scope_issue")
 
         def read_replacement(reply, key, previous):
+            self._record_reader_candidate(card_id, reply, source_texts)
             candidates = reply.get(key) if isinstance(reply, dict) else None
             candidates = candidates[:2] if isinstance(candidates, list) else [candidates]
             issue = "改写没有返回此栏。"

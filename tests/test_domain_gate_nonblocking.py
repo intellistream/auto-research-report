@@ -292,13 +292,9 @@ def test_map_gate_continues_into_analysis_with_pending(
         None, day=day, collection_path=tmp_path, output_dir=tmp_path
     )
     batch = prepared.apply_to()
-    if expected:
-        result = screen.execute(batch)
-        assert result["_paper_screen_selection"]["path"] == str(path)
-        assert len(result["subjects"]) == len(prepared.subjects)
-    else:
-        with pytest.raises(operator.PaperScreenPending):
-            screen.execute(batch)
+    result = screen.execute(batch)
+    assert result["_paper_screen_selection"]["path"] == str(path)
+    assert len(result["subjects"]) == len(prepared.subjects)
 
 
 @pytest.mark.parametrize("pending", [2, 3, 4])

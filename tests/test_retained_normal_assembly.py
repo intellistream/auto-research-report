@@ -419,7 +419,8 @@ def partial_reader_run(tmp_path, monkeypatch):
         priority_plan_recovery_sha256=checksum,
     )
     manifest = json.loads((reader / "manifest.json").read_bytes())
-    assert manifest["status"] == "complete_with_pending" and manifest["stage"] == "export_checks"
+    assert manifest["status"] == "internal_partial" and manifest["stage"] == "export_checks"
+    assert manifest["delivery_result"]["state"] == "partial_draft"
     deliveries = json.loads((reader / "reader-delivery.json").read_bytes())
     assert len(run.cards) == 2
     assert sum(row["receipt"]["status"] == "verified" for row in deliveries.values()) == 1

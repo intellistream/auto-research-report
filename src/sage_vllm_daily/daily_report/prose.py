@@ -116,6 +116,33 @@ def source_terms_readable(text, sources):
     )
 
 
+def unsupported_source_literals(text, sources):
+    """Known generic vocabulary is safe; concrete identifiers must occur in evidence."""
+    sources = tuple(sources)
+    declared = {term.casefold() for source in sources for term in _LATIN_TERM.findall(source)}
+    commands = {
+        command
+        for command in re.findall(r"(?<![\w-])--[a-z][a-z0-9-]*(?:=[\w.-]+)?", text)
+        if not any(command in source for source in sources)
+    }
+    return sorted(
+        commands
+        | {
+            term
+            for term in _LATIN_TERM.findall(text)
+            if re.search(r"[A-Za-z]", term)
+            and term.casefold() not in _PLAIN_TERM_SPELLINGS
+            and term.casefold() not in declared
+            and (
+                _MODEL_OR_HARDWARE.fullmatch(term)
+                or _ARCHITECTURE_NAME.fullmatch(term)
+                or "_" in term
+                or any(char.isupper() for char in term[1:])
+            )
+        }
+    )
+
+
 def plain_chinese_fallback(fields):
     return {key: UNWRITTEN_READER_FIELD for key in PLAIN_FIELDS if unexplained_english(fields[key])}
 

@@ -31,25 +31,31 @@ def _require(condition, message):
 
 def completion_ready(decided, total):
     try:
-        minimum = float(os.environ.get("SAGE_DAILY_MIN_COMPLETION_RATIO", "0.85"))
+        return completion_readiness(decided, total)["can_continue"]
     except ValueError:
-        raise CoverageError("Invalid completion minimum") from None
-    _require(math.isfinite(minimum) and 0 < minimum <= 1, "Invalid completion minimum")
-    _require(
-        type(decided) is int and type(total) is int and 0 <= decided <= total,
-        "Invalid completion counts",
-    )
-    return total > 0 and decided / total >= minimum
+        raise CoverageError("Invalid completion configuration or counts") from None
 
 
 def selection_ready(audit):
-    total = len(audit["eligible_card_ids"])
-    ready = completion_ready(total - len(audit["pending_card_ids"]), total)
-    return ready if total else True
+    return selection_readiness(audit)["can_continue"]
 
 
 def reviewable_draft(manifest):
     """A sealed, honest review checklist permits delivery, never automatic publishing."""
+    result = manifest.get("delivery_result")
+    if result is not None:
+        try:
+            expected_result = delivery_result(
+                manifest["disposition_table"],
+            )
+        except (KeyError, TypeError, ValueError):
+            return False
+        if (
+            result != expected_result
+            or result["state"] != "reviewable"
+            or not result["artifact_valid"]
+        ):
+            return False
     readiness = manifest.get("automation_readiness", {})
     checklist = manifest.get("review_checklist", [])
     publication = manifest.get("publication_decision", {})
@@ -2535,8 +2541,7 @@ def _paper_coverage(
         _require(set(native) == set(records), "Collected paper has no native decision")
     else:
         _require(
-            selection_ready(publication_selection)
-            and set(publication_selection["archive_paper_ids"]) == set(records),
+            set(publication_selection["archive_paper_ids"]) == set(records),
             "Paper publication selection does not cover the complete archive",
         )
         selected_for_publication = set(publication_selection["selected_card_ids"])
@@ -2987,6 +2992,47 @@ def validate_coverage_files(report_dir, day_root, collection_dir, *, generator_s
         source_responses=responses,
     )
     result.update(paper_proof)
+    if manifest.get("disposition_table") is not None:
+        table = manifest["disposition_table"]
+        stored = manifest.get("delivery_result", {})
+        judgment = delivery_result(table)
+        _require(
+            stored == judgment and judgment["state"] == "reviewable",
+            "Internal partial draft is not eligible for public import",
+        )
+        _require(
+            {row["item_id"] for row in table["items"] if row["written"]}
+            == set(pr_ids) | set(papers),
+            "Disposition table differs from actual report entries",
+        )
+        if mixed and publication_selection is not None:
+            for key, state in (
+                ("selected_card_ids", "keep"),
+                ("excluded_card_ids", "exclude"),
+                ("pending_card_ids", "pending"),
+            ):
+                _require(
+                    {row["item_id"] for row in table["items"] if row["screen"] == state}
+                    == set(publication_selection[key]),
+                    "Disposition table differs from validated paper selection",
+                )
+    elif mixed and publication_selection is not None:
+        # Old manifests have no table. Recompute the same rule from sealed identities.
+        expected_prs = [
+            candidate_identity(row["candidate"])
+            for row in values["candidate-outcomes.json"]
+            if row["status"] != "excluded"
+        ]
+        table = disposition_table(
+            expected_prs,
+            publication_selection,
+            [*pr_ids, *papers],
+            failed_ids=sorted(analysis_failed_ids),
+        )
+        _require(
+            delivery_result(table)["state"] == "reviewable",
+            "Internal partial draft is not eligible for public import",
+        )
     result["evidence_sha256"] = {
         "run_manifest": _sha(manifest_raw),
         "collection_manifest": _sha(collection_manifest_raw),
@@ -2994,3 +3040,177 @@ def validate_coverage_files(report_dir, day_root, collection_dir, *, generator_s
         **{name: _sha(raw) for name, raw in blobs.items()},
     }
     return result
+
+
+# BEGIN NATIVE COVERAGE MIRROR (scripts/sync_coverage_evidence.py)
+COVERAGE_VERSION = "daily-disposition/1"
+
+
+def completion_readiness(decided, total, *, minimum=None, kind="written"):
+    """Automation readiness grants a reviewable draft, never human publication approval."""
+    value = (
+        os.environ.get(
+            "SAGE_DAILY_MIN_SCREEN_RATIO" if kind == "screen" else "SAGE_DAILY_MIN_WRITTEN_RATIO",
+            "0.85"
+            if kind == "screen"
+            else os.environ.get("SAGE_DAILY_MIN_COMPLETION_RATIO", "0.85"),
+        )
+        if minimum is None
+        else minimum
+    )
+    try:
+        ratio = float(value)
+    except (TypeError, ValueError):
+        raise ValueError("completion_minimum_must_be_in_0_1") from None
+    if isinstance(value, bool) or not math.isfinite(ratio) or (not 0 < ratio <= 1):
+        raise ValueError("completion_minimum_must_be_in_0_1")
+    if type(total) is not int or type(decided) is not int or (not 0 <= decided <= total):
+        raise ValueError("completion_invalid_counts")
+    actual = decided / total if total else 0.0
+    return {
+        "decided": decided,
+        "total": total,
+        "decided_ratio": actual,
+        "minimum_ratio": ratio,
+        "can_continue": total > 0 and actual >= ratio,
+    }
+
+
+def selection_readiness(audit, *, minimum=None):
+    total = len(audit["eligible_card_ids"])
+    result = completion_readiness(
+        total - len(audit["pending_card_ids"]), total, minimum=minimum, kind="screen"
+    )
+    if total == 0:
+        result.update(decided_ratio=1.0, can_continue=True)
+    return result
+
+
+def disposition_table(engineering_ids, selection, written_ids, *, failed_ids=()):
+    """Freeze conserved, unique identities before rendering or judging coverage."""
+
+    def identities(values):
+        values = list(values)
+        if len(values) != len(set(values)) or any(
+            (not isinstance(cid, str) or not cid for cid in values)
+        ):
+            raise ValueError("disposition_invalid_identities")
+        return set(values)
+
+    engineering = identities(engineering_ids)
+    eligible, selected, excluded, pending = (
+        identities(selection.get(key, []))
+        for key in (
+            "eligible_card_ids",
+            "selected_card_ids",
+            "excluded_card_ids",
+            "pending_card_ids",
+        )
+    )
+    if (
+        selected | excluded | pending != eligible
+        or selected & excluded
+        or selected & pending
+        or excluded & pending
+        or engineering & eligible
+    ):
+        raise ValueError("disposition_not_conserved")
+    failed, written = (identities(failed_ids), identities(written_ids))
+    expected = engineering | selected | failed
+    if failed & (excluded | pending) or not written <= expected:
+        raise ValueError("disposition_written_scope")
+    rows = [
+        {
+            "item_id": cid,
+            "source": "paper" if cid in eligible or cid.startswith("arxiv:") else "engineering",
+            "screen": "keep"
+            if cid in selected
+            else "exclude"
+            if cid in excluded
+            else "pending"
+            if cid in pending
+            else "not_applicable",
+            "expected": cid in expected,
+            "written": cid in written,
+            "analysis_failed": cid in failed,
+        }
+        for cid in sorted(eligible | expected)
+    ]
+    return {
+        "schema_version": COVERAGE_VERSION,
+        "items": rows,
+        "counts": {
+            "total": len(written),
+            "engineering": len(written & engineering),
+            "papers": len(written - engineering),
+            "candidates": len(eligible),
+            "kept": len(selected),
+            "excluded": len(excluded),
+            "screen_pending": len(pending),
+            "expected": len(expected),
+            "writing_pending": len(expected - written),
+            "engineering_expected": len(engineering),
+            "engineering_pending": len(engineering - written),
+            "paper_writing_pending": len(selected - written),
+        },
+    }
+
+
+def delivery_result(
+    table, *, artifact_valid=True, source_gaps=(), minimum_screen=None, minimum_written=None
+):
+    """Pure, versioned delivery judgment. Human publication authority is never granted."""
+    rows = table["items"]
+    canonical = disposition_table(
+        [row["item_id"] for row in rows if row["source"] == "engineering" and row["expected"]],
+        {
+            key: [row["item_id"] for row in rows if row["screen"] in states]
+            for key, states in (
+                ("eligible_card_ids", {"keep", "exclude", "pending"}),
+                ("selected_card_ids", {"keep"}),
+                ("excluded_card_ids", {"exclude"}),
+                ("pending_card_ids", {"pending"}),
+            )
+        },
+        [row["item_id"] for row in rows if row["written"]],
+        failed_ids=[row["item_id"] for row in rows if row["analysis_failed"]],
+    )
+    if json.dumps(canonical, sort_keys=True) != json.dumps(table, sort_keys=True):
+        raise ValueError("disposition_table_changed")
+    papers = [row for row in rows if row["screen"] != "not_applicable"]
+    screen = completion_readiness(
+        sum((row["screen"] != "pending" for row in papers)),
+        len(papers),
+        minimum=minimum_screen,
+        kind="screen",
+    )
+    screen.update(applicable=bool(papers), ratio=screen["decided_ratio"] if papers else None)
+    screen["can_continue"] = not papers or screen["can_continue"]
+    written = completion_readiness(
+        sum((row["written"] for row in rows)),
+        sum((row["expected"] for row in rows)),
+        minimum=minimum_written,
+    )
+    valid = bool(artifact_valid and written["decided"])
+    warnings = list(source_gaps)
+    if not screen["can_continue"]:
+        warnings.append("screen_coverage_below_minimum")
+    if not written["can_continue"]:
+        warnings.append("written_coverage_below_minimum")
+    for source in ("paper", "engineering"):
+        lane = [row for row in rows if row["source"] == source and row["expected"]]
+        if lane and (not any((row["written"] for row in lane))):
+            warnings.append(source + "_source_lane_empty")
+    return {
+        "schema_version": COVERAGE_VERSION,
+        "artifact_valid": valid,
+        "screen_coverage": screen,
+        "written_coverage": written,
+        "review_required": True,
+        "publication_ready": False,
+        "state": "failed" if not valid else "partial_draft" if warnings else "reviewable",
+        "warnings": sorted(set(warnings)),
+    }
+
+
+# END NATIVE COVERAGE MIRROR

@@ -466,7 +466,7 @@ def run_command(args):
                 from sage_vllm_daily.contracts.paper_screening import selection_readiness
 
                 can_continue = selection_readiness(selection)["can_continue"]
-                if paper_only or not can_continue:
+                if paper_only:
                     print(
                         json.dumps(
                             {
@@ -539,7 +539,7 @@ def run_command(args):
     if manifest["status"] == "no_cards":
         print(f"No eligible cards; coverage and pending diagnostics: {result}")
         return 0
-    if manifest["status"] == "partial_draft":
+    if manifest["status"] in {"partial_draft", "internal_partial"}:
         print(f"Draft generated; see quality diagnostics: {result / 'manifest.json'}")
     else:
         print(f"Program checks completed: {result / 'report.md'}")

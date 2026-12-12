@@ -398,15 +398,15 @@ def test_checkpoint_plan_binds_hash_and_validates_exact_retained_inputs(controll
     monkeypatch.setattr(
         scheduler, "validate_paper_selection", lambda *args, **kwargs: audit(pending=True)
     )
-    with pytest.raises(ValueError, match="pending decisions"):
-        controller._plan(
-            DAY,
-            record,
-            controller.root / "attempt",
-            None,
-            paper_selection_checkpoint=selection,
-            paper_selection_sha256=scheduler.digest(selection),
-        )
+    command, _, _ = controller._plan(
+        DAY,
+        record,
+        controller.root / "attempt",
+        None,
+        paper_selection_checkpoint=selection,
+        paper_selection_sha256=scheduler.digest(selection),
+    )
+    assert "--paper-selection-checkpoint" in command
 
 
 def test_only_arxiv_normal_plans_enable_the_high_value_operator(controller):
@@ -754,14 +754,28 @@ def test_normal_pending_stops_before_analysis_and_preserves_previous_resume(
     record, selection, _ = normal_pending(controller, monkeypatch)
     previous_resume = copy.deepcopy(record["resume"])
     controller.reconcile(record, DAY, NOW)
-    assert record["status"] == "review_blocked" and record["source_qa"] == "pending"
+    assert record["status"] == "failed" and record["source_qa"] == "pending"
     assert record["resume"] == previous_resume
     assert record["paper_selection"]["mode"] == "normal"
     assert record["paper_selection"]["sha256"] == scheduler.digest(selection)
     assert "before analysis" in record["last_error"]
-    assert "candidate" not in record and "retry_after" not in record
+    assert "candidate" not in record and "retry_after" in record
     controller.reconcile(record, DAY, NOW)
-    assert record["status"] == "review_blocked"
+    assert record["status"] == "failed"
+
+
+def test_delivered_internal_partial_is_not_misclassified_as_legacy_preanalysis_stop(
+    controller, monkeypatch
+):
+    record, _, _ = normal_pending(controller, monkeypatch)
+    assert not controller._normal_paper_pending(
+        record, DAY, NOW, returncode=0, finished_at=scheduler.stamp(NOW)
+    )
+    report = Path(record["output_root"]) / DAY / "live-completed" / "daily-report" / "manifest.json"
+    write_json(report, {"status": "internal_partial"})
+    assert not controller._normal_paper_pending(
+        record, DAY, NOW, returncode=None, finished_at=scheduler.stamp(NOW)
+    )
 
 
 @pytest.mark.parametrize("change", ["complete", "wrong_day", "multiple", "empty"])
@@ -933,7 +947,19 @@ def test_normal_recovery_rejects_incomplete_or_unrelated_archives(controller, mo
                     "cards": inputs["parent_cards_ref"]["path"],
                     "reader_checkpoint": str(reader),
                 }
-        write_json(selection, value)
+        if change != "pending":
+            write_json(selection, value)
+    if change == "pending":
+        command, _, _ = controller._plan(
+            DAY,
+            record,
+            controller.root / "attempt",
+            None,
+            paper_selection_checkpoint=selection,
+            paper_selection_sha256=scheduler.digest(selection),
+        )
+        assert "--paper-selection-checkpoint" in command
+        return
     with pytest.raises(ValueError):
         controller._plan(
             DAY,

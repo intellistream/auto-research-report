@@ -9,6 +9,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from uuid import uuid4
 
+from sage_vllm_daily.agents.harness import HarnessError
 from sage_vllm_daily.contracts.daily_report import DailyReportInput
 from sage_vllm_daily.daily_report.adapter import adapt_cards
 from sage_vllm_daily.daily_report.assembly import ReportCheckFailed, assemble, validate_report
@@ -201,6 +202,7 @@ def run_daily_report(
     )
 
     completion_readiness(0, 0)  # Validate configuration before any model work.
+    completion_readiness(0, 0, kind="screen")
     output = Path(output)
     if bind_output := getattr(generator, "_bind_overview_output", None):
         bind_output(output)
@@ -606,8 +608,6 @@ def run_daily_report(
                     raise ValueError(
                         "Paper selection contains decisions requiring domain rescreening"
                     )
-                if not selection_readiness(paper_selection)["can_continue"]:
-                    raise ValueError("Paper selection completion is below the configured minimum")
                 manifest["paper_screen_readiness"] = selection_readiness(paper_selection)
                 manifest["paper_screen_pending"] = len(paper_selection["pending_card_ids"])
                 manifest["review_checklist"] = [
@@ -716,13 +716,6 @@ def run_daily_report(
                 ),
                 paper_failure_coverage=paper_coverage,
             )
-            if paper_selection is not None:
-                notice = (
-                    f"论文高价值筛选共 {len(paper_selection['eligible_card_ids'])} 篇，"
-                    f"保留 {len(paper_selection['selected_card_ids'])} 篇，"
-                    f"其余 {len(paper_selection['excluded_card_ids'])} 篇及原审核记录保留在筛选档案。"
-                )
-                batch.coverage_notice = "\n\n".join(filter(None, [batch.coverage_notice, notice]))
             write_json(output / "selection.json", selection.model_dump(mode="json"))
             write_json(
                 output / "pending.json",
@@ -784,6 +777,10 @@ def run_daily_report(
             )
 
         reader_audit_sources = {}
+        if isinstance(generator, ModelGenerator):
+            generator.reader_candidate_sink = lambda records: write_json(
+                output / "reader-candidates.json", records
+            )
         publication_receipts = {}
         unresolved_locations = set()
         if reader_writer is not None and Path(input_path).suffix == ".jsonl":
@@ -1015,6 +1012,20 @@ def run_daily_report(
                     "source_sha256": sources_sha256,
                     "fields": fields,
                 }
+                from sage_vllm_daily.daily_report.reader import reader_field_assessment
+
+                record = responses["reader_entries"][card_id]
+                record["assessment"] = {
+                    key: reader_field_assessment(key, fields.get(key), sources.values())
+                    for key in FIELDS
+                }
+                record["omitted_source_blocks"] = getattr(sources, "omitted_blocks", [])
+                # Custom/offline writers also retain their complete unfiltered return.
+                if not isinstance(generator, ModelGenerator):
+                    if not hasattr(generator, "reader_candidates"):
+                        generator.reader_candidates = {}
+                    generator.reader_candidates[card_id] = fields
+                    write_json(output / "reader-candidates.json", generator.reader_candidates)
                 write_json(
                     output / "reader-entries.json", cached_entries | responses["reader_entries"]
                 )
@@ -1090,6 +1101,12 @@ def run_daily_report(
                     "draft_sha256": reader_source_hash(fields),
                     "final": final,
                     "receipt": receipt,
+                }
+                from sage_vllm_daily.daily_report.reader import reader_field_assessment
+
+                responses["reader_delivery"][card_id]["assessment"] = {
+                    key: reader_field_assessment(key, final.get(key), sources.values())
+                    for key in FIELDS
                 }
                 try:
                     publication_receipts[card_id] = receipt_from_native(
@@ -1250,12 +1267,15 @@ def run_daily_report(
                             if assignment and assignment.status == "proposed"
                             else None
                         )
-                        receipt = confirm_location(
-                            card_id,
-                            item.content.original_title or item.content.title_zh,
-                            sources,
-                            candidate=candidate if candidate != "papers" else None,
-                        )
+                        try:
+                            receipt = confirm_location(
+                                card_id,
+                                item.content.original_title or item.content.title_zh,
+                                sources,
+                                candidate=candidate if candidate != "papers" else None,
+                            )
+                        except (HarnessError, ReportModelUnavailable, ValueError):
+                            receipt = None
                         if receipt is not None:
                             chapter = reader_placement_chapter(receipt, sources)
                         else:
@@ -1351,7 +1371,12 @@ def run_daily_report(
         if "reader_delivery" in responses:
             # Final release check runs AFTER title normalization and layout and
             # BEFORE candidate-outcomes. Never remint a receipt for changed prose.
-            current_sources = reader_publication_sources(batch, original_cards, archived)
+            current_sources = reader_publication_sources(
+                batch,
+                original_cards,
+                archived,
+                isolate=direct_reader_writing or isolate_reader_failures,
+            )
             for card_id, brief in responses.get("brief_delivery", {}).items():
                 if brief.get("final") is not None:
                     publication_receipts[card_id] = receipt_from_native(
@@ -1601,6 +1626,23 @@ def run_daily_report(
                 }
                 for cid, blocker in diagnostics.get("reader_blockers", {}).items()
             )
+            checklist.extend(
+                {
+                    "card_id": cid,
+                    "stage": "style",
+                    "status": "needs_review",
+                    "reason": "；".join(notes),
+                    "categories": ["style_notes"],
+                }
+                for cid, entry in responses.get("reader_entries", {}).items()
+                if (
+                    notes := [
+                        note
+                        for assessment in entry.get("assessment", {}).values()
+                        for note in assessment["style_notes"]
+                    ]
+                )
+            )
             checklist = review_checklist(
                 checklist,
                 titles=titles,
@@ -1619,7 +1661,32 @@ def run_daily_report(
             write_json(output / "review-checklist.json", checklist)
             if not draft_readiness["can_continue"]:
                 stage("reader_projection")
-            require_written_drafts(manifest, draft_readiness)
+            require_written_drafts(
+                manifest, draft_readiness, selection=paper_selection, batch=batch
+            )
+        elif input_path.suffix == ".jsonl" and paper_selection is not None:
+            from sage_vllm_daily.daily_report.draft_delivery import require_written_drafts
+
+            expected_ids = {
+                card.card_id
+                for card in adapt_cards(
+                    batch.model_copy(update={"reader_ready_ids": None, "reader_draft_ids": None})
+                )
+            }
+            expected_ids.update(paper_selection["selected_card_ids"])
+            expected_ids.update(failure.event_id for failure in failures)
+            written_ids = {card.card_id for card in cards}
+            require_written_drafts(
+                manifest,
+                {
+                    **completion_readiness(len(written_ids), len(expected_ids)),
+                    "basis": "written_drafts",
+                    "written_item_ids": sorted(written_ids),
+                    "expected_item_ids": sorted(expected_ids),
+                },
+                selection=paper_selection,
+                batch=batch,
+            )
         if checklist:
             batch.reader_notes = pending_reader_notes(batch)
         manifest["review_status"] = "needs_review" if checklist else "awaiting_human_signoff"
@@ -1800,8 +1867,28 @@ def run_daily_report(
             and manifest.get("automation_readiness", {}).get("can_continue")
         ):
             manifest["status"] = "complete_with_pending"
+        if manifest.get("delivery_result", {}).get("state") == "partial_draft":
+            manifest["status"] = "internal_partial"
     except Exception as error:
         manifest["status"] = "failed"
+        manifest["artifact_valid"] = False
+        manifest["review_required"] = True
+        manifest["publication_ready"] = False
+        manifest.setdefault(
+            "delivery_result",
+            {
+                "schema_version": "daily-disposition/1",
+                "artifact_valid": False,
+                "screen_coverage": manifest.get("screen_coverage"),
+                "written_coverage": manifest.get("written_coverage"),
+                "review_required": True,
+                "publication_ready": False,
+                "state": "failed",
+                "warnings": ["artifact_validation_failed"],
+            },
+        )
+        if "delivery_result" in manifest:
+            manifest["delivery_result"].update(artifact_valid=False, state="failed")
         manifest["error_type"] = type(error).__name__
         safe_selection_codes = {
             "paper_selection_native_card_missing",

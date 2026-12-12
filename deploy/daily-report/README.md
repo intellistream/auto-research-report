@@ -145,7 +145,7 @@ python -m pytest tests/test_daily_report_deployment.py \
 
 ## 论文高价值筛选与日报恢复
 
-论文检查点恢复有两条互斥路径，均须明确 `run-once --date YYYY-MM-DD --retry --paper-selection-checkpoint PATH`。检查点必须完整、`pending_card_ids=[]`，且与同一份完整 collection 绑定；仅日期相同不够。
+论文检查点恢复有两条互斥路径，均须明确 `run-once --date YYYY-MM-DD --retry --paper-selection-checkpoint PATH`。检查点必须完整封存且与同一份完整 collection 绑定；允许保留 pending，但这些论文只能进入私有清单，不能进正文。仅日期相同不够。
 
 - 已有 retained Cards 和 Reader（例如 12/3）：继续原 `assemble-report`，使用 `mode=recovery` 检查点，保留原 Cards/Reader 字节和 SHA、相关性、Reader 缓存及 `required_native_ids`；不重跑 INITIAL/Reader。
 - 尚未进入分析、`resume={}`（例如 12/7、12/4）：state 必须有原正常初筛 pending 证明。完成单次或多批 `resolve-paper-screen-once` 后，scheduler 完整验证原档与新档的继承关系，只允许原 pending 子集收敛，其他 candidate/decision 零漂移，然后执行 `run --collection ARCHIVE --daily-report --direct-reader-writing --one-event-per-work --paper-high-value-screen --paper-selection-checkpoint PATH --paper-selection-sha256 HEX`。不带 `--collect`，不伪造分析结果。
@@ -173,11 +173,15 @@ python -I -B deploy/scheduler.py --config config/scheduler.json run-once \
 
 ## 领域第一关与 85% 自动化交付
 
-`paper-high-value-v3-domain` 只收录 LLM、VLM/MLLM、扩散/生成式语言与视觉模型的推理执行、在线服务与系统/硬件加速。明确跑题的标题与摘要先确定性排除，不下载全文、不请求模型；相关但缺全文仍 pending。新 policy 指纹使旧 v1/v2 keep 全部重新判断，原始来源缓存和历史费用账本继续复用；旧 /1 记录可只读重放，不能作为新领域政策的已完成决策。
+`paper-high-value-v4-domain` 只收录 LLM、VLM/MLLM 的推理执行、在线服务与系统/硬件加速；扩散语言模型须有明确语言推理解码或服务贡献。纯图像/视频生成、VLA、应用评测与纯训练不在收录范围。明确跑题的标题与摘要先确定性排除，不下载全文、不请求模型；相关但缺全文仍 pending。policy 与模型指纹保持冻结，历史 /1 记录按其原协议只读回放。
 
-`SAGE_DAILY_MIN_COMPLETION_RATIO` 默认 `0.85`，必须为有限数且在 `(0, 1]`；scheduler 会将它传入 worker。论文初筛按 `(eligible - pending) / eligible` 判断，99/108 放行，80/108 阻断。PR-only 不受空论文集合阻断；真实空采集、全模型失败和正文完成率不足门槛均止损。正文按当次独立读者稿 ready 条目占比判断，少量缺证据、核稿失败和定位/标题告警保留真实状态，不伪造 verified；未通过的正文不混入已核实正文。
+`SAGE_DAILY_MIN_SCREEN_RATIO` 与 `SAGE_DAILY_MIN_WRITTEN_RATIO` 分别控制初筛和写出达标线，默认均为 `0.85`，必须为有限数且在 `(0, 1]`。旧 `SAGE_DAILY_MIN_COMPLETION_RATIO` 兼容映射到写出线（独立新配置优先），不会同时放松初筛线。scheduler 透传这三个配置。初筛分母固定为 eligible；无论文为 N/A，有论文但全失败为 0%。写出分母冻结为入选工程、入选论文和应写失败 ID 的并集；写出不等于事实核验通过。
 
-产出 `report.md`、`flow.png`、`report.docx`、`manifest.json`、`report.json`，并保存 `review-checklist.json`。selection/manifest 的 pending 集合、计数和 review_checklist 保留，正文 coverage_notice 列出待核 ID 与原因。交付状态 `complete_with_pending` 代表可人工审稿的完整文件，`review_status=needs_review`、`publication_ready=false`；独立来源校验和人工签字发布仍须完成，scheduler 的 `review_ready` 不代表发布批准。
+低于任一达标线仍继续写出全部合格工程及合法 keep 论文，pending 论文只进入置顶的私有审稿清单。最终 `disposition_table`（`daily-disposition/1`）驱动页首总数、分路数、保留、排除、待筛与待写，部署算法由 `scripts/sync_coverage_evidence.py` 从原生契约生成并校验同步。版本、根档、台账、零可信正文或导出一致性错误继续 fail-closed。
+
+产出六件套 `report.json/report.md/report.docx/numbers.json/flow.svg/flow.png`，另存 manifest 与私有 `review-checklist.json`。`delivery_result` 分开记录 `artifact_valid/screen_coverage/written_coverage/review_required/publication_ready`。达标为 `reviewable`（旧 status 可为 `complete_with_pending`）；有正文但覆盖不足或整路缺稿为 `delivery_result.state=partial_draft`，清单使用 `status=internal_partial`，页首明确标为内部部分稿，scheduler 与旧版网站公开导入器都拒绝。无可信正文或契约损坏为 `failed`。三态都不代替人工签字，机器始终写 `publication_ready=false`。文风建议单列，完整模型候选先存 `reader-candidates.json`；来源型号、数字、版本和独立事实回执校验不放松。
+
+`resolve-paper-screen-once` 保持旧退出码：封存 complete 返回 0，封存后仍有 pending 或预检拒绝返回 2。stdout 的 `paper-screen-resolution/1` 收据用 `sealed=true/state=sealed_pending` 与 `sealed=false/state=preflight_rejected` 明确区分；调用方应验证收据及封存散列，不能只看退出码。
 
 上线并核验新 release 后，12/08 原地重筛使用已有 complete collection，保留原 attempt 与同日 model-routing 目录：
 

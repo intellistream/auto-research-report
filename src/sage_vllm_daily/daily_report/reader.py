@@ -420,15 +420,27 @@ def paragraph(text, sources=()):
     )
 
 
-def reader_field_issue(key, text, sources):
+def _reader_fact_issue(key, text, sources):
     if not isinstance(text, str) or not text.strip():
         return "缺少这个栏位。"
     if PLACEHOLDER.search(text):
         return "用来源里的具体行为替换过程说明。"
+    if re.search(
+        r"\b(?:reader_[a-z_]+|hybrid_[a-z_]+|paper_selection_[a-z_]+|priority_selection_skipped|budget:\s*(?:tokens?|seconds?|tool_calls?)\s+limit reached)\b",
+        text,
+    ):
+        return "内部诊断信息不能进入读者正文。"
     if key == "title_zh" and _misplaced_startup_oom(text, sources):
         return "原文的启动剖析漏计了显存，显存不足发生在处理请求时。请把故障阶段写准确。"
-    if literal := _CODE_LITERAL.search(text):
-        return f"用中文说明“{literal[0]}”的用途，去掉代码写法。原文规定的数值或启用条件仍要保留。"
+    sources = tuple(sources)
+    if (literal := _CODE_LITERAL.search(text)) and not any(
+        literal[0] in source for source in sources
+    ):
+        return "正文含有来源未支持的命令或代码标识。"
+    from sage_vllm_daily.daily_report.prose import unsupported_source_literals
+
+    if unsupported_source_literals(text, sources):
+        return "正文含有来源未支持的型号、命令或专名。"
     if any(float(ratio) > 1 for ratio in _INCREASE_AS_DECREASE.findall(text)):
         return "核对倍数和增减方向。原耗时与新耗时的比值不能写成新耗时是原来的倍数。"
     sources = tuple(sources)
@@ -479,12 +491,35 @@ def reader_field_issue(key, text, sources):
             return (
                 f"这组读数只来自请求数为 {profile['a']} 和 {profile['b']} 的采样，请写明实测批次。"
             )
+    from sage_vllm_daily.daily_report.prose import _numeric_literals
+    from sage_vllm_daily.daily_report.reader_delivery import _display_numbers_anchored
+
+    excerpts = "\n".join(sources)
+    if not _display_numbers_anchored(text, excerpts) and (
+        _numeric_literals(text) - _numeric_literals(excerpts)
+    ):
+        return "正文数字或推算缺少来源支持。"
+    return None
+
+
+def reader_field_assessment(key, text, sources):
+    """Structure, factual risks and editorial suggestions have separate authority."""
+    sources = tuple(sources)
+    usable = isinstance(text, str) and bool(text.strip()) and not PLACEHOLDER.search(text)
+    risk = _reader_fact_issue(key, text, sources)
+    notes = []
+    if not usable:
+        return {"content_usable": False, "fact_risks": [risk], "style_notes": []}
     if len(text) > LIMITS[key]:
-        return f"当前有 {len(text)} 字，缩到 {LIMITS[key]} 字以内。优先删重复读数和测试步骤，保留影响结论的条件。"
+        notes.append(
+            f"当前有 {len(text)} 字，建议缩到 {LIMITS[key]} 字以内，并保留数字、条件与引用。"
+        )
+    if literal := _CODE_LITERAL.search(text):
+        notes.append(f"建议用中文说明“{literal[0]}”的用途，保留来源规定的启用条件。")
     if any(char in text for char in "\n\r`") or (
         key == "title_zh" and re.search(r"[。！？：；]", text)
     ):
-        return "写一个自然段。标题只用一个短语，去掉引号、标点和代码格式。"
+        notes.append("建议写一个自然段，标题只用一个短语。")
     chinese = len(re.findall(r"[\u3400-\u9fff]", text))
     remaining = without_paper_result_names(text, sources)
     latin = len(re.findall(r"[A-Za-z]", remaining))
@@ -494,10 +529,41 @@ def reader_field_issue(key, text, sources):
         or not source_terms_readable(text, sources)
     ):
         terms = "、".join(unexplained_english(remaining)[:5])
-        return "用中文描述对象和动作，只保留必要专名和型号。" + (
-            f"优先把这些实现词换成中文或省去：{terms}。" if terms else ""
+        notes.append(
+            "用中文描述对象和动作，只保留必要专名和型号。"
+            + (f"优先把这些实现词换成中文或省去：{terms}。" if terms else "")
         )
-    return None
+    return {"content_usable": True, "fact_risks": [risk] if risk else [], "style_notes": notes}
+
+
+def reader_field_issue(key, text, sources):
+    result = reader_field_assessment(key, text, sources)
+    return next(iter(result["fact_risks"]), None)
+
+
+def compress_reader_candidate(fields, sources, compress):
+    """One optional edit; any factual or conditional change keeps the original draft.
+
+    A deliberately strict guard permits only whitespace/punctuation changes and
+    deletion of exact duplicate sentences. Substantive rewrites require a new review.
+    """
+    original = dict(fields)
+    revised = compress(dict(original))
+    if not isinstance(revised, dict) or revised.keys() != original.keys():
+        return original
+
+    def statements(text):
+        return set(filter(None, re.split(r"[。；;！!？?]+", re.sub(r"\s+", "", text))))
+
+    if any(
+        not isinstance(revised[key], str)
+        or statements(text) != statements(revised[key])
+        or reader_field_issue(key, revised[key], sources.values())
+        or len(revised[key]) > LIMITS[key]
+        for key, text in original.items()
+    ):
+        return original
+    return revised
 
 
 def reader_field(key, text, sources):
@@ -1056,6 +1122,20 @@ def _cited_reader_excerpt(text, quotes):
 PAPER_READER_SOURCE_CHARACTERS = 32000
 
 
+class _ReaderSources(dict):
+    """An ordinary source mapping with private evidence-budget omissions."""
+
+    def __init__(self):
+        super().__init__()
+        self.omitted_blocks = []
+
+
+class _ReaderSourceBudgetError(ValueError):
+    def __init__(self, omitted_blocks):
+        self.omitted_blocks = omitted_blocks
+        super().__init__("reader_source_evidence_budget_exceeded: no whole paper block fits")
+
+
 def _paper_reader_sources(card):
     """Hand off bounded, version-pinned original paper material without row loss."""
     from sage_vllm_daily.lookup.arxiv import is_unavailable
@@ -1064,7 +1144,7 @@ def _paper_reader_sources(card):
     if not event.version or not re.fullmatch(r"v[1-9]\d*", event.version):
         raise ValueError("reader_paper_version_required")
     expected = event.arxiv_id + event.version
-    sources, seen, total = {}, set(), 0
+    sources, seen, total = _ReaderSources(), set(), 0
     for item in card.evidence_items:
         if is_unavailable(item) or not item.text.strip():
             continue
@@ -1087,11 +1167,17 @@ def _paper_reader_sources(card):
             continue
         seen.add(identity)
         source_id = f"{item.item_id} | {item.locator}"
-        total += len(source_id) + len(item.text)
-        if total > PAPER_READER_SOURCE_CHARACTERS:
-            raise ValueError("reader_source_evidence_budget_exceeded: paper exceeds 32000 chars")
+        size = len(source_id) + len(item.text)
+        if total + size > PAPER_READER_SOURCE_CHARACTERS:
+            sources.omitted_blocks.append(
+                {"source_id": source_id, "characters": len(item.text), "reason": "evidence_budget"}
+            )
+            continue
+        total += size
         sources[source_id] = item.text
     if not sources:
+        if sources.omitted_blocks:
+            raise _ReaderSourceBudgetError(sources.omitted_blocks)
         raise ValueError("reader_source_evidence_unavailable: paper has no original material")
     return sources
 
@@ -1177,7 +1263,14 @@ def apply_reader_projection(
 
     def checked(content, card_id, record_id):
         card = originals.get(card_id)
-        sources = reader_sources(card, archived.get(record_id, {}))
+        sources = acquire(
+            card,
+            card_id,
+            record_id,
+            isolate_entry_failures or (isolate_paper_failures and content.chapter == "papers"),
+        )
+        if sources is None:
+            return None
         if isolate_entry_failures or (isolate_paper_failures and content.chapter == "papers"):
             previous = (replayed_paper_failures or {}).get(card_id)
             if previous is not None:
@@ -1187,6 +1280,25 @@ def apply_reader_projection(
                 return None
             return attempt(check_fields, content, card_id, sources, isolate=True)
         return attempt(check_fields, content, card_id, sources)
+
+    def acquire(card, card_id, record_id, isolate):
+        try:
+            return reader_sources(card, archived.get(record_id, {}))
+        except (ValueError, OSError, TypeError, KeyError) as error:
+            if not isolate:
+                raise
+            failure = {
+                "source_sha256": reader_source_hash({}),
+                "error_code": "reader_source_unavailable",
+            }
+            if omitted := getattr(error, "omitted_blocks", None):
+                failure.update(
+                    error_code="reader_source_budget_exceeded", omitted_source_blocks=omitted
+                )
+            blockers[card_id] = failure
+            if on_entry_failure is not None:
+                on_entry_failure(card_id, failure)
+            return None
 
     def attempt(operation, content, card_id, sources, *, isolate=False):
         try:
@@ -1301,7 +1413,11 @@ def apply_reader_projection(
             if item.source_type == "paper" and not batch.pending_papers_in_body:
                 continue
             record_id = item.work_id.replace("github:", "github:pull:", 1).replace("#", ":", 1)
-            sources = reader_sources(originals.get(item.card_id), archived.get(record_id, {}))
+            sources = acquire(
+                originals.get(item.card_id), item.card_id, record_id, isolate_entry_failures
+            )
+            if sources is None:
+                continue
             previous = (replayed_paper_failures or {}).get(item.card_id)
             if isolate_entry_failures and previous is not None:
                 if previous["source_sha256"] != reader_source_hash(sources):
@@ -1314,7 +1430,7 @@ def apply_reader_projection(
     return blockers
 
 
-def reader_publication_sources(batch, originals, archived):
+def reader_publication_sources(batch, originals, archived, *, isolate=False):
     """Rebuild current source packets for visible entries and declared omissions."""
     from sage_vllm_daily.daily_report.adapter import adapt_cards
 
@@ -1326,19 +1442,25 @@ def reader_publication_sources(batch, originals, archived):
             "pending_papers_in_body": True,
         }
     )
-    return {
-        item.card_id: reader_sources(
-            originals.get(item.card_id),
-            archived.get(
-                item.card_id,
+
+    def material(item):
+        try:
+            return reader_sources(
+                originals.get(item.card_id),
                 archived.get(
-                    item.work_id.replace("github:", "github:pull:", 1).replace("#", ":", 1),
-                    {},
+                    item.card_id,
+                    archived.get(
+                        item.work_id.replace("github:", "github:pull:", 1).replace("#", ":", 1),
+                        {},
+                    ),
                 ),
-            ),
-        )
-        for item in adapt_cards(all_entries)
-    }
+            )
+        except (ValueError, OSError, TypeError, KeyError):
+            if not isolate:
+                raise
+            return {}
+
+    return {item.card_id: material(item) for item in adapt_cards(all_entries)}
 
 
 def reader_publication_decisions(batch, originals, sources, receipts, *, failures=None):

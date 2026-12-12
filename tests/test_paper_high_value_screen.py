@@ -220,6 +220,12 @@ def test_consumed_checkpoint_rejects_changed_inputs_without_screening(
         source_supplement_reader=read_source_supplement,
         title_normalizer=_fulltext_title,
     )
+    if change == "pending":
+        result = screen.execute(values)
+        assert result["_paper_screen_selection"]["path"] == str(path)
+        assert all(not hasattr(subject, "arxiv_id") for subject in result["subjects"])
+        assert not (tmp_path / "unused").exists()
+        return
     with pytest.raises(
         ValueError,
         match="prepared_inputs_changed"
@@ -518,11 +524,7 @@ def test_real_normal_search_screen_analyze_filters_only_papers_and_preserves_ini
             ),
             agent_factory=ExternalAnalysis,
         ).sink(Output)
-        if status == "pending":
-            with pytest.raises(operator.PaperScreenPending):
-                env.submit(autostop=True)
-        else:
-            env.submit(autostop=True)
+        env.submit(autostop=True)
     finally:
         env.close()
     audit_path = tmp_path / "screen/selection.json"
@@ -530,8 +532,6 @@ def test_real_normal_search_screen_analyze_filters_only_papers_and_preserves_ini
     assert len(screen_calls) == 1 and len(http_calls) == 1
     if status == "pending":
         assert audit["status"] == "pending"
-        assert not analysis_calls and not outputs
-        return
     assert len(outputs) == 1
     ids = {event.event_id for event, _ in analysis_calls}
     assert ids == (

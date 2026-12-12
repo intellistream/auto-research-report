@@ -383,7 +383,8 @@ def test_reader_draft_repairs_only_missing_fields_before_separate_audit(monkeypa
         return json.dumps({"problem": ["问题说明。" * 40, fields["problem"]]})
 
     monkeypatch.setattr(generator, "_generate", generate)
-    assert generator.draft_reader_entry("one", {"body": "Copy only missing blocks."}) == fields
+    result = generator.draft_reader_entry("one", {"body": "Copy only missing blocks."})
+    assert result == {**fields, "problem": "问题说明。" * 40}
     assert len(calls) == 2 and not generator.fallbacks
 
 
@@ -809,7 +810,7 @@ def test_reader_keeps_the_immediately_preceding_pr_in_the_same_measurement():
     revised = "同一批请求的耗时为主线 4.8 秒、上一版 75 毫秒、本次 65 毫秒。"
     assert "75 ms" in reader_field_issue("effects_and_limits", draft, [source])
     assert reader_field_issue("effects_and_limits", revised, [source]) is None
-    assert reader_field_issue("effects_and_limits", draft.replace("65", "60"), [source]) is None
+    assert reader_field_issue("effects_and_limits", draft.replace("65", "60"), [source])
     assert measurement_passages({"s1": "## Burst benchmark\n" + source}) == [
         {"source_id": "s1", "heading": "## Burst benchmark", "text": source},
     ]
@@ -971,7 +972,7 @@ def test_reader_requires_ttft_estimate_to_be_labeled_in_the_claim():
         assert "推算" in reader_field_issue("effects_and_limits", claim, source)
         assert "推算" in reader_field_issue("problem", claim, iter(source))
         assert reader_field_issue("effects_and_limits", "据前向测量推算，" + claim, source) is None
-    assert reader_field_issue("effects_and_limits", "实测单个分块约省 5.7 毫秒。", source) is None
+    assert reader_field_issue("effects_and_limits", "实测单个分块约省 5.7 毫秒。", source)
 
 
 def test_reader_overview_uses_approved_titles_without_rewriting_their_objects():
@@ -3328,12 +3329,16 @@ def test_reader_explains_per_process_wording_without_touching_rank_identifiers()
 
 
 def test_reader_requires_plain_language_for_configuration_literals_and_internal_names():
-    from sage_vllm_daily.daily_report.reader import reader_field_issue
+    from sage_vllm_daily.daily_report.reader import reader_field_assessment, reader_field_issue
 
     source = ["VLLM_ENABLE_FAST_SCALE=1 skips quantize_scales_on_load on MI355X."]
     for literal in ("VLLM_ENABLE_FAST_SCALE=1", "quantize_scales_on_load"):
-        issue = reader_field_issue("effects_and_limits", f"启用 {literal} 时沿用旧路径。", source)
-        assert "用途" in issue and literal in issue
+        assessment = reader_field_assessment(
+            "effects_and_limits", f"启用 {literal} 时沿用旧路径。", source
+        )
+        assert not assessment["fact_risks"] and assessment["content_usable"]
+        assert any("用途" in note and literal in note for note in assessment["style_notes"])
+        assert reader_field_issue("effects_and_limits", f"启用 {literal} 时沿用旧路径。", ())
     assert reader_field_issue("effects_and_limits", "启用快速缩放时仍沿用旧路径。", source) is None
 
 
@@ -3774,7 +3779,9 @@ def test_reader_rejects_a_boundary_that_only_refers_to_unspecified_source_condit
         "effects_and_limits", "加载不再失败。该结果在原文所述测试条件下成立。", []
     )
     assert not reader_field_issue(
-        "effects_and_limits", "启用外部缓存的八卡测试中，加载不再失败。", []
+        "effects_and_limits",
+        "启用外部缓存的八卡测试中，加载不再失败。",
+        ["The external cache test on 8 cards no longer fails to load."],
     )
 
 
@@ -3841,7 +3848,13 @@ def test_reader_keeps_question_counts_separate_from_performance_units():
     precise = "单次评测少答对五题，吞吐由每秒 915 个词元降到 904 个。"
     workload = "用五道题的样本评估吞吐，所测结果基本持平。"
     assert "各用原文对应的单位" in reader_field_issue("effects_and_limits", mixed, [])
-    assert not reader_field_issue("effects_and_limits", precise, [])
+    assert not reader_field_issue(
+        "effects_and_limits",
+        precise,
+        [
+            "The model answered 5 fewer questions; throughput fell from 915 tokens/s to 904 tokens/s."
+        ],
+    )
     assert not reader_field_issue("effects_and_limits", workload, [])
 
 
@@ -4189,10 +4202,12 @@ def test_reader_retries_repair_with_the_concrete_local_rejection(monkeypatch):
 
     monkeypatch.setattr(generator, "_generate", generate)
     final, receipt = generator.audit_reader_entry("local-repair", fields, sources)
-    assert final["effects_and_limits"] == fixed and receipt["status"] == "verified"
+    # Source-backed English is advisory. The separate fact review still refuses
+    # a rewrite that did not preserve the required boundary.
+    assert final["effects_and_limits"] == fields["effects_and_limits"]
+    assert receipt["status"] == "needs_revision"
     assert calls == [
         "reader_delivery_review",
-        "reader_edit",
         "reader_edit",
         "reader_delivery_review",
     ]

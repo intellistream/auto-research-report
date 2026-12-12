@@ -390,7 +390,7 @@ def assemble_from_checkpoint(checkpoint, output, *, day, font_files=None):
             },
         )
         write_json(output / "review-checklist.json", checklist)
-        require_written_drafts(manifest, readiness)
+        require_written_drafts(manifest, readiness, selection=paper, batch=batch)
         review_ids = {row["card_id"] for row in checklist}
         batch.reader_ready_ids = [row["item_id"] for row in publication["ready_items"]]
         # Candidate outcomes are publication decisions, independent of visible drafts.
@@ -486,9 +486,16 @@ def assemble_from_checkpoint(checkpoint, output, *, day, font_files=None):
             (source / name).read_bytes() != raw for name, raw in blobs.items()
         ):
             raise ValueError("Source checkpoint changed during assembly")
-        manifest["status"] = "complete_with_pending"
+        manifest["status"] = (
+            "internal_partial"
+            if manifest["delivery_result"]["state"] == "partial_draft"
+            else "complete_with_pending"
+        )
     except Exception as error:
         manifest.update(status="failed", error_type=type(error).__name__)
+        manifest["artifact_valid"] = False
+        if "delivery_result" in manifest:
+            manifest["delivery_result"].update(artifact_valid=False, state="failed")
         if hasattr(error, "code"):
             manifest.update(error_code=error.code, check_details=error.details)
         raise DailyReportFailed(manifest["stage"], type(error).__name__) from None

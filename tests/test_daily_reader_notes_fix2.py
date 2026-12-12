@@ -140,7 +140,8 @@ def test_checkpoint_preserves_full_historical_scope_and_internal_review(
     output = assemble_from_checkpoint(source, tmp_path / "resumed", day=day)
     report, md, word, _ = exported_text(output)
     notice = row["coverage_notice"]
-    assert report["coverage_notice"] == notice and escape(notice) in md and notice in word
+    assert report["coverage_notice"].endswith(notice) and escape(notice) in md and notice in word
+    assert report["coverage_notice"].startswith("本期已写 85 条")
     assert report["reader_notes"] == [CHECKPOINT_NOTE + PENDING_NOTE]
     assert all(len(note) <= 160 for note in report["reader_notes"])
     assert before == {path.name: path.read_bytes() for path in source.iterdir() if path.is_file()}

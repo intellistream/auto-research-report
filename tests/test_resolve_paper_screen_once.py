@@ -295,19 +295,26 @@ def test_dns_timeout_preserves_unknown_billing_without_resend(tmp_path, monkeypa
     monkeypatch.setattr(
         socket.socket, "connect", lambda *a: pytest.fail("external connect forbidden")
     )
-    monkeypatch.setattr(
-        operator,
-        "LLMClient",
-        lambda config, **kwargs: LLMClient(
-            replace(config, proxy=None), api_key="synthetic-credential", **kwargs
-        ),
-    )
-    baseline = set(threading.enumerate())
-    started = time.monotonic()
-    row, calls = operator._judge(
-        cid, candidate, CONFIG, [], tmp_path, max_attempts=1, deadline=started + 0.12
-    )
-    assert time.monotonic() - started < 0.20
+    # Keep certificate-store/transport construction outside the DNS deadline,
+    # as in the adjacent real-transport deadline test. The actual 120 ms DNS
+    # deadline, 200 ms elapsed bound, billing and no-resend assertions stay exact.
+    with httpx.Client(trust_env=False) as transport_client:
+        monkeypatch.setattr(
+            operator,
+            "LLMClient",
+            lambda config, **kwargs: LLMClient(
+                replace(config, proxy=None),
+                client=transport_client,
+                api_key="synthetic-credential",
+                **kwargs,
+            ),
+        )
+        baseline = set(threading.enumerate())
+        started = time.monotonic()
+        row, calls = operator._judge(
+            cid, candidate, CONFIG, [], tmp_path, max_attempts=1, deadline=started + 0.12
+        )
+        assert time.monotonic() - started < 0.20
     assert row["status"] == "pending" and len(calls) == 1
     assert calls[0]["usage"]["requests"] == 1
     assert calls[0]["billing"]["missing_request_count"] == 1
@@ -1831,7 +1838,7 @@ def test_real_pdf_child_page_budget_and_incomplete_stamp_rejected():
         )
 
 
-def test_cli_main_registers_resolver_and_returns_pending(tmp_path, monkeypatch):
+def test_cli_main_registers_resolver_and_returns_pending(tmp_path, monkeypatch, capsys):
     import sys
 
     from sage_vllm_daily import cli
@@ -1861,7 +1868,20 @@ def test_cli_main_registers_resolver_and_returns_pending(tmp_path, monkeypatch):
         ],
     )
     assert cli.main() == 2
+    receipt = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert receipt["schema_version"] == "paper-screen-resolution/1"
+    assert receipt["artifact_valid"] and receipt["sealed"] and receipt["state"] == "sealed_pending"
     assert validate(tmp_path / "cli/selection.json")[0]["status"] == "pending"
+    sys.argv[sys.argv.index("--selection-sha256") + 1] = "0" * 64
+    sys.argv[sys.argv.index("--output") + 1] = str(tmp_path / "rejected")
+    assert cli.main() == 2
+    rejected = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert (
+        rejected["state"] == "preflight_rejected"
+        and not rejected["artifact_valid"]
+        and not rejected["sealed"]
+    )
+    assert not (tmp_path / "rejected/selection.json").exists()
 
 
 def test_legacy_v1_pdf_supplement_replays_bounded_and_reports_other_pages(tmp_path):

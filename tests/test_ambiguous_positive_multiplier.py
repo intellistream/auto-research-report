@@ -39,10 +39,10 @@ def test_signed_multiplier_requires_a_targeted_repair(source, display):
 @pytest.mark.parametrize(
     "source,display",
     [
-        ("E2E throughput is 1.6-1.8x baseline.", DISPLAY),
-        ("E2E throughput is 1.6-1.8 times as high as baseline.", DISPLAY),
+        ("E2E throughput is 1.6-1.8x baseline. TPOT reduced by 30%.", DISPLAY),
+        ("E2E throughput is 1.6-1.8 times as high as baseline. TPOT reduced by 30%.", DISPLAY),
         ("E2E throughput: 1.6x.", "端到端吞吐达到原来的1.6倍，测试范围仅为当前配置。"),
-        ("TPOT: +1.6-1.8x. E2E throughput is 1.6-1.8x baseline.", DISPLAY),
+        ("TPOT: +1.6-1.8x. E2E throughput is 1.6-1.8x baseline. TPOT reduced by 30%.", DISPLAY),
         (
             "E2E throughput: +1.6x. TPOT is 1.6 times baseline.",
             "每个输出词元耗时为原来的1.6倍，测试范围仅为当前配置。",

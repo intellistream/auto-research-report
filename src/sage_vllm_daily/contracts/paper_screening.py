@@ -70,10 +70,20 @@ class PaperDecision(TypedDict):
     citations: list[dict]
 
 
-def completion_readiness(decided, total, *, minimum=None):
+COVERAGE_VERSION = "daily-disposition/1"
+
+
+def completion_readiness(decided, total, *, minimum=None, kind="written"):
     """Automation readiness grants a reviewable draft, never human publication approval."""
     value = (
-        os.environ.get("SAGE_DAILY_MIN_COMPLETION_RATIO", "0.85") if minimum is None else minimum
+        os.environ.get(
+            "SAGE_DAILY_MIN_SCREEN_RATIO" if kind == "screen" else "SAGE_DAILY_MIN_WRITTEN_RATIO",
+            "0.85"
+            if kind == "screen"
+            else os.environ.get("SAGE_DAILY_MIN_COMPLETION_RATIO", "0.85"),
+        )
+        if minimum is None
+        else minimum
     )
     try:
         ratio = float(value)
@@ -95,11 +105,141 @@ def completion_readiness(decided, total, *, minimum=None):
 
 def selection_readiness(audit, *, minimum=None):
     total = len(audit["eligible_card_ids"])
-    result = completion_readiness(total - len(audit["pending_card_ids"]), total, minimum=minimum)
+    result = completion_readiness(
+        total - len(audit["pending_card_ids"]), total, minimum=minimum, kind="screen"
+    )
     # A PR-only batch has no paper gate; an all-failed paper batch has ratio zero.
     if total == 0:
         result.update(decided_ratio=1.0, can_continue=True)
     return result
+
+
+def disposition_table(engineering_ids, selection, written_ids, *, failed_ids=()):
+    """Freeze conserved, unique identities before rendering or judging coverage."""
+
+    def identities(values):
+        values = list(values)
+        if len(values) != len(set(values)) or any(
+            not isinstance(cid, str) or not cid for cid in values
+        ):
+            raise ValueError("disposition_invalid_identities")
+        return set(values)
+
+    engineering = identities(engineering_ids)
+    eligible, selected, excluded, pending = (
+        identities(selection.get(key, []))
+        for key in (
+            "eligible_card_ids",
+            "selected_card_ids",
+            "excluded_card_ids",
+            "pending_card_ids",
+        )
+    )
+    if (
+        selected | excluded | pending != eligible
+        or selected & excluded
+        or selected & pending
+        or excluded & pending
+        or engineering & eligible
+    ):
+        raise ValueError("disposition_not_conserved")
+    failed, written = identities(failed_ids), identities(written_ids)
+    expected = engineering | selected | failed
+    if failed & (excluded | pending) or not written <= expected:
+        raise ValueError("disposition_written_scope")
+    rows = [
+        {
+            "item_id": cid,
+            "source": "paper" if cid in eligible or cid.startswith("arxiv:") else "engineering",
+            "screen": "keep"
+            if cid in selected
+            else "exclude"
+            if cid in excluded
+            else "pending"
+            if cid in pending
+            else "not_applicable",
+            "expected": cid in expected,
+            "written": cid in written,
+            "analysis_failed": cid in failed,
+        }
+        for cid in sorted(eligible | expected)
+    ]
+    return {
+        "schema_version": COVERAGE_VERSION,
+        "items": rows,
+        "counts": {
+            "total": len(written),
+            "engineering": len(written & engineering),
+            "papers": len(written - engineering),
+            "candidates": len(eligible),
+            "kept": len(selected),
+            "excluded": len(excluded),
+            "screen_pending": len(pending),
+            "expected": len(expected),
+            "writing_pending": len(expected - written),
+            "engineering_expected": len(engineering),
+            "engineering_pending": len(engineering - written),
+            "paper_writing_pending": len(selected - written),
+        },
+    }
+
+
+def delivery_result(
+    table, *, artifact_valid=True, source_gaps=(), minimum_screen=None, minimum_written=None
+):
+    """Pure, versioned delivery judgment. Human publication authority is never granted."""
+    rows = table["items"]
+    canonical = disposition_table(
+        [row["item_id"] for row in rows if row["source"] == "engineering" and row["expected"]],
+        {
+            key: [row["item_id"] for row in rows if row["screen"] in states]
+            for key, states in (
+                ("eligible_card_ids", {"keep", "exclude", "pending"}),
+                ("selected_card_ids", {"keep"}),
+                ("excluded_card_ids", {"exclude"}),
+                ("pending_card_ids", {"pending"}),
+            )
+        },
+        [row["item_id"] for row in rows if row["written"]],
+        failed_ids=[row["item_id"] for row in rows if row["analysis_failed"]],
+    )
+    if json.dumps(canonical, sort_keys=True) != json.dumps(table, sort_keys=True):
+        raise ValueError("disposition_table_changed")
+    papers = [row for row in rows if row["screen"] != "not_applicable"]
+    screen = completion_readiness(
+        sum(row["screen"] != "pending" for row in papers),
+        len(papers),
+        minimum=minimum_screen,
+        kind="screen",
+    )
+    screen.update(applicable=bool(papers), ratio=screen["decided_ratio"] if papers else None)
+    screen["can_continue"] = not papers or screen["can_continue"]
+    written = completion_readiness(
+        sum(row["written"] for row in rows),
+        sum(row["expected"] for row in rows),
+        minimum=minimum_written,
+    )
+    valid = bool(artifact_valid and written["decided"])
+    warnings = list(source_gaps)
+    if not screen["can_continue"]:
+        warnings.append("screen_coverage_below_minimum")
+    if not written["can_continue"]:
+        warnings.append("written_coverage_below_minimum")
+    # A completely missing source lane must be disclosed even if the total passes.
+    for source in ("paper", "engineering"):
+        lane = [row for row in rows if row["source"] == source and row["expected"]]
+        if lane and not any(row["written"] for row in lane):
+            warnings.append(source + "_source_lane_empty")
+    return {
+        "schema_version": COVERAGE_VERSION,
+        "artifact_valid": valid,
+        "screen_coverage": screen,
+        "written_coverage": written,
+        "review_required": True,
+        "publication_ready": False,
+        "state": "failed" if not valid else "partial_draft" if warnings else "reviewable",
+        "warnings": sorted(set(warnings)),
+    }
 
 
 # Frozen v3 rules and reasons are part of the immutable journal replay contract.
@@ -1397,9 +1537,7 @@ def validate_retained_normal_binding(
         "retained_selection_sha256",
     )
     _require(
-        selection.get("mode") == "normal"
-        and selection_readiness(selection)["can_continue"]
-        and selection.get("day") == str(day),
+        selection.get("mode") == "normal" and selection.get("day") == str(day),
         "retained_selection",
     )
     _require(
@@ -1482,7 +1620,8 @@ def validate_retained_normal_binding(
             ),
         }
         _require(
-            report.get("status") in {"partial_draft", "complete_with_pending", "failed"}
+            report.get("status")
+            in {"partial_draft", "internal_partial", "complete_with_pending", "failed"}
             and (
                 report.get("stage") in reader_stages
                 or (report.get("status"), report.get("stage")) == ("failed", "model_routing")
