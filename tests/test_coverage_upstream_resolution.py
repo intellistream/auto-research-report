@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from docx import Document
 from test_coverage_arxiv_announcements import file_fixture, gate, put
 from test_coverage_paper_relations import relation_fixture
 from test_reader_publication import resolutions
@@ -384,9 +385,16 @@ def scheduler_bundle(tmp_path, data):
     entry = rendered["chapters"][0]["groups"][0]["entries"][0]
     entry.update(card=next(iter(data["report"].values())), number=1)
     manifest["artifacts"]["report.json"] = put(report / "report.json", rendered)
-    # Export sentinels exercise the scheduler's byte/hash contract, not export rendering.
-    for name in ("report.docx", "flow.png"):
+    # Supply a readable six-file export so this fixture reaches the evidence gate.
+    text = entry["card"]["content"]["effects_and_limits"]
+    document = Document()
+    document.add_paragraph(text)
+    document.save(report / "report.docx")
+    (report / "report.md").write_text(text, encoding="utf-8")
+    manifest["artifacts"]["numbers.json"] = put(report / "numbers.json", {"fixture": [1]})
+    for name in ("flow.svg", "flow.png"):
         (report / name).write_bytes(b"offline gate regression sentinel")
+    for name in ("report.docx", "report.md", "flow.svg", "flow.png"):
         manifest["artifacts"][name] = gate._sha((report / name).read_bytes())
     scheduler = runpy.run_path(str(ROOT / "deploy/daily-report/scheduler.py"))
     manifest.update(

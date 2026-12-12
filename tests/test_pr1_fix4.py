@@ -10,7 +10,7 @@ from zipfile import ZipFile
 import pytest
 import test_reader_publication as fixtures
 from test_daily_report_deployment import scheduler
-from test_pr1_fix1_scheduler import ROOT, digest, gate, read, write
+from test_pr1_fix1_scheduler import EXPORT_FAILURES, ROOT, damage_export, digest, gate, read, write
 from test_pr1_fix1_scheduler import native_run as native_run_fixture
 from test_pr1_fix2 import _check_written, _reader_runs, assert_exports_omit
 from test_production_daily_report import DAY
@@ -39,12 +39,29 @@ GRAPHICS = tuple(text.replace("张卡", "块显卡") for text in PLAIN)
 HARDWARE = tuple(
     f"接收端在{n}张 H100 {unit}上复用已有缓存块。" for unit in ("显卡", "卡") for n in ("八", " 8 ")
 )
+SHORT = (
+    "接收端在八张 H100 上复用已有缓存块。",
+    "接收端在 8 张 H100 上复用已有缓存块。",
+    "复用缓存在八张 H100 上完成。",
+    "复用缓存在 8 张 H100 上完成。",
+)
 RATIOS = (
     "缓存复用吞吐量为基线的三倍。",
     "缓存复用吞吐量为基线的 3 倍。",
     "接收端的吞吐量是基线的三倍。",
     "接收端的吞吐量是基线的 3 倍。",
 )
+HIGHER = (
+    "缓存复用吞吐量上升至基线的三倍。",
+    "缓存复用吞吐量上升至基线的 3 倍。",
+    "接收端的吞吐量增加到基线的三倍。",
+    "接收端的吞吐量增加到基线的 3 倍。",
+)
+TWICE = tuple(text.replace("三倍", "两倍").replace("3 倍", "2 倍") for text in RATIOS)
+THROUGHPUT = "Throughput is two times as high as baseline"
+MEMORY = "Memory usage is three times as high as baseline"
+DUAL = f"{THROUGHPUT}, while {MEMORY.lower()}."
+REVERSED = f"{MEMORY}, while {THROUGHPUT.lower()}."
 
 
 @pytest.mark.parametrize(
@@ -58,10 +75,30 @@ RATIOS = (
         ("On 8 H100 GPUs, reuse takes 3 minutes.", PLAIN[:2] + GRAPHICS[:2], 20),
         ("On 8 H100 GPUs, reuse takes 3 minutes.", HARDWARE, 20),
         ("On 8 GPUs, reuse takes 3 minutes.", HARDWARE, 16),
+        ("On 3 H100 GPUs and 8 A100 GPUs, reuse takes 5 ms.", HARDWARE, 16),
+        ("On 3 H100 GPUs, reuse takes 8 ms.", SHORT, 16),
+        ("On 8 H100 GPUs and 3 A100 GPUs, reuse takes 5 ms.", HARDWARE, 20),
+        ("On 8 H100 GPUs, reuse takes 3 ms.", SHORT, 20),
+        ("On 8 H100s, reuse takes 3 ms.", HARDWARE, 20),
+        ("On 8x H100, reuse takes 3 ms.", HARDWARE, 20),
+        ("On 8 L40S GPUs.", tuple(t.replace("H100", "L40S") for t in HARDWARE), 20),
+        ("On 8 L40S GPUs.", tuple(t.replace("H100", "L40") for t in HARDWARE), 16),
         ("Throughput is 3 times as high as baseline.", RATIOS, 20),
         ("Throughput is three times as high as baseline.", RATIOS, 20),
         ("Throughput is threefold compared to baseline.", RATIOS, 20),
         ("Throughput is three-fold compared to baseline.", RATIOS, 20),
+        ("The test ran 3 times.", RATIOS, 16),
+        ("Throughput is nearly threefold compared to baseline.", RATIOS, 16),
+        ("Throughput is almost three times as high as baseline.", RATIOS, 16),
+        ("Throughput increased 2-3x.", RATIOS, 16),
+        ("Throughput is three times lower than before.", HIGHER, 16),
+        (DUAL, TWICE, 20),
+        (REVERSED, TWICE, 20),
+        ("Throughput increased three-fold.", HIGHER, 20),
+        (DUAL, RATIOS, 16),
+        (REVERSED, RATIOS, 16),
+        ("Throughput decreased three-fold.", HIGHER, 16),
+        ("Throughput did not increase three-fold.", HIGHER, 16),
     ],
     ids=[
         "absent",
@@ -72,10 +109,30 @@ RATIOS = (
         "model-omitted",
         "model-kept",
         "model-invented",
+        "wrong-model-count",
+        "short-crossed",
+        "right-model-count",
+        "short-matched",
+        "plural",
+        "multiplied",
+        "suffix",
+        "suffix-dropped",
         "numeric",
         "words",
         "fold",
         "hyphen",
+        "repetitions",
+        "nearly",
+        "almost",
+        "range-as-exact",
+        "lower",
+        "dual-right",
+        "reversed-right",
+        "increased",
+        "dual-wrong",
+        "reversed-wrong",
+        "decreased",
+        "negated",
     ],
 )
 def test_review4_quantity_exports(native_run, monkeypatch, source, texts, expected):
@@ -106,6 +163,79 @@ def test_review4_quantity_exports(native_run, monkeypatch, source, texts, expect
                 (folder / "report.md").read_text("utf8"),
             ):
                 assert all(text in body for text in texts)
+
+
+def test_device_counts_belong_to_the_named_device():
+    for check in (_display_numbers_anchored, gate["_claim_display_numbers_anchored"]):
+        for text in ("八张 H100", "8 块 H100", "八颗 H100", "8 H100 GPUs", "8x H100"):
+            for source in ("8 H100s", "8x H100", "8 H100", "八块 H100", "8 H100 GPUs"):
+                assert check(text, source)
+            for source in ("3 H100 and 8 A100", "8 GPUs and multiple H100s", "3 H100s, 8 ms"):
+                assert not check(text, source)
+        assert check("八张卡", "3 H100 and 8 A100")
+        for config in (
+            "H100 GPUs: 8\nA100 GPUs: 3",
+            "| H100 GPUs | A100 GPUs | Latency (ms) |\n|---|---|---|\n| 8 | 3 | 200 |",
+        ):
+            assert check("八张 H100", config)
+            assert not check("八张 A100", config)
+        assert not check("八张 H100", "H100 GPUs: 8 ms")
+        assert check("A100", "multiple A100s")
+        assert not check("8 张 L40S", "8 L40 GPUs")
+        for model, number in (("A100", 100), ("H100", 100), ("910B", 910), ("RTX 4090", 4090)):
+            for unit in ("张卡", "字节", "bytes", "层", ""):
+                assert not check(f"{number} {unit}", model)
+
+
+def test_literal_ratio_conflicts_cannot_fall_back_to_an_unrelated_or_derived_ratio():
+    for check in (_display_numbers_anchored, gate["_claim_display_numbers_anchored"]):
+        for verb in ("increased", "improved", "grew", "rose", "sped up", "boosted"):
+            assert check(HIGHER[0], f"Throughput {verb} three-fold.")
+        for verb in (
+            "decreased",
+            "declined",
+            "dropped",
+            "fell",
+            "reduced",
+            "slowed",
+            "degraded",
+            "shrank",
+        ):
+            assert not check(HIGHER[0], f"Throughput {verb} three-fold.")
+        for predicate in (
+            "did not increase",
+            "does not rise",
+            "do not grow",
+            "cannot improve",
+            "failed to increase",
+            "never grew",
+            "saw no increase of",
+            "without increasing",
+        ):
+            assert not check(HIGHER[0], f"Throughput {predicate} three-fold.")
+        for source in (
+            "Throughput did not increase three-fold.",
+            "Throughput decreased three-fold.",
+            DUAL,
+            REVERSED,
+            "Latency increased three-fold.",
+            "Throughput increased nearly three-fold.",
+        ):
+            assert not check(HIGHER[0], source + " Throughput: baseline 10 req/s -> 30 req/s.")
+        assert check(HIGHER[0], "Throughput: baseline 10 req/s -> 30 req/s.")
+        assert check("吞吐量下降三倍", "Throughput decreased three-fold.")
+        assert check("内存上升三倍", DUAL)
+        assert check("紧时延目标下只有 0.62 倍", "紧 SLO 下只有 0.62 倍")
+        assert not check("紧时延目标下吞吐量为三倍", "Latency increased threefold.")
+        assert not check("延迟上升三倍", DUAL)
+        assert not check("吞吐量上升三倍", "Twofold and threefold increases.")
+        assert not check("吞吐量上升三倍", "Throughput fell three-fold and memory grew three-fold.")
+        assert check("吞吐量上升三倍", "Memory fell three-fold and throughput rose three-fold.")
+        assert not check("吞吐量上升三倍", "Throughput did not improve 3x. Throughput rose 3x.")
+        assert not check("吞吐量为基线的三倍", "吞吐量是两倍，显存是三倍。")
+        assert not check("吞吐量上升三倍", "吞吐量未提高三倍。")
+        assert check("吞吐量是 2–3 倍", "Throughput is 2-3x.")
+        assert not check("吞吐量是 2–3 倍", "Throughput is 1-3x, memory is 2x.")
 
 
 @pytest.mark.parametrize(
@@ -246,7 +376,10 @@ def test_device_tables_and_unrelated_readings_retain_their_units():
 
 
 @pytest.mark.parametrize("receipt", [False, True])
-def test_frozen_partial_does_not_schedule_another_generation(tmp_path, monkeypatch, receipt):
+@pytest.mark.parametrize("scenario", [None, *EXPORT_FAILURES])
+def test_frozen_partial_does_not_schedule_another_generation(
+    tmp_path, monkeypatch, receipt, scenario
+):
     # Real b85df967 offline run. Only the local input path in diagnostics and the
     # two corresponding diagnostic digests were redacted when packing this archive.
     archive = ROOT / "tests/fixtures/daily-report/b85df967-internal-partial.zip"
@@ -270,6 +403,8 @@ def test_frozen_partial_does_not_schedule_another_generation(tmp_path, monkeypat
         scheduler.check_program_output(output, day, root, require_arxiv=True)
     with pytest.raises(scheduler.GateError, match="Legacy paper failure scope differs"):
         scheduler.check_program_output(output, day, root, require_arxiv=True, allow_internal=True)
+    if scenario:
+        damage_export(folder, scenario)
 
     font = tmp_path / "font.ttf"
     font.write_bytes(b"offline")
@@ -313,13 +448,17 @@ def test_frozen_partial_does_not_schedule_another_generation(tmp_path, monkeypat
         lambda *args, **kwargs: calls.append(args) or SimpleNamespace(pid=0, wait=lambda: 0),
     )
     controller.reconcile(record, day, now)
-    assert record["status"] == "review_blocked" and "retry_after" not in record
-    assert (
-        record["source_qa"] == "pending"
-        and "Legacy paper failure scope differs" in record["last_error"]
-    )
-    assert Path(record["candidate"]["report_dir"]) == folder
-    assert "candidate_coverage_proof" not in record["candidate"]
+    if scenario:
+        assert record["status"] == "failed" and record["retry_after"]
+        assert "candidate" not in record
+    else:
+        assert record["status"] == "review_blocked" and "retry_after" not in record
+        assert (
+            record["source_qa"] == "pending"
+            and "Legacy paper failure scope differs" in record["last_error"]
+        )
+        assert Path(record["candidate"]["report_dir"]) == folder
+        assert "candidate_coverage_proof" not in record["candidate"]
     if receipt:
         assert record["last_exit_code"] == record["attempts"][-1]["returncode"] == 0
     else:
@@ -329,7 +468,11 @@ def test_frozen_partial_does_not_schedule_another_generation(tmp_path, monkeypat
     controller.save(
         dict(schema_version=1, generator_commit=scheduler.FROZEN_COMMIT, days={day: record})
     )
-    assert controller.run_once(now=now + timedelta(seconds=901))["status"] == "not_due"
+    result = controller.run_once(now=now + timedelta(seconds=901))
+    if scenario:
+        assert result["status"] == "failed" and len(calls) == 1
+        return
+    assert result["status"] == "not_due"
     assert not calls and controller.load()["days"][day] == record
     assert record["automatic_attempts"] == 1 and len(record["attempts"]) == 1
     assert before == {file.name: digest(file.read_bytes()) for file in folder.iterdir()}

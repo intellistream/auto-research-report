@@ -731,6 +731,13 @@ class _EvidenceProfile:
 _device_ARCHITECTURE_NAME = re.compile(
     "MI\\d{3}[A-Za-z]{0,2}|gfx\\d{2,4}[a-z]?|SM\\d{2,3}[a-z]?", re.I
 )
+
+
+def _device_accelerator_singular(term):
+    match = re.fullmatch("(?:\\d+[xX])?((?i:GB|[ABHV])\\d{3})s?", term)
+    return match[1] if match else term
+
+
 _exact_NUMBER = re.compile(
     "[+-]?(?:(?<![A-Za-z0-9_,])\\d{1,3}(?:,\\d{3})+(?![\\d,])|\\d+)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?"
 )
@@ -879,7 +886,8 @@ def _exact_word_ratio_value(match):
 def _exact_normalized_ratios(text):
     """Keep the comparison context so the normal metric and direction checks apply."""
     text = _exact_WORD_RATIO.sub(lambda m: f"{_exact_word_ratio_value(m)}x", text)
-    return re.sub(f"(?<=\\d)[ \\t]+{_exact_TIMES_RATIO}", "x", text, flags=re.I)
+    text = re.sub(f"(?<=\\d)[ \\t]+{_exact_TIMES_RATIO}", "x", text, flags=re.I)
+    return re.sub("(?<=[\\dx×倍])--?(?=[+]?\\d+(?:\\.\\d+)?\\s*[x×倍])", "–", text, flags=re.I)
 
 
 def _exact_numbers(value):
@@ -952,7 +960,7 @@ _quantity_NAMED_ACCELERATOR = f"(?:(?:NVIDIA|AMD|Ascend|昇腾)[ \\t]*)?{_quanti
 _quantity_DEVICE_SUFFIX = (
     "(?:显卡|加速卡|卡|设备|GPUs?|NPUs?|TPUs?|devices?|(?:graphics\\s+)?cards?)"
 )
-_quantity_DEVICE_COUNT_UNIT = f"(?:(?:[张块颗枚台个][ \\t]*)?(?:local[ \\t]+)?(?:{_quantity_NAMED_ACCELERATOR}[ \\t]*)?{_quantity_DEVICE_SUFFIX}|[x×][ \\t]*{_quantity_NAMED_ACCELERATOR}(?:[ \\t]*{_quantity_DEVICE_SUFFIX})?)"
+_quantity_DEVICE_COUNT_UNIT = f"(?:(?:[张块颗枚台个x×][ \\t]*)?(?:local[ \\t]+)?{_quantity_NAMED_ACCELERATOR}(?:[ \\t]*{_quantity_DEVICE_SUFFIX})?|(?:[张块颗枚台个][ \\t]*)?(?:local[ \\t]+)?{_quantity_DEVICE_SUFFIX})"
 _quantity_UNIT = f"tokens?\\s*/\\s*s|toks?\\s*/\\s*s|requests?\\s*/\\s*s|req\\s*/\\s*s|(?:词元|令牌|请求)\\s*/\\s*秒|[kmgt]i?b\\s*/\\s*s|milliseconds?|microseconds?|nanoseconds?|seconds?|secs?|[numμµ]?s|毫秒|微秒|纳秒|秒钟?|minutes?|mins?|hours?|hrs?|h|分钟|小时|钟头|{_quantity_DEVICE_COUNT_UNIT}|[kmgt]i?b|bytes?|%|％|倍|{_quantity_LATEX_MULTIPLIER}|[x×]|qps|rps"
 _quantity_NUMBER = re.compile(
     f"(?<![a-zA-Z0-9_.])(?P<model>{_quantity_NAMED_ACCELERATOR})(?![a-zA-Z0-9_])|(?<![a-zA-Z0-9_.])(?P<value>{_quantity_VALUE})[\\s\\u200b\\u2060]*(?P<unit>{_quantity_UNIT})(?![a-zA-Z0-9_])|(?<![a-zA-Z0-9_.])(?P<bare>{_quantity_VALUE})(?![a-zA-Z0-9_.])",
@@ -2050,6 +2058,11 @@ _claim_DEVICE = re.compile(
     f"(?:(?<![A-Za-z0-9_.-])|(?<=\\d[x-])|(?<=Ascend))(?:{_device_ARCHITECTURE_NAME.pattern}|{_quantity_ACCELERATOR_MODEL})(?:(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_])|(?=[GNT]PUs?(?![A-Za-z0-9_])))",
     re.I,
 )
+_claim_DEVICE_PHRASE = re.compile(
+    f"(?<![A-Za-z0-9_.-]){_quantity_NAMED_ACCELERATOR}(?![A-Za-z0-9_-])|(?<![A-Za-z0-9_.])(?P<count>[+-]?{_claim_PAIR_VALUE})[ \\t]*{_quantity_DEVICE_COUNT_UNIT}(?![A-Za-z0-9_])",
+    re.I,
+)
+_claim_DEVICE_COLUMN = f"{_quantity_NAMED_ACCELERATOR}[ \\t]*{_quantity_DEVICE_SUFFIX}"
 
 
 class _claim_ReaderReviewProtocol(ValueError):
@@ -2087,18 +2100,9 @@ def _claim_byte_quantities(text):
     return result
 
 
-def _claim_display_quantity_text(text):
+def _claim_display_quantity_text(text, *, devices=None):
     text = re.sub(
         "第\\s*[零〇一二两三四五六七八九十百\\d]+\\s*(?:章|节|步|项|条|段|次|轮|个|行)", "", text
-    )
-    text = re.sub(
-        f"(?<=\\d)[ \\t]*[x×][ \\t]*{_quantity_NAMED_ACCELERATOR}(?![A-Za-z0-9_])",
-        " 卡 ",
-        text,
-        flags=re.I,
-    )
-    text = re.sub(
-        f"(?<![A-Za-z0-9_.-]){_quantity_NAMED_ACCELERATOR}(?![A-Za-z0-9_-])", " ", text, flags=re.I
     )
     digits = dict(zip("零〇一二两三四五六七八九", "001223456789", strict=True))
 
@@ -2164,7 +2168,7 @@ def _claim_display_quantity_text(text):
         if unit == "成":
             value, unit = (format(Decimal(value) * 10, "f"), "%")
         if re.fullmatch(_quantity_DEVICE_COUNT_UNIT, unit, re.I):
-            unit = "卡"
+            unit = " " + unit
         return ("-" if match["sign"] else "") + value + unit
 
     text = re.sub(
@@ -2217,6 +2221,22 @@ def _claim_display_quantity_text(text):
         text,
         flags=re.I,
     )
+
+    def device_count(match):
+        if match["count"] is None:
+            return " "
+        if devices is not None:
+            model = re.search(_quantity_ACCELERATOR_MODEL, match[0], re.I)
+            model = _claim_device_key(model[0]) if model else None
+            devices.add((Decimal(match["count"].replace(",", "")), "device_count", model))
+        return match["count"] + " 卡 "
+
+    text = re.sub(
+        f"(?im)^[ \\t]*({_claim_DEVICE_COLUMN})[ \\t]*[:=][ \\t]*(\\d+)[ \\t]*\\r?$",
+        "\\2 \\1",
+        text,
+    )
+    text = _claim_DEVICE_PHRASE.sub(device_count, text)
     scales = {
         "千": 1000,
         "万": 10000,
@@ -2301,54 +2321,141 @@ def _claim_display_source_numbers(excerpts):
     ]
 
 
+_claim_RATIO_CLAUSE = re.compile(
+    "[。；;，!！?？\\n]|\\.(?!\\d)|,(?!\\d)|\\b(?:while|whereas|but|and)\\b|而|但|同时", re.I
+)
+_claim_RATIO_RANGE = re.compile(
+    f"(?<![\\d.])([+]?{_claim_PAIR_VALUE})\\s*[x×倍]?\\s*(?:[-–—~至到]|to)\\s*([+]?{_claim_PAIR_VALUE})\\s*[x×倍]",
+    re.I,
+)
+_claim_RATIO_NEGATED = re.compile(
+    "\\b(?:not|no|never|without|cannot|fail(?:s|ed)?\\s+to)\\b|n['’]t\\b|未|没有|并非|不曾|无法|不能",
+    re.I,
+)
+
+
+@dataclass(frozen=True)
+class _claim_RatioContext:
+    metric: str | None
+    direction: int
+    negated: bool
+    qualified: bool
+    interval: tuple[Decimal, Decimal] | None
+
+
+def _claim_ratio_context(text, number, exact):
+    before = _claim_RATIO_CLAUSE.split(text[: number.start])[-1]
+    after = _claim_RATIO_CLAUSE.split(text[number.end :], maxsplit=1)[0]
+    clause = before + number.raw + after
+    profile = _EvidenceProfile()
+    before = re.sub("(?:时延|延迟)目标下", "", before)
+    metric = _quantity_metric(before, profile) or _quantity_metric(after, profile)
+    if re.search("首(?:字|词元| token )(?:延迟|时延|等待)", clause):
+        metric = "ttft"
+    elif re.search("每(?:个)?输出词元耗时", clause):
+        metric = "tpot"
+    direction = _quantity_direction(clause, metric)
+    if re.search(
+        "\\b(?:fell|fall\\w*|declin\\w*|slow\\w*|degrad\\w*|shrank|shrink\\w*|smaller)\\b|回落|变慢|下跌",
+        clause,
+        re.I,
+    ):
+        direction = -1
+    elif not direction and re.search(
+        "\\b(?:grew|rose|sped up|larger|more|greater|as high as)\\b|增长|变快|增至", clause, re.I
+    ):
+        direction = 1
+    interval = None
+    for match in _claim_RATIO_RANGE.finditer(clause):
+        if match.start() <= len(before) < match.end():
+            interval = (Decimal(match[1].replace(",", "")), Decimal(match[2].replace(",", "")))
+            break
+    qualified = not exact[number.start : number.end].strip() or bool(
+        re.search("(?:约|近|最多|至少|不到|超过)\\s*$", before)
+    )
+    return _claim_RatioContext(
+        metric, direction, bool(_claim_RATIO_NEGATED.search(clause)), qualified, interval
+    )
+
+
 def _claim_ratio_supported(number, text, source, *, approximate):
-    interval = re.search("\\d\\s*[x×倍]?\\s*(?:[-–—~至到]|to)\\s*$", text[: number.start], re.I)
-    if not interval:
-        source = _exact_without_inexact_multipliers(source.replace("−", "-"), numeric=True)
-    source = _exact_normalized_ratios(_claim_display_quantity_text(source))
-    clause = re.split("[。，；;,\\n]", text[: number.start])[-1]
-    decrease = re.search("降|少|缩短|回落|变慢", clause)
-    increase = re.search("提升|提高|增长|增加|上升|加速|变快", clause)
-    conflict = False
-    for raw in _quantity_extract_numbers(source):
-        if raw.unit != "x" or not _claim_display_quantity_matches(
+    wanted = _claim_ratio_context(
+        text, number, _exact_without_inexact_multipliers(text, numeric=True)
+    )
+    literals = [raw for raw in _quantity_extract_numbers(source) if raw.unit == "x"]
+    if not literals:
+        return (
+            not wanted.negated
+            and (not wanted.interval)
+            and _quantity_number_supported(number, text, [source], _EvidenceProfile())
+        )
+    exact = _exact_without_inexact_multipliers(source, numeric=True)
+    contexts = [(raw, _claim_ratio_context(source, raw, exact)) for raw in literals]
+    parallel = (
+        len(contexts) > 1
+        and all((ctx.metric is None for _, ctx in contexts))
+        and (
+            [raw.value for raw in literals]
+            == [n.value for n in _quantity_extract_numbers(text) if n.unit == "x"]
+        )
+    )
+    supported = False
+    for raw, observed in contexts:
+        if wanted.metric and wanted.metric != observed.metric and (not parallel):
+            continue
+        if wanted.interval != observed.interval or not _claim_display_quantity_matches(
             number, raw, approximate=approximate
         ):
             continue
-        after = source[raw.end :]
-        if (
-            not decrease
-            and re.match("\\s+(?:lower|slower|smaller|less)\\b", after, re.I)
-            or (increase and re.match("\\s+reductions?\\b", after, re.I))
-            or (
-                decrease
-                and re.match("\\s+(?:higher|larger|more|greater|increases?)\\b", after, re.I)
-            )
-        ):
-            conflict = True
+        if observed.negated != wanted.negated:
+            return False
+        if observed.qualified and (not wanted.qualified) and (not wanted.interval):
             continue
-        return True
-    return not conflict and _quantity_number_supported(number, text, [source], _EvidenceProfile())
+        if observed.direction and wanted.direction and (observed.direction != wanted.direction):
+            return False
+        if observed.direction < 0 and (not wanted.direction) and wanted.metric:
+            return False
+        supported = True
+    return supported
+
+
+def _claim_device_key(model):
+    model = re.sub("[ \\t-]", "", model)
+    return "device:" + _device_accelerator_singular(model).casefold()
 
 
 def _claim_device_keys(text):
-    return {
-        "device:" + re.sub("[ \\t-]", "", match[0].casefold())
-        for match in _claim_DEVICE.finditer(text)
-    }
+    return {_claim_device_key(match[0]) for match in _claim_DEVICE.finditer(text)}
 
 
 def _claim_devices_anchored(text, excerpts):
     named = _claim_device_keys(text)
-    return not named or named <= _claim_device_keys(excerpts)
+    if not named:
+        return True
+    if not named <= _claim_device_keys(excerpts):
+        return False
+    required, available = (set(), set())
+    _claim_display_quantity_text(text, devices=required)
+    bound = {reading for reading in required if reading[2] is not None}
+    if not bound:
+        return True
+    _claim_display_quantity_text(excerpts, devices=available)
+    if not bound <= available and "|" in excerpts:
+        for row in _quantity_table_cells(excerpts, _EvidenceProfile()):
+            for heading, cell, _ in row:
+                if cell.unit == "device_count" and re.fullmatch(
+                    _claim_DEVICE_COLUMN, heading, re.I
+                ):
+                    for model in _claim_device_keys(heading):
+                        available.add((cell.value, cell.unit, model))
+    return bound <= available
 
 
 def _claim_display_numbers_anchored(text, excerpts):
     if not _claim_devices_anchored(text, excerpts):
         return False
-    source = excerpts
-    text = re.sub("(?<=\\d)-(?=\\d+(?:\\.\\d+)?\\s*[x×倍])", "–", text)
-    text, excerpts = (_claim_display_quantity_text(text), _claim_display_quantity_text(excerpts))
+    text = _claim_display_quantity_text(_exact_normalized_ratios(text))
+    excerpts = _claim_display_quantity_text(_exact_normalized_ratios(excerpts))
     if _claim_byte_quantities(text) - _claim_byte_quantities(excerpts):
         return False
     readings = _quantity_extract_numbers(text)
@@ -2396,7 +2503,7 @@ def _claim_display_numbers_anchored(text, excerpts):
         decline = bool(re.search("下降|降低|减少|缩短|回落|降|少|差", clause))
         approximate = bool(re.search("(?:约|大约|近)\\s*$", clause))
         if dimension == "x":
-            if not _claim_ratio_supported(number, text, source, approximate=approximate):
+            if not _claim_ratio_supported(number, text, excerpts, approximate=approximate):
                 return False
             missing.difference_update(tokens)
         elif any(

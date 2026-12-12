@@ -17,11 +17,14 @@ import tempfile
 import threading
 import time as clock
 import uuid
+import zlib
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree as ET
+from zipfile import BadZipFile, ZipFile
 from zoneinfo import ZoneInfo
 
 FROZEN_COMMIT = "acff459c4a5b36eda482aa71936f3105950f358e"
@@ -1053,6 +1056,49 @@ def candidate_paths(output: Path, day: str) -> dict[str, Any]:
     }
 
 
+_EXPORTS = {"report.json", "report.md", "report.docx", "flow.svg", "flow.png", "numbers.json"}
+
+
+def _check_docx(path):
+    word = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    try:
+        with ZipFile(path) as package:
+            if package.testzip() is not None:
+                raise GateError("Corrupt report.docx package")
+            for part in ("[Content_Types].xml", "_rels/.rels"):
+                ET.fromstring(package.read(part))
+            document = ET.fromstring(package.read("word/document.xml"))
+    except (BadZipFile, EOFError, RuntimeError, zlib.error, ET.ParseError, LookupError) as error:
+        raise GateError("Unreadable report.docx package") from error
+    body = document.find(word + "body")
+    if (
+        document.tag != word + "document"
+        or body is None
+        or not any((text.text or "").strip() for text in body.iter(word + "t"))
+    ):
+        raise GateError("Missing or empty report.docx body")
+
+
+def _checked_exports(directory, manifest, day):
+    """Validate the sealed files independently of their content and evidence version."""
+    hashes = manifest.get("artifacts")
+    if not isinstance(hashes, dict) or not _EXPORTS <= hashes.keys():
+        raise GateError("The delivered artifact inventory is incomplete")
+    for name, checksum in hashes.items():
+        path = directory / name
+        if Path(name).name != name or digest(path) != checksum:
+            raise GateError(f"Artifact checksum mismatch: {name}")
+        if name in _EXPORTS and not path.stat().st_size:
+            raise GateError(f"Empty export: {name}")
+    report = read_json(directory / "report.json")
+    if not isinstance(report, dict) or report.get("day") != day:
+        raise GateError("Report day mismatch")
+    if not isinstance(read_json(directory / "numbers.json"), dict):
+        raise GateError("Invalid numbers.json")
+    _check_docx(directory / "report.docx")
+    return report
+
+
 def _retained_exports(output, day):
     """Recognize completed export bytes for retry suppression only, never acceptance."""
     try:
@@ -1066,20 +1112,7 @@ def _retained_exports(output, day):
             or manifest.get("synthetic") is not False
         ):
             return None
-        hashes = manifest["artifacts"]
-        for name in (
-            "report.json",
-            "report.md",
-            "report.docx",
-            "flow.svg",
-            "flow.png",
-            "numbers.json",
-        ):
-            path = directory / name
-            if digest(path) != hashes[name] or not path.stat().st_size:
-                return None
-        if read_json(directory / "report.json")["day"] != day:
-            return None
+        _checked_exports(directory, manifest, day)
         return paths
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -1160,37 +1193,15 @@ def check_program_output(
     if errors:
         raise GateError("; ".join(errors))
     hashes = manifest.get("artifacts")
-    if (
-        not isinstance(hashes, dict)
-        or not {"report.json", "report.docx", "flow.png", "reader-delivery.json"} <= hashes.keys()
-    ):
+    if not isinstance(hashes, dict) or "reader-delivery.json" not in hashes:
         raise GateError("The delivered artifact inventory is incomplete")
     if allow_internal and manifest.get("delivery_result", {}).get("state") == "partial_draft":
-        if (
-            not {
-                "report.md",
-                "report.docx",
-                "report.json",
-                "flow.svg",
-                "flow.png",
-                "numbers.json",
-                "review-checklist.json",
-                "reader-entries.json",
-            }
-            <= hashes.keys()
-        ):
+        if not {"review-checklist.json", "reader-entries.json"} <= hashes.keys():
             raise GateError("Internal partial draft artifacts are incomplete")
         if read_json(directory / "review-checklist.json") != manifest.get("review_checklist"):
             raise GateError("Internal review checklist differs from its manifest")
-    for name, checksum in hashes.items():
-        if Path(name).name != name or digest(directory / name) != checksum:
-            raise GateError(f"Artifact checksum mismatch: {name}")
-    report = read_json(directory / "report.json")
-    if (
-        report.get("schema_version") != "daily-report/0.4"
-        or report.get("day") != day
-        or report.get("synthetic") is not False
-    ):
+    report = _checked_exports(directory, manifest, day)
+    if report.get("schema_version") != "daily-report/0.4" or report.get("synthetic") is not False:
         raise GateError("Report day, schema or provenance mismatch")
     entries = [
         entry
@@ -1728,43 +1739,16 @@ class Scheduler:
                 record, day, now, returncode=result["returncode"], finished_at=result["finished_at"]
             ):
                 return
-            record["resume"] = {**record.get("resume", {}), **discover_resume(output, day)}
-            try:
-                record["candidate"] = candidate_paths(output, day)
-                if result["returncode"] != 0:
-                    raise GateError(
-                        "Generator returned a nonzero exit code; inspect its retained diagnostics"
-                    )
-                record["candidate"] = check_program_output(
-                    output,
-                    day,
-                    day_root,
-                    require_arxiv=require_arxiv,
-                    generator_src=self.config.source_dir / "src",
-                    allow_internal=True,
-                )
-                self._finish_candidate(
-                    record, record["candidate"], finished_at=result["finished_at"]
-                )
-            except (OSError, ValueError, KeyError, TypeError) as error:
-                # Delivered reader/placement drafts require source review, not a blind rerun.
-                failure_message = str(error)
-                failure = collection_failure(day_root, day, record["started_at"])
-                if failure is not None:
-                    record["collection_failure"] = failure
-                    if record.get("attempts"):
-                        record["attempts"][-1]["collection_failure"] = failure
-                    summary = ", ".join(
-                        str(row["source_type"]) + ":" + str(row["code"])
-                        for row in failure["source_errors"]
-                    )
-                    failure_message = (
-                        "Source collection incomplete ("
-                        + summary
-                        + "); archive: "
-                        + failure["collection"]
-                    )
-                self._failure(record, failure_message, now, review=bool(record.get("candidate")))
+            self._finish_output(
+                record,
+                day,
+                now,
+                output,
+                day_root,
+                require_arxiv,
+                returncode=result["returncode"],
+                finished_at=result["finished_at"],
+            )
             return
         start_path = job_dir / "started.json"
         started = read_json(start_path) if start_path.is_file() else {}
@@ -1827,9 +1811,29 @@ class Scheduler:
             return
         if self._normal_paper_pending(record, day, now, returncode=None, finished_at=stamp(now)):
             return
+        self._finish_output(
+            record,
+            day,
+            now,
+            output,
+            day_root,
+            require_arxiv,
+            returncode=None,
+            finished_at=stamp(now),
+        )
+
+    def _finish_output(
+        self, record, day, now, output, day_root, require_arxiv, *, returncode, finished_at
+    ):
+        """The exit receipt records process history, never artifact completeness."""
         record["resume"] = {**record.get("resume", {}), **discover_resume(output, day)}
+        record.pop("candidate", None)
         try:
-            record["candidate"] = check_program_output(
+            if returncode not in (None, 0):
+                raise GateError(
+                    "Generator returned a nonzero exit code; inspect its retained diagnostics"
+                )
+            candidate = check_program_output(
                 output,
                 day,
                 day_root,
@@ -1838,29 +1842,40 @@ class Scheduler:
                 allow_internal=True,
             )
         except (OSError, ValueError, KeyError, TypeError) as error:
-            # Missing process metadata says nothing about whether generation
-            # finished. An older proof can fail today's gate after all exports
-            # were sealed. Quarantine those paths without granting a gate result.
-            retained = _retained_exports(output, day)
+            # Only a sealed, readable delivery rejected by the content/proof gate
+            # can be quarantined. A path alone must never suppress recovery.
+            retained = (
+                _retained_exports(output, day)
+                if isinstance(error, GateError) and returncode in (None, 0)
+                else None
+            )
+            message = str(error)
             if retained is not None:
                 record["candidate"] = retained
-                self._failure(
-                    record,
-                    f"Completed exports retained for manual evidence review or migration: {error}",
-                    now,
-                    review=True,
+                message = (
+                    f"Completed exports retained for manual evidence review or migration: {error}"
                 )
-                self._missing_exit(record, stamp(now))
-                return
-            self._failure(
-                record,
-                "Scheduler or worker was interrupted; checkpoints retained",
-                now,
-                review=False,
-            )
+            elif returncode is None:
+                message = f"Scheduler or worker was interrupted; checkpoints retained: {error}"
+            elif (failure := collection_failure(day_root, day, record["started_at"])) is not None:
+                record["collection_failure"] = failure
+                record["attempts"][-1]["collection_failure"] = failure
+                summary = ", ".join(
+                    str(row["source_type"]) + ":" + str(row["code"])
+                    for row in failure["source_errors"]
+                )
+                message = (
+                    "Source collection incomplete ("
+                    + summary
+                    + "); archive: "
+                    + failure["collection"]
+                )
+            self._failure(record, message, now, review=retained is not None)
+            if returncode is None:
+                self._missing_exit(record, finished_at)
         else:
             self._finish_candidate(
-                record, record["candidate"], finished_at=stamp(now), missing_exit=True
+                record, candidate, finished_at=finished_at, missing_exit=returncode is None
             )
 
     def _plan(

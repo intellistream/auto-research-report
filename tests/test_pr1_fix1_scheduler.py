@@ -6,9 +6,11 @@ import json
 import runpy
 import subprocess
 import sys
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from zipfile import ZipFile
 
 import pytest
 import test_reader_publication as fixtures
@@ -356,12 +358,66 @@ def test_real_scheduler_rejects_corrupted_scope_and_missing_explanations(native_
         )
 
 
-@pytest.mark.parametrize(
-    "scenario", ["exit_receipt", "missing_receipt", "interrupted", "incomplete", "corrupt"]
-)
+EXPORT_FAILURES = [
+    (action, name)
+    for name in ("report.json", "report.md", "report.docx", "flow.svg", "flow.png", "numbers.json")
+    for action in ("missing", "empty", "wrong-sha")
+] + [
+    ("interrupted", None),
+    ("corrupt", "report.docx"),
+    ("resealed", "report.docx"),
+    ("empty-resealed", "report.docx"),
+    ("missing-xml", "report.docx"),
+    ("broken-xml", "report.docx"),
+    ("no-body", "report.docx"),
+    ("no-text", "report.docx"),
+    ("resealed", "numbers.json"),
+    ("resealed", "report.json"),
+]
+
+
+def damage_export(folder, scenario):
+    import shutil
+
+    fault, name = scenario
+    if fault == "interrupted":
+        shutil.rmtree(folder.parents[2])
+        return
+    path = folder / name
+    if fault == "missing":
+        path.unlink()
+        return
+    if fault.startswith("empty"):
+        path.write_bytes(b"")
+    if fault in {"corrupt", "resealed"}:
+        path.write_bytes(b"corrupt")
+    if fault in {"empty", "corrupt"}:
+        return
+    if fault in {"missing-xml", "broken-xml", "no-body", "no-text"}:
+        with ZipFile(path) as package:
+            parts = {n: package.read(n) for n in package.namelist() if n != "word/document.xml"}
+        with ZipFile(path, "w") as package:
+            for part, content in parts.items():
+                package.writestr(part, content)
+            if fault != "missing-xml":
+                namespace = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+                body = "<w:body><w:p/></w:body>" if fault == "no-text" else ""
+                package.writestr(
+                    "word/document.xml",
+                    "<"
+                    if fault == "broken-xml"
+                    else f'<w:document xmlns:w="{namespace}">{body}</w:document>',
+                )
+    manifest = read(folder / "manifest.json")
+    manifest["artifacts"][name] = "0" * 64 if fault == "wrong-sha" else digest(path.read_bytes())
+    write(folder / "manifest.json", manifest)
+
+
+@pytest.mark.parametrize("receipt", [False, True])
+@pytest.mark.parametrize("scenario", [None, *EXPORT_FAILURES])
 @pytest.mark.parametrize("legacy_mixed", [False, True])
 def test_real_reconcile_and_next_schedule_never_rerun_valid_internal_draft(
-    native_run, tmp_path, monkeypatch, scenario, legacy_mixed
+    native_run, tmp_path, monkeypatch, scenario, legacy_mixed, receipt
 ):
     run = native_run(16, mixed=legacy_mixed, legacy_failure=legacy_mixed)
     assert run.failure is None
@@ -389,12 +445,8 @@ def test_real_reconcile_and_next_schedule_never_rerun_valid_internal_draft(
     folder = output / DAY.isoformat() / "live-case/daily-report"
     attempt = day_root / "attempts/attempt-0001"
     attempt.mkdir(parents=True)
-    if scenario == "interrupted":
-        shutil.rmtree(output)
-    elif scenario == "incomplete":
-        (folder / "report.docx").unlink()
-    elif scenario == "corrupt":
-        (folder / "report.docx").write_bytes(b"corrupt")
+    if scenario:
+        damage_export(folder, scenario)
     font = tmp_path / "font.ttf"
     font.write_bytes(b"offline")
     config = scheduler.Config(
@@ -414,7 +466,7 @@ def test_real_reconcile_and_next_schedule_never_rerun_valid_internal_draft(
         source_qa="pending",
         resume={},
     )
-    if scenario == "exit_receipt":
+    if receipt:
         write(
             attempt / "result.json",
             dict(
@@ -433,12 +485,16 @@ def test_real_reconcile_and_next_schedule_never_rerun_valid_internal_draft(
         lambda *args, **kwargs: launches.append(args) or SimpleNamespace(pid=0, wait=lambda: 0),
     )
     controller.reconcile(record, DAY.isoformat(), now)
-    valid = scenario in {"exit_receipt", "missing_receipt"}
+    valid = scenario is None
     assert record["status"] == ("review_blocked" if valid else "failed")
     if valid:
         assert record["candidate"]["delivery_state"] == "partial_draft"
         assert record["source_qa"] == "pending" and "retry_after" not in record
-    if scenario == "missing_receipt":
+    else:
+        assert "candidate" not in record and record["retry_after"]
+    if receipt:
+        assert record["last_exit_code"] == record["attempts"][-1]["returncode"] == 0
+    else:
         assert record["last_exit_code"] is None
         assert "returncode" not in record["attempts"][-1]
         assert record["attempts"][-1]["exit_receipt"] == "missing"
@@ -450,6 +506,10 @@ def test_real_reconcile_and_next_schedule_never_rerun_valid_internal_draft(
             days={DAY.isoformat(): record},
         )
     )
+    if not valid:
+        capped = scheduler.Scheduler(replace(config, max_automatic_attempts=1))
+        assert capped.run_once(now=now + timedelta(seconds=901))["status"] == "not_due"
+        assert not launches
     result = controller.run_once(now=now + timedelta(seconds=901))
     assert len(launches) == (0 if valid else 1)
     assert result["status"] == ("not_due" if valid else "failed")

@@ -375,7 +375,9 @@ def _word_ratio_value(match):
 def _normalized_ratios(text):
     """Keep the comparison context so the normal metric and direction checks apply."""
     text = _WORD_RATIO.sub(lambda m: f"{_word_ratio_value(m)}x", text)
-    return re.sub(rf"(?<=\d)[ \t]+{_TIMES_RATIO}", "x", text, flags=re.I)
+    text = re.sub(rf"(?<=\d)[ \t]+{_TIMES_RATIO}", "x", text, flags=re.I)
+    # Preserve the separator through identifier cleanup and signed-number parsing.
+    return re.sub(r"(?<=[\dx×倍])--?(?=[+]?\d+(?:\.\d+)?\s*[x×倍])", "–", text, flags=re.I)
 
 
 def _numbers(value: JsonValue) -> set[str]:

@@ -116,10 +116,21 @@ def source_terms_readable(text, sources):
     )
 
 
+def _accelerator_singular(term):
+    # A100s and H100s are plurals. Keep upper-case suffixes and L40S
+    # (including its lower-case spelling) as part of the model identifier.
+    match = re.fullmatch(r"(?:\d+[xX])?((?i:GB|[ABHV])\d{3})s?", term)
+    return match[1] if match else term
+
+
 def unsupported_source_literals(text, sources):
     """Known generic vocabulary is safe; concrete identifiers must occur in evidence."""
     sources = tuple(sources)
-    declared = {term.casefold() for source in sources for term in _LATIN_TERM.findall(source)}
+    declared = {
+        _accelerator_singular(term).casefold()
+        for source in sources
+        for term in _LATIN_TERM.findall(source)
+    }
     commands = {
         command
         for command in re.findall(r"(?<![\w-])--[a-z][a-z0-9-]*(?:=[\w.-]+)?", text)
@@ -132,7 +143,7 @@ def unsupported_source_literals(text, sources):
             for term in _LATIN_TERM.findall(text)
             if re.search(r"[A-Za-z]", term)
             and term.casefold() not in _PLAIN_TERM_SPELLINGS
-            and term.casefold() not in declared
+            and _accelerator_singular(term).casefold() not in declared
             and (
                 _MODEL_OR_HARDWARE.fullmatch(term)
                 or _ARCHITECTURE_NAME.fullmatch(term)

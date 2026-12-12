@@ -26,8 +26,9 @@ _ACCELERATOR_MODEL = (
 _NAMED_ACCELERATOR = rf"(?:(?:NVIDIA|AMD|Ascend|昇腾)[ \t]*)?{_ACCELERATOR_MODEL}"
 _DEVICE_SUFFIX = r"(?:显卡|加速卡|卡|设备|GPUs?|NPUs?|TPUs?|devices?|(?:graphics\s+)?cards?)"
 _DEVICE_COUNT_UNIT = (
-    rf"(?:(?:[张块颗枚台个][ \t]*)?(?:local[ \t]+)?(?:{_NAMED_ACCELERATOR}[ \t]*)?{_DEVICE_SUFFIX}"
-    rf"|[x×][ \t]*{_NAMED_ACCELERATOR}(?:[ \t]*{_DEVICE_SUFFIX})?)"
+    rf"(?:(?:[张块颗枚台个x×][ \t]*)?(?:local[ \t]+)?"
+    rf"{_NAMED_ACCELERATOR}(?:[ \t]*{_DEVICE_SUFFIX})?"
+    rf"|(?:[张块颗枚台个][ \t]*)?(?:local[ \t]+)?{_DEVICE_SUFFIX})"
 )
 _UNIT = (
     r"tokens?\s*/\s*s|toks?\s*/\s*s|requests?\s*/\s*s|req\s*/\s*s|"
