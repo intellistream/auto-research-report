@@ -26,9 +26,13 @@ MODULES = {
     "claim": "daily_report/reader_delivery.py",
 }
 IMPORTS = {
+    ("device", "_ACCELERATOR_MODEL"): ("quantity", "_ACCELERATOR_MODEL"),
+    ("device", "_ACCELERATOR_PREFIX"): ("quantity", "_ACCELERATOR_PREFIX"),
     ("claim", "_ACCELERATOR_MODEL"): ("quantity", "_ACCELERATOR_MODEL"),
+    ("claim", "_ACCELERATOR_PREFIX"): ("quantity", "_ACCELERATOR_PREFIX"),
     ("claim", "_NAMED_ACCELERATOR"): ("quantity", "_NAMED_ACCELERATOR"),
     ("claim", "_DEVICE_COUNT_UNIT"): ("quantity", "_DEVICE_COUNT_UNIT"),
+    ("claim", "_DEVICE_HOUR_UNIT"): ("quantity", "_DEVICE_HOUR_UNIT"),
     ("claim", "_DEVICE_SUFFIX"): ("quantity", "_DEVICE_SUFFIX"),
     ("claim", "_MEASUREMENT_UNIT"): ("quantity", "_UNIT"),
     ("claim", "_RUNTIME_DECLARATION"): ("runtime", "_DECLARATION"),
@@ -43,6 +47,8 @@ IMPORTS = {
     ("claim", "_direction"): ("quantity", "_direction"),
     ("claim", "_table_cells"): ("quantity", "_table_cells"),
     ("claim", "_number_supported"): ("quantity", "_number_supported"),
+    ("claim", "_pair_supports"): ("quantity", "_pair_supports"),
+    ("claim", "_pairs"): ("quantity", "_pairs"),
     ("claim", "_ARCHITECTURE_NAME"): ("device", "_ARCHITECTURE_NAME"),
     ("claim", "_accelerator_singular"): ("device", "_accelerator_singular"),
 }

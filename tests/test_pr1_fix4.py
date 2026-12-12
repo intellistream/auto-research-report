@@ -62,6 +62,10 @@ THROUGHPUT = "Throughput is two times as high as baseline"
 MEMORY = "Memory usage is three times as high as baseline"
 DUAL = f"{THROUGHPUT}, while {MEMORY.lower()}."
 REVERSED = f"{MEMORY}, while {THROUGHPUT.lower()}."
+VENDOR = tuple(text.replace("H100", "英伟达 H100") for text in HARDWARE)
+MEMORY_RATIOS = tuple(text.replace("吞吐量", "内存占用") for text in RATIOS)
+WITH_MEMORY = "Throughput is twofold with a threefold increase in memory usage."
+THROUGHPUT_PAIR = "Throughput: baseline 10 req/s -> 30 req/s."
 
 
 @pytest.mark.parametrize(
@@ -99,6 +103,44 @@ REVERSED = f"{MEMORY}, while {THROUGHPUT.lower()}."
         (REVERSED, RATIOS, 16),
         ("Throughput decreased three-fold.", HIGHER, 16),
         ("Throughput did not increase three-fold.", HIGHER, 16),
+        (
+            "Throughput is 2-3x.",
+            tuple(t.replace("三倍", "2–3 倍").replace("3 倍", "2–3倍") for t in RATIOS),
+            20,
+        ),
+        (
+            "We saw threefold and tenfold reductions.",
+            (
+                "两项结果的变化幅度分别为三倍和十倍。",
+                "两项结果的变化幅度分别为 3 倍和 10 倍。",
+                "两项读数分别为三倍和十倍。",
+                "两项读数分别为 3 倍和 10 倍。",
+            ),
+            20,
+        ),
+        ("The test ran on 1 H100 GPU for 8 hours, consuming 8 H100-hours.", HARDWARE, 16),
+        ("The test ran on 1 H100 GPU for 8 hours, consuming 8 H100 GPU-hours.", HARDWARE, 16),
+        ("The test ran on 8 H100 GPUs for 1 hour, consuming 8 H100 GPU-hours.", HARDWARE, 20),
+        ("On 3 NVIDIA H100 GPUs and 8 NVIDIA A100 GPUs, reuse takes 5 ms.", VENDOR, 16),
+        ("On 3 NVIDIA H100 GPUs, reuse takes 8 ms.", VENDOR, 16),
+        ("On 8 NVIDIA H100 GPUs, reuse takes 5 ms.", VENDOR, 20),
+        ("Throughput increased 2x with 3x memory usage.", RATIOS, 16),
+        (WITH_MEMORY, RATIOS, 16),
+        (WITH_MEMORY, TWICE, 20),
+        (WITH_MEMORY, MEMORY_RATIOS, 20),
+        ("Throughput went down three-fold.", HIGHER, 16),
+        ("Throughput was three times as low as baseline.", HIGHER, 16),
+        ("吞吐量并不是基线的三倍。", RATIOS, 16),
+        ("Throughput increased three-fold without increasing memory usage.", HIGHER, 20),
+        ("Throughput increased three-fold without any accuracy loss.", HIGHER, 20),
+        ("Throughput increased three-fold, without any accuracy loss.", HIGHER, 20),
+        (THROUGHPUT_PAIR + " Memory usage increased 2x.", HIGHER, 20),
+        ("Throughput did not increase three-fold. " + THROUGHPUT_PAIR, HIGHER, 16),
+        (THROUGHPUT_PAIR, HIGHER, 20),
+        ("On an 8-H100 configuration, reuse takes 5 ms.", HARDWARE, 20),
+        ("Latency increased three-fold. " + THROUGHPUT_PAIR, HIGHER, 20),
+        ("Latency increased three-fold.", HIGHER, 16),
+        ("Throughput increased 2x. " + THROUGHPUT_PAIR, HIGHER, 16),
     ],
     ids=[
         "absent",
@@ -133,6 +175,31 @@ REVERSED = f"{MEMORY}, while {THROUGHPUT.lower()}."
         "reversed-wrong",
         "decreased",
         "negated",
+        "range-kept",
+        "neutral",
+        "model-hours",
+        "gpu-hours",
+        "real-devices",
+        "vendor-crossed",
+        "vendor-time",
+        "vendor-correct",
+        "with-numeric",
+        "with-crossed",
+        "with-throughput",
+        "with-memory",
+        "went-down",
+        "as-low",
+        "negative-cn",
+        "without-memory",
+        "without-loss",
+        "without-comma",
+        "pair-unrelated",
+        "pair-negated",
+        "pair-alone",
+        "hyphenated-count",
+        "same-value-unrelated",
+        "latency-only",
+        "pair-conflict",
     ],
 )
 def test_review4_quantity_exports(native_run, monkeypatch, source, texts, expected):
@@ -163,6 +230,85 @@ def test_review4_quantity_exports(native_run, monkeypatch, source, texts, expect
                 (folder / "report.md").read_text("utf8"),
             ):
                 assert all(text in body for text in texts)
+
+
+@pytest.mark.parametrize(
+    "unit",
+    [
+        "H100-hour",
+        "H100-hours",
+        "H100 GPU-hours",
+        "GPU-hours",
+        "GPU-hr",
+        "NPU-hours",
+        "A100-hours",
+        "卡时",
+        "卡小时",
+        "GPU hours",
+        "H100 GPU-hrs",
+    ],
+)
+def test_device_hours_are_neither_counts_nor_duration(unit):
+    source = f"8 {unit}"
+    for extract in (extract_numbers, gate["_quantity_extract_numbers"]):
+        assert [(n.value, n.unit) for n in extract(source)] == [(8, "device_hours")]
+    for check in (_display_numbers_anchored, gate["_claim_display_numbers_anchored"]):
+        assert check("八卡时", source)
+        assert not check("八张卡", source)
+        assert not check("八小时", source)
+        assert not check("八卡时", "8 GPUs")
+        assert not check("八张 H100", "3 H100 GPUs, " + source)
+        assert check("使用八张卡时", "8 GPUs")
+
+
+@pytest.mark.parametrize(
+    "vendor,model",
+    [
+        ("英伟达", "H100"),
+        ("NVIDIA", "A100"),
+        ("Huawei", "910B"),
+        ("华为", "910C"),
+        ("昇腾", "910B"),
+        ("Ascend", "910B"),
+        ("华为昇腾", "910C"),
+        ("AMD", "MI300X"),
+        ("Intel", "H100"),
+    ],
+)
+def test_device_vendor_forms(vendor, model):
+    for check in (_display_numbers_anchored, gate["_claim_display_numbers_anchored"]):
+        for text in (f"八张{vendor}{model}显卡", f"8 块 {vendor} {model}", f"八颗{vendor} {model}"):
+            assert check(text, f"8 {vendor}{model} GPUs")
+            assert check(text, f"8 {model} GPUs")
+            assert not check(text, f"3 {vendor} {model} GPUs and 8 L40S GPUs")
+            assert not check(text, f"3 {vendor}{model} GPUs, 8 ms")
+        assert not check(f"八张某厂 {model} 显卡", f"3 {model} GPUs, 8 ms")
+
+
+def test_ratio_modifiers_only_affect_their_own_claim():
+    for check in (_display_numbers_anchored, gate["_claim_display_numbers_anchored"]):
+        for comma in ("", ","):
+            source = f"Throughput increased 2x{comma} with 3x memory usage."
+            assert check(TWICE[0], source)
+            assert check(MEMORY_RATIOS[0], source)
+            assert not check(RATIOS[0], source)
+            for side_effect in (
+                "any accuracy loss",
+                "increasing memory usage",
+                "a 3x memory increase",
+            ):
+                source = f"Throughput increased three-fold{comma} without {side_effect}."
+                assert check(HIGHER[0], source)
+                assert not check(MEMORY_RATIOS[0], source)
+        for negative in ("并不是", "并非", "不是", "并未达到"):
+            assert not check(RATIOS[0], f"吞吐量{negative}基线的三倍。")
+            assert check(RATIOS[0], f"吞吐量为基线的三倍，显存{negative}基线的三倍。")
+        assert check(HIGHER[0], "Memory usage increased 2x. " + THROUGHPUT_PAIR)
+        assert not check(HIGHER[0], "Memory usage increased 2x. Latency: 10 ms -> 30 ms.")
+        assert not check(HIGHER[0], "Throughput increased 2x. " + THROUGHPUT_PAIR)
+        assert check(HIGHER[0], "Throughput with 8 GPUs increased three-fold.")
+        assert check(HIGHER[0], "Throughput with caching increased three-fold.")
+        assert not check(HIGHER[0], "Throughput without increasing three-fold. " + THROUGHPUT_PAIR)
 
 
 def test_device_counts_belong_to_the_named_device():
@@ -218,10 +364,12 @@ def test_literal_ratio_conflicts_cannot_fall_back_to_an_unrelated_or_derived_rat
             "Throughput decreased three-fold.",
             DUAL,
             REVERSED,
-            "Latency increased three-fold.",
             "Throughput increased nearly three-fold.",
         ):
             assert not check(HIGHER[0], source + " Throughput: baseline 10 req/s -> 30 req/s.")
+        assert not check(HIGHER[0], "Latency increased three-fold.")
+        assert check(HIGHER[0], "Latency increased three-fold. " + THROUGHPUT_PAIR)
+        assert check(HIGHER[0], THROUGHPUT_PAIR + " Latency increased three-fold.")
         assert check(HIGHER[0], "Throughput: baseline 10 req/s -> 30 req/s.")
         assert check("吞吐量下降三倍", "Throughput decreased three-fold.")
         assert check("内存上升三倍", DUAL)

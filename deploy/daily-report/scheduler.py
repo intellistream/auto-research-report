@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import os
+import posixpath
 import re
 import runpy
 import signal
@@ -1059,15 +1060,43 @@ def candidate_paths(output: Path, day: str) -> dict[str, Any]:
 _EXPORTS = {"report.json", "report.md", "report.docx", "flow.svg", "flow.png", "numbers.json"}
 
 
+def _docx_targets(package, part):
+    """Resolve internal OPC relationships relative to their owning part."""
+    directory, name = posixpath.split(part)
+    rels = posixpath.join(directory, "_rels", name + ".rels")
+    if part and rels not in package.namelist():
+        return
+    ns = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+    root = ET.fromstring(package.read(rels))
+    if root.tag != ns + "Relationships":
+        raise GateError("Invalid report.docx relationships")
+    for rel in root.findall(ns + "Relationship"):
+        if rel.get("TargetMode") == "External":
+            continue
+        target = rel.attrib["Target"].partition("#")[0]
+        path = posixpath.normpath(posixpath.join(directory, target)).lstrip("/")
+        if not target or not package.getinfo(path).file_size:
+            raise GateError("Empty report.docx relationship target")
+        yield rel.attrib["Type"], path
+
+
 def _check_docx(path):
     word = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
     try:
         with ZipFile(path) as package:
             if package.testzip() is not None:
                 raise GateError("Corrupt report.docx package")
-            for part in ("[Content_Types].xml", "_rels/.rels"):
-                ET.fromstring(package.read(part))
-            document = ET.fromstring(package.read("word/document.xml"))
+            ET.fromstring(package.read("[Content_Types].xml"))
+            office = (
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"
+            )
+            main = [target for kind, target in _docx_targets(package, "") if kind == office]
+            if len(main) != 1:
+                raise GateError("Missing or ambiguous report.docx main relationship")
+            document = ET.fromstring(package.read(main[0]))
+            for _, target in _docx_targets(package, main[0]):
+                if target.lower().endswith((".xml", ".rels")):
+                    ET.fromstring(package.read(target))
     except (BadZipFile, EOFError, RuntimeError, zlib.error, ET.ParseError, LookupError) as error:
         raise GateError("Unreadable report.docx package") from error
     body = document.find(word + "body")
@@ -1831,7 +1860,7 @@ class Scheduler:
         try:
             if returncode not in (None, 0):
                 raise GateError(
-                    "Generator returned a nonzero exit code; inspect its retained diagnostics"
+                    f"Generator returned a nonzero exit code ({returncode}); inspect its retained diagnostics"
                 )
             candidate = check_program_output(
                 output,
@@ -1842,13 +1871,9 @@ class Scheduler:
                 allow_internal=True,
             )
         except (OSError, ValueError, KeyError, TypeError) as error:
-            # Only a sealed, readable delivery rejected by the content/proof gate
-            # can be quarantined. A path alone must never suppress recovery.
-            retained = (
-                _retained_exports(output, day)
-                if isinstance(error, GateError) and returncode in (None, 0)
-                else None
-            )
+            # A worker can time out after sealing the export. Check the bytes
+            # independently of the receipt, without granting an acceptance proof.
+            retained = _retained_exports(output, day)
             message = str(error)
             if retained is not None:
                 record["candidate"] = retained

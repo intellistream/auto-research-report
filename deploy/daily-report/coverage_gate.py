@@ -734,7 +734,12 @@ _device_ARCHITECTURE_NAME = re.compile(
 
 
 def _device_accelerator_singular(term):
-    match = re.fullmatch("(?:\\d+[xX])?((?i:GB|[ABHV])\\d{3})s?", term)
+    model = re.fullmatch(
+        f"(?:\\d+[x-])?{_quantity_ACCELERATOR_PREFIX}({_quantity_ACCELERATOR_MODEL})", term, re.I
+    )
+    if model:
+        term = model[1]
+    match = re.fullmatch("((?i:GB|[ABHV])\\d{3})s?", term)
     return match[1] if match else term
 
 
@@ -956,12 +961,16 @@ def _exact_numbers(value):
 _quantity_VALUE = "[+-]?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?"
 _quantity_LATEX_MULTIPLIER = "(?:\\$[ \\t]*)?\\\\+times(?:[ \\t]*\\$)?"
 _quantity_ACCELERATOR_MODEL = "(?:(?:GB|[ABHLV])\\d{2,3}S?|MI\\d{3}[A-Za-z]{0,2}|RTX[ \\t-]*(?:PRO[ \\t-]+)?\\d{4}[A-Za-z]*|910[BC])"
-_quantity_NAMED_ACCELERATOR = f"(?:(?:NVIDIA|AMD|Ascend|昇腾)[ \\t]*)?{_quantity_ACCELERATOR_MODEL}"
+_quantity_ACCELERATOR_PREFIX = (
+    "(?:(?:NVIDIA|英伟达|Huawei|华为|AMD|Intel|英特尔)[ \\t]*)?(?:(?:Ascend|昇腾)[ \\t]*)?"
+)
+_quantity_NAMED_ACCELERATOR = f"{_quantity_ACCELERATOR_PREFIX}{_quantity_ACCELERATOR_MODEL}"
 _quantity_DEVICE_SUFFIX = (
     "(?:显卡|加速卡|卡|设备|GPUs?|NPUs?|TPUs?|devices?|(?:graphics\\s+)?cards?)"
 )
 _quantity_DEVICE_COUNT_UNIT = f"(?:(?:[张块颗枚台个x×][ \\t]*)?(?:local[ \\t]+)?{_quantity_NAMED_ACCELERATOR}(?:[ \\t]*{_quantity_DEVICE_SUFFIX})?|(?:[张块颗枚台个][ \\t]*)?(?:local[ \\t]+)?{_quantity_DEVICE_SUFFIX})"
-_quantity_UNIT = f"tokens?\\s*/\\s*s|toks?\\s*/\\s*s|requests?\\s*/\\s*s|req\\s*/\\s*s|(?:词元|令牌|请求)\\s*/\\s*秒|[kmgt]i?b\\s*/\\s*s|milliseconds?|microseconds?|nanoseconds?|seconds?|secs?|[numμµ]?s|毫秒|微秒|纳秒|秒钟?|minutes?|mins?|hours?|hrs?|h|分钟|小时|钟头|{_quantity_DEVICE_COUNT_UNIT}|[kmgt]i?b|bytes?|%|％|倍|{_quantity_LATEX_MULTIPLIER}|[x×]|qps|rps"
+_quantity_DEVICE_HOUR_UNIT = f"(?:{_quantity_DEVICE_COUNT_UNIT}(?:[ \\t]*[-‐‑–][ \\t]*|[ \\t]+)(?:hours?|hrs?|h)(?![A-Za-z])|(?:{_quantity_NAMED_ACCELERATOR}[ \\t]*)?卡(?:小时|时(?!延|间)))"
+_quantity_UNIT = f"tokens?\\s*/\\s*s|toks?\\s*/\\s*s|requests?\\s*/\\s*s|req\\s*/\\s*s|(?:词元|令牌|请求)\\s*/\\s*秒|[kmgt]i?b\\s*/\\s*s|milliseconds?|microseconds?|nanoseconds?|seconds?|secs?|[numμµ]?s|毫秒|微秒|纳秒|秒钟?|minutes?|mins?|hours?|hrs?|h|分钟|小时|钟头|{_quantity_DEVICE_HOUR_UNIT}|{_quantity_DEVICE_COUNT_UNIT}|[kmgt]i?b|bytes?|%|％|倍|{_quantity_LATEX_MULTIPLIER}|[x×]|qps|rps"
 _quantity_NUMBER = re.compile(
     f"(?<![a-zA-Z0-9_.])(?P<model>{_quantity_NAMED_ACCELERATOR})(?![a-zA-Z0-9_])|(?<![a-zA-Z0-9_.])(?P<value>{_quantity_VALUE})[\\s\\u200b\\u2060]*(?P<unit>{_quantity_UNIT})(?![a-zA-Z0-9_])|(?<![a-zA-Z0-9_.])(?P<bare>{_quantity_VALUE})(?![a-zA-Z0-9_.])",
     re.I,
@@ -1050,6 +1059,8 @@ class _quantity_ExtractedNumber:
 
 
 def _quantity_unit_name(unit):
+    if re.fullmatch(_quantity_DEVICE_HOUR_UNIT, unit, re.I):
+        return "device_hours"
     if re.fullmatch(_quantity_DEVICE_COUNT_UNIT, unit, re.I):
         return "device_count"
     unit = re.sub("\\s+", "", unit).lower()
@@ -1746,6 +1757,7 @@ def _quantity_pairs(text, profile):
                 "%",
                 "x",
                 "device_count",
+                "device_hours",
             }:
                 continue
             if not before.unit and _quantity_metric(prefix, profile) is None:
@@ -1861,6 +1873,22 @@ def _quantity_compatible(left, right):
     return left is None or right is None or left == right
 
 
+def _quantity_pair_supports(number, metric, direction, pair):
+    before, after = (_quantity_canonical(pair.before)[1], _quantity_canonical(pair.after)[1])
+    if not before:
+        return False
+    if number.unit == "%":
+        change = (after - before) / before * 100
+        expected = -change if direction < 0 else change if direction > 0 else abs(change)
+    elif metric in {"latency", "ttft", "tpot", "memory"} or direction < 0:
+        if not after:
+            return False
+        expected = before / after
+    else:
+        expected = after / before
+    return _quantity_rounded(expected, number)
+
+
 def _quantity_number_supported(number, sentence, texts, profile):
     identifier = next(
         (
@@ -1939,22 +1967,7 @@ def _quantity_number_supported(number, sentence, texts, profile):
         for pair in _quantity_pairs(text, profile):
             if not _quantity_compatible(metric, pair.metric):
                 continue
-            before, after = (
-                _quantity_canonical(pair.before)[1],
-                _quantity_canonical(pair.after)[1],
-            )
-            if not before:
-                continue
-            change = (after - before) / before * 100
-            if number.unit == "%":
-                expected = -change if direction < 0 else change if direction > 0 else abs(change)
-            elif metric in {"latency", "ttft", "tpot", "memory"} or direction < 0:
-                if not after:
-                    continue
-                expected = before / after
-            else:
-                expected = after / before
-            if _quantity_rounded(expected, number):
+            if _quantity_pair_supports(number, metric, direction, pair):
                 return True
     return False
 
@@ -2055,11 +2068,11 @@ _claim_DECLINE_PERCENT = re.compile(
     f"(?:下降|降低|减少|缩短|回落|降)(?:了)?\\s*(?:大约|约|近)?\\s*(?P<amount>{_claim_PAIR_VALUE})\\s*[%％]"
 )
 _claim_DEVICE = re.compile(
-    f"(?:(?<![A-Za-z0-9_.-])|(?<=\\d[x-])|(?<=Ascend))(?:{_device_ARCHITECTURE_NAME.pattern}|{_quantity_ACCELERATOR_MODEL})(?:(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_])|(?=[GNT]PUs?(?![A-Za-z0-9_])))",
+    f"(?:(?<![A-Za-z0-9_.-])|(?<=\\d[x-])){_quantity_ACCELERATOR_PREFIX}({_device_ARCHITECTURE_NAME.pattern}|{_quantity_ACCELERATOR_MODEL})(?:(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_])|(?=[GNT]PUs?(?![A-Za-z0-9_]))|(?=-h(?:ours?|rs?)?\\b))",
     re.I,
 )
 _claim_DEVICE_PHRASE = re.compile(
-    f"(?<![A-Za-z0-9_.-]){_quantity_NAMED_ACCELERATOR}(?![A-Za-z0-9_-])|(?<![A-Za-z0-9_.])(?P<count>[+-]?{_claim_PAIR_VALUE})[ \\t]*{_quantity_DEVICE_COUNT_UNIT}(?![A-Za-z0-9_])",
+    f"(?<![A-Za-z0-9_.-]){_quantity_NAMED_ACCELERATOR}(?![A-Za-z0-9_-])|(?<![A-Za-z0-9_.])(?P<count>[+-]?{_claim_PAIR_VALUE})[ \\t]*(?:(?P<hours>{_quantity_DEVICE_HOUR_UNIT})|{_quantity_DEVICE_COUNT_UNIT})(?![A-Za-z0-9_])",
     re.I,
 )
 _claim_DEVICE_COLUMN = f"{_quantity_NAMED_ACCELERATOR}[ \\t]*{_quantity_DEVICE_SUFFIX}"
@@ -2200,7 +2213,7 @@ def _claim_display_quantity_text(text, *, devices=None):
         text,
     )
     text = re.sub(
-        f"(?<![数几上负零〇一二两三四五六七八九十百千万亿点])(?P<sign>负?)(?P<number>[零〇一二两三四五六七八九十百千万亿点]+)\\s*(?P<unit>{_quantity_DEVICE_COUNT_UNIT}|[毫微纳]?秒钟?|分钟|小时|钟头|倍|成|[%％]|台|个|次|词元|令牌|请求|[千兆吉太]字节)",
+        f"(?<![数几上负零〇一二两三四五六七八九十百千万亿点])(?P<sign>负?)(?P<number>[零〇一二两三四五六七八九十百千万亿点]+)\\s*(?P<unit>{_quantity_DEVICE_HOUR_UNIT}|{_quantity_DEVICE_COUNT_UNIT}|[毫微纳]?秒钟?|分钟|小时|钟头|倍|成|[%％]|台|个|次|词元|令牌|请求|[千兆吉太]字节)",
         quantity,
         text,
         flags=re.I,
@@ -2224,12 +2237,13 @@ def _claim_display_quantity_text(text, *, devices=None):
 
     def device_count(match):
         if match["count"] is None:
-            return " "
+            return match[0] if devices is not None else " "
         if devices is not None:
             model = re.search(_quantity_ACCELERATOR_MODEL, match[0], re.I)
             model = _claim_device_key(model[0]) if model else None
-            devices.add((Decimal(match["count"].replace(",", "")), "device_count", model))
-        return match["count"] + " 卡 "
+            unit = "device_hours" if match["hours"] else "device_count"
+            devices.add((Decimal(match["count"].replace(",", "")), unit, model))
+        return match["count"] + (" 卡时 " if match["hours"] else " 卡 ")
 
     text = re.sub(
         f"(?im)^[ \\t]*({_claim_DEVICE_COLUMN})[ \\t]*[:=][ \\t]*(\\d+)[ \\t]*\\r?$",
@@ -2237,6 +2251,8 @@ def _claim_display_quantity_text(text, *, devices=None):
         text,
     )
     text = _claim_DEVICE_PHRASE.sub(device_count, text)
+    if devices is not None:
+        return text
     scales = {
         "千": 1000,
         "万": 10000,
@@ -2322,14 +2338,15 @@ def _claim_display_source_numbers(excerpts):
 
 
 _claim_RATIO_CLAUSE = re.compile(
-    "[。；;，!！?？\\n]|\\.(?!\\d)|,(?!\\d)|\\b(?:while|whereas|but|and)\\b|而|但|同时", re.I
+    "[。；;，!！?？\\n]|\\.(?!\\d)|,(?!\\d)|\\b(?:while|whereas|but|and)\\b|(?=\\bwith(?:out)?\\b)|而|但|同时",
+    re.I,
 )
 _claim_RATIO_RANGE = re.compile(
     f"(?<![\\d.])([+]?{_claim_PAIR_VALUE})\\s*[x×倍]?\\s*(?:[-–—~至到]|to)\\s*([+]?{_claim_PAIR_VALUE})\\s*[x×倍]",
     re.I,
 )
 _claim_RATIO_NEGATED = re.compile(
-    "\\b(?:not|no|never|without|cannot|fail(?:s|ed)?\\s+to)\\b|n['’]t\\b|未|没有|并非|不曾|无法|不能",
+    "\\b(?:not|no|never|without|cannot|fail(?:s|ed)?\\s+to)\\b|n['’]t\\b|未|没有|并非|不是|不曾|无法|不能",
     re.I,
 )
 
@@ -2344,19 +2361,29 @@ class _claim_RatioContext:
 
 
 def _claim_ratio_context(text, number, exact):
-    before = _claim_RATIO_CLAUSE.split(text[: number.start])[-1]
+    parts = _claim_RATIO_CLAUSE.split(text[: number.start])
+    before = parts[-1]
     after = _claim_RATIO_CLAUSE.split(text[number.end :], maxsplit=1)[0]
     clause = before + number.raw + after
     profile = _EvidenceProfile()
     before = re.sub("(?:时延|延迟)目标下", "", before)
     metric = _quantity_metric(before, profile) or _quantity_metric(after, profile)
+    if (
+        not metric
+        and len(parts) > 1
+        and re.match("with(?:out)?\\b", before, re.I)
+        and _quantity_direction(before, None)
+        and (not _quantity_direction(parts[-2], None))
+        and (not any((n.unit == "x" for n in _quantity_extract_numbers(parts[-2]))))
+    ):
+        metric = _quantity_metric(parts[-2], profile)
     if re.search("首(?:字|词元| token )(?:延迟|时延|等待)", clause):
         metric = "ttft"
     elif re.search("每(?:个)?输出词元耗时", clause):
         metric = "tpot"
     direction = _quantity_direction(clause, metric)
     if re.search(
-        "\\b(?:fell|fall\\w*|declin\\w*|slow\\w*|degrad\\w*|shrank|shrink\\w*|smaller)\\b|回落|变慢|下跌",
+        "\\b(?:fell|fall\\w*|declin\\w*|slow\\w*|degrad\\w*|shrank|shrink\\w*|smaller|(?:went|goes?|going)\\s+down|as\\s+low\\s+as)\\b|回落|变慢|下跌|低于",
         clause,
         re.I,
     ):
@@ -2391,6 +2418,20 @@ def _claim_ratio_supported(number, text, source, *, approximate):
         )
     exact = _exact_without_inexact_multipliers(source, numeric=True)
     contexts = [(raw, _claim_ratio_context(source, raw, exact)) for raw in literals]
+    if (
+        wanted.metric
+        and (not wanted.negated)
+        and (not wanted.interval)
+        and all((ctx.metric != wanted.metric for _, ctx in contexts))
+        and any(
+            (
+                pair.metric == wanted.metric
+                and _quantity_pair_supports(number, wanted.metric, wanted.direction, pair)
+                for pair in _quantity_pairs(source, _EvidenceProfile())
+            )
+        )
+    ):
+        return True
     parallel = (
         len(contexts) > 1
         and all((ctx.metric is None for _, ctx in contexts))
@@ -2425,7 +2466,7 @@ def _claim_device_key(model):
 
 
 def _claim_device_keys(text):
-    return {_claim_device_key(match[0]) for match in _claim_DEVICE.finditer(text)}
+    return {_claim_device_key(match[1]) for match in _claim_DEVICE.finditer(text)}
 
 
 def _claim_devices_anchored(text, excerpts):
@@ -2435,7 +2476,13 @@ def _claim_devices_anchored(text, excerpts):
     if not named <= _claim_device_keys(excerpts):
         return False
     required, available = (set(), set())
-    _claim_display_quantity_text(text, devices=required)
+    remaining = _claim_display_quantity_text(text, devices=required)
+    if re.search(
+        f"[\\d零〇一二两三四五六七八九十百千万亿]\\s*[张块颗]\\s*(?!{_quantity_DEVICE_SUFFIX})(?:[A-Za-z]+|[\\u4e00-\\u9fff]{{1,4}})?[ \\t]*{_quantity_NAMED_ACCELERATOR}(?![A-Za-z0-9_])",
+        remaining,
+        re.I,
+    ):
+        return False
     bound = {reading for reading in required if reading[2] is not None}
     if not bound:
         return True
@@ -2492,7 +2539,7 @@ def _claim_display_numbers_anchored(text, excerpts):
     missing = _claim_unanchored_fact_numbers(text, excerpts) & required
     for number in readings:
         dimension = _quantity_canonical(number)[0]
-        measured = dimension in {"time", "device_count", "%", "x"}
+        measured = dimension in {"time", "device_count", "device_hours", "%", "x"}
         check_unit = measured or (
             number.unit and any((raw.value == number.value for raw in reported))
         )
