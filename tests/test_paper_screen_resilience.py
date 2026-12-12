@@ -244,7 +244,6 @@ def test_header_title_cannot_be_taken_from_page_footer(opening, closing):
     [
         f"<article><article>{HECO_HEADER}</article></article>",
         f"<article></article><article>{HECO_HEADER}</article>",
-        f"<div><article>{HECO_HEADER}</article></div>",
     ],
 )
 def test_header_search_cannot_restart_in_nested_or_second_article(header):
@@ -255,12 +254,96 @@ def test_header_search_cannot_restart_in_nested_or_second_article(header):
 
 @pytest.mark.parametrize(
     "opening,closing",
-    [("<article>", "</article>"), ("<main>", "</main>"), ("<main><article>", "</article></main>")],
+    [
+        ("<article>", "</article>"),
+        ("<main>", "</main>"),
+        ("<main><article>", "</article></main>"),
+        ("<div><article>", "</article></div>"),
+    ],
 )
-def test_header_search_keeps_first_direct_content_container(opening, closing):
+def test_header_search_keeps_first_layout_content_container(opening, closing):
     body = document(opening + HECO_HEADER + closing, identifier="2612.16354")
     items, _ = parse(body, HECO_TITLE, identifier="2612.16354")
     assert len(items) == 1 and engine.TEXT in items[0].text
+
+
+def latexml_layout(header, *, with_main=False):
+    return (
+        '<div class="ltx_page_main">'
+        + ("<main>" if with_main else "")
+        + '<div class="ltx_page_content">'
+        + f'<article class="ltx_document">{header}</article></div>'
+        + ("</main>" if with_main else "")
+        + "</div>"
+    )
+
+
+@pytest.mark.parametrize("with_main", [False, True])
+def test_heco_title_in_latexml_layout_with_opening_decorations(with_main):
+    decorations = (
+        "<header><span>arXiv:2612.16354v1</span></header>"
+        '<div class="watermark"><span>Preprint</span></div>'
+    )
+    content = (
+        HECO_HEADER + '<section id="main"><h2>Evaluation</h2><p>' + engine.TEXT + "</p></section>"
+    )
+    body = document(
+        decorations + latexml_layout(content, with_main=with_main),
+        identifier="2612.16354",
+        sections=0,
+    )
+    assert arxiv._document_titles(arxiv._HTML(body.decode()).root) == []
+    items, _ = parse(body, HECO_TITLE, identifier="2612.16354")
+    assert len(items) == 1 and engine.TEXT in items[0].text
+
+
+@pytest.mark.parametrize("tag", ["aside", "section", "figure", "table", "header", "span"])
+def test_first_article_requires_a_pure_layout_ancestor_chain(tag):
+    body = document(f"<{tag}>{latexml_layout(HECO_HEADER)}</{tag}>", identifier="2612.16354")
+    with pytest.raises((arxiv.ArxivError, arxiv.ArxivSourceIntegrityError)):
+        parse(body, HECO_TITLE, identifier="2612.16354")
+
+
+@pytest.mark.parametrize(
+    "attrs",
+    [
+        'class="ltx_abstract"',
+        'role="doc-abstract"',
+        'class="ltx_page_footer"',
+        'class="ltx_table"',
+        'class="ltx_tabular"',
+        'class="ltx_figure"',
+        'class="ltx_section"',
+        'class="ltx_subsection"',
+        'class="ltx_subsubsection"',
+        'role="heading"',
+        'role="table"',
+        'role="figure"',
+    ],
+)
+def test_semantic_div_is_not_an_article_layout_wrapper(attrs):
+    body = document(f"<div {attrs}>{latexml_layout(HECO_HEADER)}</div>", identifier="2612.16354")
+    with pytest.raises((arxiv.ArxivError, arxiv.ArxivSourceIntegrityError)):
+        parse(body, HECO_TITLE, identifier="2612.16354")
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "<h2>Introduction</h2>",
+        "<table><tr><td>Results</td></tr></table>",
+        "<p>Abstract: Opening prose.</p>",
+        "<span></span>" * 257,
+        "<header>" + '<div class="watermark"><span></span></div>' * 128 + "</header>",
+        "<p>Another paper title before the layout.</p>",
+        "<article></article>",
+        "<div><article></article></div>",
+    ],
+)
+def test_latexml_layout_cannot_reset_earlier_boundaries_budget_or_blocks(prefix):
+    body = document(prefix + latexml_layout(HECO_HEADER), identifier="2612.16354")
+    with pytest.raises((arxiv.ArxivError, arxiv.ArxivSourceIntegrityError)):
+        parse(body, HECO_TITLE, identifier="2612.16354")
 
 
 def test_header_search_without_body_skips_noncontent_subtrees():

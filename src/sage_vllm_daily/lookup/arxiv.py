@@ -866,15 +866,25 @@ def _document_titles(root, *, include_header=False):
                     "doc-footer",
                     "page-footer",
                     "document-footer",
+                    "ltx_section",
+                    "ltx_subsection",
+                    "ltx_subsubsection",
+                    "ltx_table",
+                    "ltx_tabular",
+                    "ltx_figure",
+                    "heading",
+                    "table",
+                    "figure",
                 }
             ):
                 break
             if node.tag == "article":
                 parent = node.parent
-                if article_seen or not (
-                    parent is scope
-                    or (parent is not None and parent.tag == "main" and parent.parent is scope)
-                ):
+                # Ancestors already passed the unified stopping rule during
+                # this scan; only div/main layout wrappers may connect to scope.
+                while parent is not None and parent is not scope and parent.tag in {"div", "main"}:
+                    parent = parent.parent
+                if article_seen or parent is not scope:
                     break
                 article_seen = True
             stack.append((node, True))
