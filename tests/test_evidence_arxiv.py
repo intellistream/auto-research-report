@@ -266,13 +266,16 @@ def test_missing_html_is_explicit_status_never_empty_or_pdf_fetch(reader_factory
     assert len(requests) == 1 and "/pdf/" not in requests[0][1].url.path
 
 
-def test_existing_html_without_matches_can_be_empty(reader_factory):
+def test_default_heading_miss_preserves_available_sections(reader_factory):
     reader, _, _ = reader_factory(
         lambda _: httpx.Response(
             200, text='<section id="S1"><h2>Introduction</h2><p>Text</p></section>'
         )
     )
-    assert reader.paper_sections(PAPER, 2) == []
+    sections = reader.paper_sections(PAPER, 2)
+    assert len(sections) == 1 and sections[0].text == "Introduction Text"
+    assert not is_unavailable(sections[0])
+    assert reader.paper_sections(PAPER, 2, want=("missing",)) == []
     assert reader.paper_tables(PAPER, 2) == []
     assert reader.search_in_paper(PAPER, 2, "missing") == []
 

@@ -152,6 +152,25 @@ def _fulltext_title(value):
     return " ".join(value.split())
 
 
+def _fulltext_title_matches(title, rendered, *, contained=False):
+    """Identity-only typography tolerance; never normalize evidence or quotes."""
+    expected, actual = (_fulltext_title(value).casefold() for value in (title, rendered))
+    if not expected:
+        return False
+    if expected == actual or (contained and expected in actual):
+        return True
+
+    # A whole long title may lose subtitle punctuation/word boundaries in HTML.
+    # Keep mathematical symbols and require equality, not a short keyword hit.
+    def compact(value):
+        return re.sub(r"[\s:;,.!?'\"’“”\-–—‐‑]+", "", value)
+
+    key = compact(expected)
+    if len(key) < 24 or len(expected.split()) < 3:
+        return False
+    return key in compact(actual) if contained else key == compact(actual)
+
+
 def read_source_supplement(card, source_root, source_files, source_spec):
     """Replay whole fixed-version HTML sections or PDF pages without HTTP/models.
 

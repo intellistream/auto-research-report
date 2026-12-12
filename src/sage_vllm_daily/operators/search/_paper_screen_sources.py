@@ -5,7 +5,7 @@ import json
 import os
 import tempfile
 import time
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
 from sage_vllm_daily.contracts.paper_screening import (
@@ -88,14 +88,11 @@ def _supplement(card, specifications, directory, source_supplement_reader):
     return output
 
 
-def _lookup(subject, directory, title_normalizer):
-    """Reuse the released arXiv client and parser, archiving the actual bounded reads."""
-    from sage_vllm_daily.lookup import arxiv
-
+def _lookup(subject, directory, title_normalizer, abstract=None):
+    """Normal screening and recovery share the same bounded HTML/PDF acquisition."""
     if title_normalizer is None:
         raise ValueError("paper_screen_title_normalizer_required")
 
-    cid = paper_identity(subject)
     snapshot_path = directory / "lookup-source.json"
     if snapshot_path.exists():
         reference = {
@@ -109,68 +106,18 @@ def _lookup(subject, directory, title_normalizer):
             source_snapshot_replay=make_source_snapshot_replay(title_normalizer=title_normalizer),
         )
         return [reference], {"http_requests": 0, "cached_source": True}
-    directory.mkdir(parents=True, exist_ok=True)
-
-    class ArchiveClient(arxiv.ArxivClient):
-        def __init__(self):
-            super().__init__()
-            self.documents = []
-
-        def _get(self, url, **kwargs):
-            started = datetime.now(timezone.utc).isoformat()
-            body = super()._get(url, **kwargs)
-            if body is not None and kwargs.get("html"):
-                checksum = sha(body)
-                path = directory / (checksum + ".html")
-                if not path.exists():
-                    with path.open("xb") as stream:
-                        stream.write(body)
-                acquisition = {
-                    "requested_url": url,
-                    "final_url": url,
-                    "http_status": 200,
-                    "redirects": [],
-                    "error": None,
-                    "versioned_id": subject["arxiv_id"] + subject["version"],
-                    "body_file": path.name,
-                    "body_sha256": checksum,
-                    "body_bytes": len(body),
-                    "started_at_utc": started,
-                    "finished_at_utc": datetime.now(timezone.utc).isoformat(),
-                }
-                self.documents.append(
-                    {
-                        "raw_ref": {"path": str(path.resolve()), "sha256": checksum},
-                        "format": "html",
-                        "acquisition": acquisition,
-                    }
-                )
-            return body
-
-    with ArchiveClient() as client:
-        items = client.paper_sections(subject["arxiv_id"], subject["version"])
-        items = [item for item in items if not arxiv.is_unavailable(item) and item.text.strip()]
-        if not items:
-            return [], {"http_requests": client.requests_used, "source_unavailable": True}
-        # Version declarations are checked by ArxivClient._html. Independently
-        # bind the actual fulltext title to the archived candidate as well.
-        visible = " ".join(
-            arxiv._text(root) for root in client._html_cache.values() if root is not None
-        )
-        if title_normalizer(subject["title"]) not in title_normalizer(visible):
-            raise ValueError("paper_screen_fulltext_title_mismatch")
-        snapshot = {
-            "schema_version": "paper-screen-source-snapshot/1",
-            "card_id": cid,
-            "title": subject["title"],
-            "runtime_extraction_verified": True,
-            "items": [item.model_dump(mode="json") for item in items],
-            "documents": client.documents,
-            "parser": "lookup.arxiv.ArxivClient.paper_sections",
-            "http_requests": client.requests_used,
-        }
-        reference = write(snapshot_path, snapshot)
-        return [reference], {"http_requests": client.requests_used, "bytes": client.bytes_used}
+    candidate = {
+        **subject,
+        "sources": {"abstract": abstract} if abstract else {},
+        "source_order": ["abstract"] if abstract else [],
+        "source_kinds": {"abstract": "abstract"} if abstract else {},
+        "source_proof_refs": [],
+        "omitted_source_ids": [],
+    }
+    refreshed, _ = refresh_fixed_version_sources(
+        candidate, directory=directory, deadline=time.monotonic() + 120
+    )
+    return refreshed["source_proof_refs"], refreshed["material_usage"]
 
 
 def candidates(
@@ -237,14 +184,24 @@ def candidates(
         if mode == "normal" and not proofs and not off_domain:
             try:
                 proofs, material_usage = _lookup(
-                    event, state_root / "sources" / digest([cid, event["title"]]), title_normalizer
+                    event,
+                    state_root / "sources" / digest([cid, event["title"]]),
+                    title_normalizer,
+                    next((text for sid, text in source.items() if kinds[sid] == "abstract"), None),
                 )
-            except arxiv_error_types() as error:
-                material_error = type(error).__name__
+                material_error = material_usage.get("error_code")
+            except Exception as error:
+                from sage_vllm_daily.lookup.arxiv import source_error_code
+
+                material_error = source_error_code(error)
+                material_usage = {
+                    **getattr(error, "material_usage", material_usage),
+                    "error_code": material_error,
+                }
         for reference in proofs:
             more, more_kinds = _verified_source_snapshot(
                 reference,
-                event,
+                {**event, "sources": source, "source_order": list(source), "source_kinds": kinds},
                 None,
                 source_snapshot_replay=make_source_snapshot_replay(
                     source_supplement_reader=source_supplement_reader,
@@ -293,14 +250,6 @@ def candidates(
     return result, packet
 
 
-def arxiv_error_types():
-    import httpx
-
-    from sage_vllm_daily.lookup.arxiv import ArxivError
-
-    return (ArxivError, ValueError, OSError, httpx.HTTPError)
-
-
 def refresh_fixed_version_sources(
     candidate,
     *,
@@ -337,8 +286,10 @@ def refresh_fixed_version_sources(
                 candidate["title"],
                 deadline=deadline,
                 max_requests=max_source_requests,
+                abstract=_candidate_abstract(candidate),
+                screening_identity=True,
             )
-        except arxiv.ArxivSourceIntegrityError as error:
+        except Exception as error:
             if not hasattr(error, "acquired"):
                 raise
             acquired, integrity_error = error.acquired, error
@@ -372,16 +323,29 @@ def refresh_fixed_version_sources(
                         "parser": document["parser"],
                     }
                 )
-        if integrity_error is not None:
-            raise integrity_error
         material_usage = {
             "http_requests": requests,
+            "bytes": sum(r["received_bytes"] for r in acquired["receipts"]),
+            "http_statuses": [r["http_status"] for r in acquired["receipts"]],
             "acquisition_ref": receipts,
             "acquisition_documents": acquisition_documents,
         }
+        if integrity_error is not None:
+            integrity_error.material_usage = {
+                **material_usage,
+                "error_code": arxiv.source_error_code(integrity_error),
+            }
+            raise integrity_error
         if not acquired["items"]:
             result = copy.deepcopy(candidate)
+            material_usage.update(
+                source_unavailable=True,
+                error_code=acquired["receipts"][-1]["error"]
+                if acquired["receipts"]
+                else "source_acquisition_failed",
+            )
             result["material_usage"] = material_usage
+            result["material_error"] = material_usage["error_code"]
             return result, {"new_http_requests": requests, "source_unavailable": True}
         snapshot = {
             "schema_version": "paper-screen-source-snapshot/1",
@@ -390,12 +354,12 @@ def refresh_fixed_version_sources(
             "title": candidate["title"],
             "runtime_extraction_verified": True,
             "parser": "fixed-version-full-inventory/1",
+            "identity_parser": arxiv.SCREEN_IDENTITY_PARSER,
             "documents": documents,
             "items": [item.model_dump(mode="json") for item in acquired["items"]],
         }
         generation = digest(snapshot)
         proof = write(directory / f"fixed-source-{generation}.json", snapshot)
-        _verified_source_snapshot(proof, candidate, None, source_snapshot_replay=replay)
         old_bodies = {
             d["acquisition"]["requested_url"]: d["acquisition"]["body_sha256"]
             for ref in references
@@ -407,10 +371,18 @@ def refresh_fixed_version_sources(
             for d in documents
         ):
             write(directory / f"source-drift-{generation}.json", {"old": references, "new": proof})
-            raise ValueError("paper_screen_source_drift: source drift")
+            error = ValueError("paper_screen_source_drift: source drift")
+            error.material_usage = material_usage
+            raise error
     if requests == 0:
         material_usage = {"http_requests": 0, "cached_source": True}
-    more, kinds = _verified_source_snapshot(proof, candidate, None, source_snapshot_replay=replay)
+    try:
+        more, kinds = _verified_source_snapshot(
+            proof, candidate, None, source_snapshot_replay=replay
+        )
+    except Exception as error:
+        error.material_usage = material_usage
+        raise
     result = copy.deepcopy(candidate)
     # Preserve the original abstract and previously bound units in their original order.
     sources = {sid: candidate["sources"][sid] for sid in candidate["source_order"]}
@@ -439,6 +411,17 @@ def refresh_fixed_version_sources(
         material_usage=material_usage,
     )
     return result, {"new_http_requests": requests, "cached_source": requests == 0}
+
+
+def _candidate_abstract(candidate):
+    return next(
+        (
+            candidate["sources"][sid]
+            for sid in candidate.get("source_order", [])
+            if candidate["source_kinds"][sid] == "abstract"
+        ),
+        None,
+    )
 
 
 def validate_refreshed_candidate(original, candidate, *, data_root=None, source_snapshot_replay):
@@ -547,6 +530,7 @@ def make_source_snapshot_replay(
             [
                 snapshot,
                 {k: candidate[k] for k in ("arxiv_id", "version", "title")},
+                _candidate_abstract(candidate),
                 [(sha(d["body"]), sha(d.get("http_receipts", b""))) for d in documents],
             ]
         )
@@ -557,6 +541,8 @@ def make_source_snapshot_replay(
             if snapshot.get("source_version") != candidate["version"] or len(documents) != 1:
                 raise ValueError("paper_screen_snapshot_version")
             document = documents[0]
+            if snapshot.get("identity_parser") not in {None, arxiv.SCREEN_IDENTITY_PARSER}:
+                raise ValueError("paper_screen_snapshot_parser_changed")
             receipts = json.loads(document["http_receipts"])
             if not isinstance(receipts, list) or receipts.count(document["acquisition"]) != 1:
                 raise ValueError("paper_screen_snapshot_receipt_changed")
@@ -577,6 +563,8 @@ def make_source_snapshot_replay(
                 title=candidate["title"],
                 format=document["format"],
                 deadline=deadline if deadline is not None else time.monotonic() + 25,
+                abstract=_candidate_abstract(candidate),
+                screening_identity=snapshot.get("identity_parser") == arxiv.SCREEN_IDENTITY_PARSER,
             )
             if (
                 parser != document["parser"]

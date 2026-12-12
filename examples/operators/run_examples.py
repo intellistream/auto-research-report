@@ -557,11 +557,14 @@ def paper_high_value_screen():
         source_calls.append(str(request.url))
         return httpx.Response(200, content=page)
 
-    def offline_arxiv(self):
+    def offline_arxiv(self, **kwargs):
         client = httpx.Client(transport=httpx.MockTransport(public_html), trust_env=False)
         clients.append(client)
         client_init(
-            self, client=client, pacer=arxiv.RequestPacer(clock=lambda: 0.0, sleep=lambda _: None)
+            self,
+            **{key: value for key, value in kwargs.items() if key not in {"client", "pacer"}},
+            client=client,
+            pacer=arxiv.RequestPacer(clock=lambda: 0.0, sleep=lambda _: None),
         )
 
     class Source(BatchFunction):

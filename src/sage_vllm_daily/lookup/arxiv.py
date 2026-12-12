@@ -43,6 +43,30 @@ from sage_vllm_daily.schemas import EvidenceItem
 
 ALLOWED_DOMAINS = ("export.arxiv.org", "arxiv.org")
 DEFAULT_WANT = ("method", "experiment", "evaluation", "limitation")
+_NONBODY_HEADINGS = {
+    "abstract",
+    "acknowledgment",
+    "acknowledgments",
+    "acknowledgement",
+    "acknowledgements",
+    "references",
+    "bibliography",
+}
+_NONBODY_MARKERS = {
+    "ltx_abstract",
+    "ltx_bibliography",
+    "ltx_acknowledgment",
+    "ltx_acknowledgments",
+    "ltx_acknowledgement",
+    "ltx_acknowledgements",
+    "doc-abstract",
+    "doc-bibliography",
+    "doc-biblioentry",
+    "doc-acknowledgment",
+    "doc-acknowledgments",
+    "doc-acknowledgement",
+    "doc-acknowledgements",
+}
 _ID = re.compile(r"(?P<base>(?:\d{4}\.\d{4,5}|[a-z][a-z.-]*/\d{7}))(?P<v>v[1-9]\d*)?\Z")
 _ATOM = "{http://www.w3.org/2005/Atom}"
 _ALIASES = {
@@ -66,6 +90,7 @@ class ArxivSourceIntegrityError(ValueError):
 
 
 FIXED_HTML_PARSER = "lookup.arxiv._HTML/_sections/_tables/1"
+SCREEN_IDENTITY_PARSER = "paper-screen-layout/1"
 
 
 def bounded_pdf_pages(
@@ -149,8 +174,41 @@ def _topic_pdf_title_matches(lines, title, normalize, base, suffix):
     return False
 
 
+def _html_abstract_identity(root, abstract):
+    """Bind a titleless document using one long, unique archived abstract."""
+
+    def normalize(text):
+        return " ".join(text.casefold().split())
+
+    expected = normalize(abstract or "")
+    words = re.findall(r"\w+", expected)
+    if len(expected) < 160 or len(words) < 24 or len(set(words)) < 16:
+        return False
+    abstracts = [
+        _text(node)
+        for node in root.walk()
+        if "ltx_abstract" in (node.attrs.get("class") or "").split()
+        or node.attrs.get("role") == "doc-abstract"
+    ]
+    visible = normalize(_text(root))
+    if visible.count(expected) == 1:
+        return True
+    if abstracts:
+        raise ArxivSourceIntegrityError("paper_screen_fulltext_abstract_mismatch")
+    return False
+
+
 def parse_fixed_version_source(
-    body, *, arxiv_id, version, title, format, deadline, title_normalizer=None
+    body,
+    *,
+    arxiv_id,
+    version,
+    title,
+    format,
+    deadline,
+    title_normalizer=None,
+    abstract=None,
+    screening_identity=False,
 ):
     """Replay all readable sections/tables or physical pages, never the network."""
     base, suffix = _identity(arxiv_id, version)
@@ -165,20 +223,41 @@ def parse_fixed_version_source(
         try:
             root = _HTML(body.decode("utf-8")).root
             visible = _text(root)
-            units = [("arxiv_section", loc, text) for loc, text in _sections(root, url, ())]
-            units += [("arxiv_table", loc, text) for loc, text in _tables(root, url)]
+            units = [
+                ("arxiv_section", loc, text)
+                for loc, text in _sections(
+                    root,
+                    url,
+                    (),
+                    include_abstract=not screening_identity,
+                    exclude_nonbody=screening_identity,
+                )
+            ]
+            units += [
+                ("arxiv_table", loc, text)
+                for loc, text in _tables(root, url, exclude_nonbody=screening_identity)
+            ]
         except (UnicodeError, RecursionError):
             raise ArxivError("invalid_html") from None
         parser = {"parser": FIXED_HTML_PARSER, "parser_version": "1"}
         headings = [_text(node) for node in root.walk() if node.tag == "h1"]
-        title_candidates = _document_titles(root) if title_normalizer is not None else []
+        title_candidates = _document_titles(root)
         # Head metadata can be copied onto an unrelated page. A body document
         # heading is required, including for the topic typography policy.
         declared = re.findall(r"arXiv:\s*(" + re.escape(base) + r"v[1-9]\d*)", visible)
         if declared and set(declared) != {base + suffix}:
             raise ArxivSourceIntegrityError("paper_screen_source_version")
-        if not any(text.strip() for _, _, text in units):
+        if not screening_identity and not any(text.strip() for _, _, text in units):
             return [], parser
+        if screening_identity:
+            first_section = next((node for node in root.walk() if node.tag == "section"), None)
+            first_text = _text(first_section) if first_section is not None else ""
+            header = visible.split(first_text, 1)[0] if first_text else visible
+            identities = re.findall(
+                r"arXiv:\s*((?:\d{4}\.\d{4,5}|[a-z][a-z.-]*/\d{7})v[1-9]\d*)", header
+            )
+            if identities and set(identities) != {base + suffix}:
+                raise ArxivSourceIntegrityError("paper_screen_source_version")
     else:
         if title_normalizer is None:
             visible, pages, parser = bounded_pdf_pages(body, deadline=deadline)
@@ -188,14 +267,31 @@ def parse_fixed_version_source(
             )
         units = [("arxiv_section", url + "#" + fragment, text) for fragment, text in pages.items()]
     stamps = re.findall(r"arXiv:\s*(" + re.escape(base) + r"v[1-9]\d*)", visible)
-    if not stamps or set(stamps) != {base + suffix}:
+    abstract_identity = (
+        format == "html"
+        and screening_identity
+        and title_normalizer is None
+        and not title_candidates
+        and _html_abstract_identity(root, abstract)
+    )
+    if stamps and set(stamps) != {base + suffix}:
+        raise ArxivSourceIntegrityError("paper_screen_source_version")
+    if (
+        format == "html"
+        and screening_identity
+        and title_normalizer is None
+        and not title_candidates
+        and not abstract_identity
+    ):
+        raise ArxivError("html_title_unavailable")
+    if not stamps and not abstract_identity:
         raise ArxivSourceIntegrityError("paper_screen_source_version")
     # The title's rendered spacing is an identity check, never citation normalization.
-    from sage_vllm_daily.orchestration.source_review import _fulltext_title
+    from sage_vllm_daily.orchestration.source_review import _fulltext_title, _fulltext_title_matches
 
     metadata_title = parser.get("metadata_title", "").strip()
-    if title_normalizer is None:
-        # The released 892e176b identity policy stays exact for shared readers.
+    if title_normalizer is None and not screening_identity:
+        # Keep the frozen shared-reader behavior; screening explicitly opts in.
         mismatch = (
             format == "html"
             and not any(_fulltext_title(title) == _fulltext_title(heading) for heading in headings)
@@ -204,6 +300,18 @@ def parse_fixed_version_source(
             and (
                 _fulltext_title(title) not in _fulltext_title(visible)
                 or (metadata_title and _fulltext_title(metadata_title) != _fulltext_title(title))
+            )
+        )
+    elif title_normalizer is None:
+        mismatch = (
+            format == "html"
+            and not abstract_identity
+            and not any(_fulltext_title_matches(title, heading) for _, heading in title_candidates)
+        ) or (
+            format == "pdf"
+            and (
+                not _fulltext_title_matches(title, visible, contained=True)
+                or (metadata_title and not _fulltext_title_matches(title, metadata_title))
             )
         )
     else:
@@ -260,6 +368,8 @@ def fetch_fixed_version_sources(
     client=None,
     pacer=None,
     title_normalizer=None,
+    abstract=None,
+    screening_identity=False,
 ):
     """Acquire exact-version HTML, then PDF, retaining real receipts for every send."""
     base, suffix = _identity(arxiv_id, version)
@@ -347,7 +457,9 @@ def fetch_fixed_version_sources(
                 except httpx.HTTPError:
                     receipt["error"] = "transport_error"
                 except ArxivBudgetExceeded as error:
-                    receipt["error"] = str(error)
+                    receipt["error"] = source_error_code(error)
+                except Exception:
+                    receipt["error"] = "source_acquisition_failed"
                 finally:
                     body = b"".join(chunks)
                     receipt.update(
@@ -376,6 +488,8 @@ def fetch_fixed_version_sources(
                             title=title,
                             format=format,
                             deadline=deadline,
+                            **({"abstract": abstract} if abstract is not None else {}),
+                            **({"screening_identity": True} if screening_identity else {}),
                             **(
                                 {"title_normalizer": title_normalizer}
                                 if title_normalizer is not None
@@ -393,7 +507,7 @@ def fetch_fixed_version_sources(
                             }
                         receipt["error"] = "no_usable_body"
                     except ArxivSourceIntegrityError as error:
-                        receipt["error"] = str(error)
+                        receipt["error"] = source_error_code(error)
                         if getattr(error, "title_diagnostics", None) is not None:
                             receipt["titleDiagnostics"] = error.title_diagnostics
                         error.acquired = {
@@ -404,7 +518,17 @@ def fetch_fixed_version_sources(
                         }
                         raise
                     except ArxivError as error:
-                        receipt["error"] = str(error)
+                        receipt["error"] = source_error_code(error)
+                    except Exception:
+                        receipt["error"] = "source_parse_failed"
+                        error = ArxivError("source_parse_failed")
+                        error.acquired = {
+                            "items": [],
+                            "documents": documents,
+                            "receipts": receipts,
+                            "http_requests": reader.requests_used,
+                        }
+                        raise error from None
                     break
                 if receipt["error"] not in {
                     "transport_error",
@@ -421,6 +545,36 @@ def fetch_fixed_version_sources(
         "receipts": receipts,
         "http_requests": len(receipts),
     }
+
+
+def source_error_code(error):
+    """Only controlled diagnostic codes may cross the acquisition boundary."""
+    code = str(error)
+    if code in {
+        "paper_screen_source_version",
+        "paper_screen_source_redirect",
+        "paper_screen_fulltext_title_mismatch",
+        "paper_screen_fulltext_abstract_mismatch",
+        "html_title_unavailable",
+        "invalid_html",
+        "no_usable_body",
+        "source_parse_failed",
+        "pdf_parser_failed",
+        "pdf_budget",
+        "pdf_output_budget",
+        "parser_timeout",
+        "source_parse_budget",
+        "byte_budget",
+        "elapsed_budget",
+        "retry_wait_budget",
+        "transport_error",
+    } or re.fullmatch(r"http_[1-5]\d{2}", code):
+        return code
+    if code.startswith("pdf_parser_failed:"):
+        return "pdf_parser_failed"
+    if code.startswith("paper_screen_source_drift:"):
+        return "paper_screen_source_drift"
+    return "source_acquisition_failed"
 
 
 @dataclass(frozen=True)
@@ -644,7 +798,9 @@ def _document_titles(root):
     return candidates
 
 
-def _text(node: _Node, *, skip_sections=False, skip_tables=False) -> str:
+def _text(node: _Node, *, skip_sections=False, skip_tables=False, skip_nonbody=False) -> str:
+    if skip_nonbody and _nonbody_node(node):
+        return ""
     parts = []
     for child in node.children:
         if isinstance(child, str):
@@ -655,7 +811,12 @@ def _text(node: _Node, *, skip_sections=False, skip_tables=False) -> str:
             or skip_tables
             and (_table_grid(child) or "ltx_table" in (child.attrs.get("class") or "").split())
         ):
-            value = _text(child, skip_sections=skip_sections, skip_tables=skip_tables)
+            value = _text(
+                child,
+                skip_sections=skip_sections,
+                skip_tables=skip_tables,
+                skip_nonbody=skip_nonbody,
+            )
             if "ltx_tag" in (child.attrs.get("class") or "").split():
                 value += " "
             # Inline tags must not introduce spaces inside words or math symbols.
@@ -687,9 +848,50 @@ def _heading(section: _Node) -> str:
     )
 
 
-def _sections(root: _Node, url: str, want: tuple[str, ...]):
+def _nonbody_node(node):
+    """Recognize explicit back matter, without keyword-matching ordinary prose."""
+    markers = set(
+        ((node.attrs.get("class") or "") + " " + (node.attrs.get("role") or "")).casefold().split()
+    )
+    if markers & _NONBODY_MARKERS:
+        return True
+    if node.tag != "section":
+        return False
+    title = next(
+        (
+            part
+            for part in node.walk()
+            if re.fullmatch(r"h[1-6]", part.tag)
+            and next((parent for parent in part.ancestors() if parent.tag == "section"), None)
+            is node
+        ),
+        None,
+    )
+    heading = " ".join(_text(title).casefold().split()) if title is not None else ""
+    heading = re.sub(r"^(?:\d+(?:\.\d+)*|[ivxlcdm]+|[a-z])(?:[.)]\s*|\s+)", "", heading)
+    return heading.strip(" .:") in _NONBODY_HEADINGS
+
+
+def _in_nonbody(node):
+    return any(_nonbody_node(part) for part in (node, *node.ancestors()))
+
+
+def _sections(
+    root: _Node, url: str, want: tuple[str, ...], *, include_abstract=True, exclude_nonbody=False
+):
     for node in root.walk():
         if node.tag != "section" or not _heading(node):
+            continue
+        if exclude_nonbody and _in_nonbody(node):
+            continue
+        if not include_abstract and (
+            _heading(node).casefold() == "abstract"
+            or any(
+                "ltx_abstract" in (part.attrs.get("class") or "").split()
+                or part.attrs.get("role") == "doc-abstract"
+                for part in (node, *node.ancestors())
+            )
+        ):
             continue
         headings = [_heading(n) for n in (node, *node.ancestors()) if n.tag == "section"]
         if want and not any(
@@ -698,7 +900,7 @@ def _sections(root: _Node, url: str, want: tuple[str, ...]):
             for title in headings
         ):
             continue
-        content = _text(node, skip_sections=True, skip_tables=True)
+        content = _text(node, skip_sections=True, skip_tables=True, skip_nonbody=exclude_nonbody)
         if content:
             anchor = node.attrs.get("id")
             # Without a real id, cite the fixed document plus its heading in text.
@@ -711,11 +913,13 @@ def _table_grid(node: _Node) -> bool:
     )
 
 
-def _tables(root: _Node, url: str):
+def _tables(root: _Node, url: str, *, exclude_nonbody=False):
     seen = {}
     containers = set()
     for node in root.walk():
         if not _table_grid(node) or any(_table_grid(a) for a in node.ancestors()):
+            continue
+        if exclude_nonbody and _in_nonbody(node):
             continue
         container = next(
             (a for a in node.ancestors() if "ltx_table" in (a.attrs.get("class") or "").split()),
@@ -729,7 +933,7 @@ def _tables(root: _Node, url: str):
             continue
         containers.add(id(container))
         captions = [n for n in container.walk() if n.tag in {"caption", "figcaption"}]
-        caption = " ".join(_text(n) for n in captions)
+        caption = " ".join(_text(n, skip_nonbody=exclude_nonbody) for n in captions)
         anchor = container.attrs.get("id") or node.attrs.get("id") or ""
         number = re.search(r"\bTable\s+([A-Z](?:\.)?\d+|\d+)\b", caption, re.I) or re.search(
             r"(?:^|\.)T(\d+)$", anchor
@@ -763,7 +967,7 @@ def _tables(root: _Node, url: str):
                     and {"ltx_td", "ltx_th"} & set((cell.attrs.get("class") or "").split())
                 ):
                     continue
-                value = _text(cell)
+                value = _text(cell, skip_nonbody=exclude_nonbody)
                 spans = [
                     f"{k}={cell.attrs[k]}"
                     for k in ("rowspan", "colspan")
@@ -1018,6 +1222,10 @@ class ArxivClient:
             return self._unavailable(url, "arxiv_section", retrieved_round)
         sections = list(_sections(root, url, tuple(want)))
         if tuple(want) == DEFAULT_WANT:
+            if not sections:
+                sections = list(
+                    _sections(root, url, (), include_abstract=False, exclude_nonbody=True)
+                )
             # A long algorithm section must not use the caller's evidence budget
             # before we reach the measured results and their testing conditions.
             measured = {

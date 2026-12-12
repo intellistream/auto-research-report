@@ -686,6 +686,22 @@ def _validate_journal(reference, fingerprint, base, bound=None, *, candidate=Non
                 call.get("error_code") != "paper_selection_exclude_uncertain",
                 "journal_reply_invalid",
             )
+            if (
+                call.get("error_code") == "paper_selection_insufficient_material"
+                and rebuilt.get("domain_relevant") is False
+                and rebuilt["support"] == "insufficient"
+            ):
+                # Preserve the sealed failure from the old unconditional body gate.
+                # Replaying history must not silently promote a pending decision.
+                _require(
+                    not context.get("substantive_sources")
+                    or not any(
+                        context["source_kinds"][citation["source_id"]] in {"section", "table"}
+                        for citation in rebuilt["citations"]
+                    ),
+                    "journal_reply_invalid",
+                )
+                continue
             expected_decision = rebuilt
             rebuilt_from_reply = True
     recorded = journal["decision"]
@@ -1041,7 +1057,7 @@ def validate_decision(decision, candidate, *, policy_sha256=POLICY_SHA256):
                 or decision["support"] == "insufficient",
                 "exclude_axes",
             )
-    if decision["support"] == "insufficient":
+    if decision["support"] == "insufficient" and domain is not False:
         _require(status == "exclude", "insufficient_status")
         _require(
             substantive_citation and candidate.get("substantive_sources") is True,
