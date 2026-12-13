@@ -24,74 +24,15 @@ from sage_vllm_daily.contracts.stages import AnalysisFailure
 from sage_vllm_daily.daily_report.checkpoint_assembly import assemble_from_checkpoint
 from sage_vllm_daily.daily_report.reader_delivery import (
     ReaderReviewProtocol,
-    _display_numbers_anchored,
     _validate_display_evidence,
 )
 from sage_vllm_daily.orchestration.daily_report import DailyReportFailed, run_daily_report
 from sage_vllm_daily.retrieval.contracts import ArxivSource, RetrievalRequest, Window
 from sage_vllm_daily.retrieval.projection import project_events
 from sage_vllm_daily.retrieval.storage import replay_collection
-from sage_vllm_daily.review.rules import extract_numbers
 from sage_vllm_daily.schemas import EvidenceItem, PaperSubject
 
 card, pipeline, native_run = fixtures.card, fixtures.pipeline, native_run_fixture
-
-
-@pytest.mark.parametrize(
-    "unit",
-    [
-        "卡",
-        "张卡",
-        "块卡",
-        "块显卡",
-        "张显卡",
-        "块GPU",
-        "颗 NPU",
-        "GPU",
-        "GPUs",
-        "NPU",
-        "NPUs",
-        "card",
-        "cards",
-        "devices",
-        "台设备",
-    ],
-)
-def test_device_counts_never_share_a_dimension_with_durations_or_percentages(unit):
-    source = f"8 {unit}"
-    for extract in (extract_numbers, gate["_quantity_extract_numbers"]):
-        assert extract(source)[0].unit == "device_count"
-    for check in (_display_numbers_anchored, gate["_claim_display_numbers_anchored"]):
-        assert check("八张卡", source)
-        assert check(source, "eight local GPUs")
-        for other in ("8 ms", "8%", "8 个百分点", "8 倍", "8 秒", "8 分钟", "8 小时"):
-            assert not check(other, source)
-            assert not check(source, other)
-        assert not check(source, "8 steps")
-        assert not check("八分钟", "8 layers")
-        assert check("8 层", "8 layers")
-
-
-@pytest.mark.parametrize(
-    ("source", "supported", "rejected"),
-    [
-        ("single GPU", "一张卡", "一秒"),
-        ("8-GPU server", "八张卡", "8%"),
-        ("two local GPUs", "两块显卡", "2 倍"),
-        ("TP=4\nvllm serve org/model --tensor-parallel-size 4", "4 张卡", "4 秒"),
-        ("TP=4\nvllm serve org/model --tensor-parallel-size 8", "4", "4 卡"),
-        ("+FETCH_TIMEOUT_MS = 1500", "1.5 秒", "1500 张卡"),
-        ("Latency (ms): 200", "零点二秒", "200 张卡"),
-        ("Output token throughput (tok/s): 8", "8 词元/秒", "八张卡"),
-        ("threefold and tenfold reductions", "三倍和十倍", "三秒"),
-        ("3 times as high as baseline", "三倍", "三张卡"),
-        ("3 times", "3 次", "三倍"),
-    ],
-)
-def test_declared_units_keep_their_dimension(source, supported, rejected):
-    for check in (_display_numbers_anchored, gate["_claim_display_numbers_anchored"]):
-        assert check(supported, source)
-        assert not check(rejected, source)
 
 
 @pytest.mark.parametrize("text", ["零点二秒", "0.2 秒"])

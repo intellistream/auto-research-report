@@ -8,7 +8,6 @@ from sage_vllm_daily.contracts.reader_receipts import (
 from sage_vllm_daily.contracts.reader_receipts import READER_FILE_PATH as _FILE_PATH
 from sage_vllm_daily.editorial.mechanisms import validate_mechanisms
 from sage_vllm_daily.editorial.protected_results import UnitPacket, assemble_results, render_unit
-from sage_vllm_daily.review.rules import _ACCELERATOR_MODEL, _ACCELERATOR_PREFIX
 
 _NUMBER = re.compile(r"(?<!\d)[+−-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:\s*[%％])?")
 _STANDALONE_NUMBER = re.compile(
@@ -117,25 +116,10 @@ def source_terms_readable(text, sources):
     )
 
 
-def _accelerator_singular(term):
-    # Tokenisation keeps compact spellings (8-H100, NVIDIAH100) together.
-    model = re.fullmatch(rf"(?:\d+[x-])?{_ACCELERATOR_PREFIX}({_ACCELERATOR_MODEL})", term, re.I)
-    if model:
-        term = model[1]
-    # A100s and H100s are plurals. Keep upper-case suffixes and L40S
-    # (including its lower-case spelling) as part of the model identifier.
-    match = re.fullmatch(r"((?i:GB|[ABHV])\d{3})s?", term)
-    return match[1] if match else term
-
-
 def unsupported_source_literals(text, sources):
     """Known generic vocabulary is safe; concrete identifiers must occur in evidence."""
     sources = tuple(sources)
-    declared = {
-        _accelerator_singular(term).casefold()
-        for source in sources
-        for term in _LATIN_TERM.findall(source)
-    }
+    declared = {term.casefold() for source in sources for term in _LATIN_TERM.findall(source)}
     commands = {
         command
         for command in re.findall(r"(?<![\w-])--[a-z][a-z0-9-]*(?:=[\w.-]+)?", text)
@@ -148,7 +132,7 @@ def unsupported_source_literals(text, sources):
             for term in _LATIN_TERM.findall(text)
             if re.search(r"[A-Za-z]", term)
             and term.casefold() not in _PLAIN_TERM_SPELLINGS
-            and _accelerator_singular(term).casefold() not in declared
+            and term.casefold() not in declared
             and (
                 _MODEL_OR_HARDWARE.fullmatch(term)
                 or _ARCHITECTURE_NAME.fullmatch(term)

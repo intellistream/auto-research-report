@@ -1064,10 +1064,14 @@ def _docx_targets(package, part):
     """Resolve internal OPC relationships relative to their owning part."""
     directory, name = posixpath.split(part)
     rels = posixpath.join(directory, "_rels", name + ".rels")
-    if part and rels not in package.namelist():
-        return
+    try:
+        data = package.read(rels)
+    except KeyError:
+        if part:
+            return  # A leaf part need not have its own relationships.
+        raise
     ns = "{http://schemas.openxmlformats.org/package/2006/relationships}"
-    root = ET.fromstring(package.read(rels))
+    root = ET.fromstring(data)
     if root.tag != ns + "Relationships":
         raise GateError("Invalid report.docx relationships")
     for rel in root.findall(ns + "Relationship"):
@@ -1080,23 +1084,54 @@ def _docx_targets(package, part):
         yield rel.attrib["Type"], path
 
 
+def _check_word_type(package, main):
+    ns = "{http://schemas.openxmlformats.org/package/2006/content-types}"
+    types = ET.fromstring(package.read("[Content_Types].xml"))
+    if types.tag != ns + "Types":
+        raise GateError("Invalid report.docx content types")
+    # A part-specific declaration takes precedence over the extension default.
+    matches = [
+        item for item in types.findall(ns + "Override") if item.get("PartName") == "/" + main
+    ]
+    if not matches:
+        extension = posixpath.splitext(main)[1][1:].lower()
+        matches = [
+            item
+            for item in types.findall(ns + "Default")
+            if item.get("Extension", "").lower() == extension
+        ]
+    if len(matches) != 1 or matches[0].get("ContentType") not in {
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml",
+    }:
+        raise GateError("Invalid report.docx main content type")
+
+
 def _check_docx(path):
     word = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
     try:
         with ZipFile(path) as package:
             if package.testzip() is not None:
                 raise GateError("Corrupt report.docx package")
-            ET.fromstring(package.read("[Content_Types].xml"))
             office = (
                 "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"
             )
-            main = [target for kind, target in _docx_targets(package, "") if kind == office]
+            roots = list(_docx_targets(package, ""))
+            main = [target for kind, target in roots if kind == office]
             if len(main) != 1:
                 raise GateError("Missing or ambiguous report.docx main relationship")
+            _check_word_type(package, main[0])
             document = ET.fromstring(package.read(main[0]))
-            for _, target in _docx_targets(package, main[0]):
-                if target.lower().endswith((".xml", ".rels")):
+            pending = [target for _, target in roots]
+            visited = set()
+            while pending:
+                target = pending.pop()
+                if target in visited:
+                    continue
+                visited.add(target)
+                if target != main[0] and target.lower().endswith((".xml", ".rels")):
                     ET.fromstring(package.read(target))
+                pending.extend(child for _, child in _docx_targets(package, target))
     except (BadZipFile, EOFError, RuntimeError, zlib.error, ET.ParseError, LookupError) as error:
         raise GateError("Unreadable report.docx package") from error
     body = document.find(word + "body")
@@ -1423,7 +1458,11 @@ class Scheduler:
         attempt.update(finished_at=finished_at, exit_receipt="missing")
 
     def _finish_candidate(self, record, candidate, *, finished_at, missing_exit=False):
-        partial = candidate.get("delivery_state") == "partial_draft"
+        partial = candidate.get("delivery_state") in {"partial_draft", "internal_partial"}
+        if partial:
+            # Internal checks can inspect coverage, but a held draft carries no approval proof.
+            candidate = candidate.copy()
+            candidate.pop("candidate_coverage_proof", None)
         record.update(
             candidate=candidate,
             status="review_blocked" if partial else "review_ready",

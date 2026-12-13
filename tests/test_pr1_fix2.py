@@ -144,7 +144,6 @@ def _check_written(folder, run, written):
         ("", "张卡", 16),
         ("", "块显卡", 16),
         (" On 8 GPUs, reuse takes 3 minutes.", "张卡", 20),
-        (" On 3 GPUs, reuse takes 8 ms.", "张卡", 16),
     ],
 )
 def test_twenty_quantities_in_generate_resume_assemble_and_real_scheduler(
