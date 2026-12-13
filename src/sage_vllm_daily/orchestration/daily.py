@@ -723,7 +723,10 @@ def run_pipeline(
             manifest_path = destination / "manifest.json"
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             manifest.update(
-                daily_report_path="daily-report", daily_report_status=daily_manifest["status"]
+                daily_report_path="daily-report",
+                daily_report_status=daily_manifest["status"],
+                daily_report_delivery_result=daily_manifest.get("delivery_result"),
+                publication_ready=False,
             )
             manifest_path.write_text(
                 json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"

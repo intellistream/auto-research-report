@@ -187,6 +187,17 @@ def test_direct_paper_reader_requires_approval_and_verified_prose(
         assert "reader_evidence_unanchored_number" in json.dumps(saved["review_checklist"])
         assert generator.order == ["plan"]
         assert not (output / "report.docx").exists()
+    elif approved and verified and relation_verdict == "contradicted":
+        with pytest.raises(DailyReportFailed, match="reader_projection"):
+            run()
+        saved = json.loads((output / "manifest.json").read_bytes())
+        assert saved["error_code"] == "report_completion_below_minimum"
+        assert saved["written_cards"] == 0 and saved["expected_cards"] == 1
+        assert saved["artifact_valid"] is saved["publication_ready"] is False
+        assert not (output / "report.docx").exists()
+        reviews = json.loads((output / "reader-delivery.json").read_bytes())
+        assert reviews[paper.card_id]["receipt"]["paper_relations"]["status"] == "needs_revision"
+        assert generator.order == ["plan", "draft", "audit", "relations"]
     elif approved and verified and relation_verdict != "supported":
         run()
         saved = json.loads((output / "manifest.json").read_bytes())

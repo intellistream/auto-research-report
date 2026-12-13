@@ -740,10 +740,32 @@ def run_resolve_command(args):
             else type(error).__name__
         )
         print(f"Paper screen recovery rejected: {code}.", file=sys.stderr)
+        print(
+            json.dumps(
+                {
+                    "schema_version": "paper-screen-resolution/1",
+                    "artifact_valid": False,
+                    "state": "preflight_rejected",
+                    "sealed": False,
+                    "publication_ready": False,
+                }
+            )
+        )
         return 2
     print(
         json.dumps(
-            {"selection": str(path), "sha256": sha(path.read_bytes()), "status": audit["status"]}
+            {
+                "selection": str(path),
+                "sha256": sha(path.read_bytes()),
+                "status": audit["status"],
+                "schema_version": "paper-screen-resolution/1",
+                "artifact_valid": True,
+                "sealed": True,
+                "state": "sealed_pending" if audit["pending_card_ids"] else "sealed_complete",
+                "pending_card_ids": audit["pending_card_ids"],
+                "review_required": True,
+                "publication_ready": False,
+            }
         )
     )
     return 0 if audit["status"] == "complete" else 2

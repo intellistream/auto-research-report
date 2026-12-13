@@ -22,7 +22,8 @@ _LATEX_MULTIPLIER = r"(?:\$[ \t]*)?\\+times(?:[ \t]*\$)?"
 _UNIT = (
     r"tokens?\s*/\s*s|toks?\s*/\s*s|requests?\s*/\s*s|req\s*/\s*s|"
     r"(?:词元|令牌|请求)\s*/\s*秒|"
-    r"[kmgt]i?b\s*/\s*s|[numμµ]?s|毫秒|微秒|纳秒|秒|"
+    r"[kmgt]i?b\s*/\s*s|milliseconds?|microseconds?|nanoseconds?|seconds?|secs?|[numμµ]?s|毫秒|微秒|纳秒|秒钟?|"
+    r"minutes?|mins?|hours?|hrs?|h|分钟|小时|钟头|"
     rf"[kmgt]i?b|bytes?|%|％|倍|{_LATEX_MULTIPLIER}|[x×]|qps|rps"
 )
 _NUMBER = re.compile(
@@ -43,6 +44,27 @@ _ALIASES = {
     "毫秒": "ms",
     "纳秒": "ns",
     "秒": "s",
+    "秒钟": "s",
+    "second": "s",
+    "seconds": "s",
+    "sec": "s",
+    "secs": "s",
+    "millisecond": "ms",
+    "milliseconds": "ms",
+    "microsecond": "us",
+    "microseconds": "us",
+    "nanosecond": "ns",
+    "nanoseconds": "ns",
+    "minute": "min",
+    "minutes": "min",
+    "mins": "min",
+    "分钟": "min",
+    "hour": "h",
+    "hours": "h",
+    "hr": "h",
+    "hrs": "h",
+    "小时": "h",
+    "钟头": "h",
     "％": "%",
     "倍": "x",
     "×": "x",
@@ -64,6 +86,8 @@ _SCALES = {
     "us": ("time", Decimal("1e-6")),
     "ms": ("time", Decimal("1e-3")),
     "s": ("time", Decimal(1)),
+    "min": ("time", Decimal(60)),
+    "h": ("time", Decimal(3600)),
 }
 for _index, _prefix in enumerate(("", "k", "m", "g", "t")):
     _SCALES[_prefix + "b"] = ("bytes", Decimal(1000) ** _index)
@@ -959,7 +983,9 @@ def _number_supported(
             change = (after - before) / before * 100
             if number.unit == "%":
                 expected = -change if direction < 0 else change if direction > 0 else abs(change)
-            elif metric in {"latency", "ttft", "tpot", "memory"} or direction < 0:
+            elif direction < 0 or (
+                not direction and metric in {"latency", "ttft", "tpot", "memory"}
+            ):
                 if not after:
                     continue
                 expected = before / after

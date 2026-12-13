@@ -237,9 +237,8 @@ def put(path, value):
     return gate._sha(raw)
 
 
-def file_fixture(tmp_path):
-    bundle, _, cards, report, deliveries = paper_fixture(tmp_path)
-    request = bundle.request.model_copy(
+def collect_mixed_archive(tmp_path, request, rows, archive):
+    request = request.model_copy(
         update={
             "sources": [
                 GitHubSource(
@@ -247,7 +246,7 @@ def file_fixture(tmp_path):
                     discovery_scope="merged",
                     selected_records=[],
                 ),
-                *bundle.request.sources,
+                *request.sources,
             ]
         }
     )
@@ -258,9 +257,10 @@ def file_fixture(tmp_path):
             return httpx.Response(
                 200, json={"total_count": 0, "incomplete_results": False, "items": []}
             )
-        return httpx.Response(
-            200, content=listing([item()]) if "/catchup/" in req.url.path else abstract(item())
-        )
+        if "/catchup/" in req.url.path:
+            return httpx.Response(200, content=listing(rows))
+        row = next(row for row in rows if row["identifier"] in req.url.path)
+        return httpx.Response(200, content=abstract(row))
 
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         bundle = collect_sources(
@@ -274,8 +274,13 @@ def file_fixture(tmp_path):
             ledger=BudgetLedger(request.budget, clock=lambda: 0.0, sleep=lambda _: None),
         )
     assert bundle.status == "complete"
-    archive = tmp_path / "archive"
     save_collection(bundle, staging, archive)
+
+
+def file_fixture(tmp_path):
+    bundle, _, cards, report, deliveries = paper_fixture(tmp_path)
+    archive = tmp_path / "archive"
+    collect_mixed_archive(tmp_path, bundle.request, [item()], archive)
     report_dir, day_root = tmp_path / "report", tmp_path / "day"
     manifest_raw = (archive / "manifest.json").read_bytes()
     ledger = json.loads((archive / "candidate-ledger.json").read_bytes())

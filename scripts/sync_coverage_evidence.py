@@ -16,6 +16,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 BEGIN = "# BEGIN NATIVE EVIDENCE MIRROR (scripts/sync_coverage_evidence.py)"
 END = "# END NATIVE EVIDENCE MIRROR"
+COVERAGE_BEGIN = "# BEGIN NATIVE COVERAGE MIRROR (scripts/sync_coverage_evidence.py)"
+COVERAGE_END = "# END NATIVE COVERAGE MIRROR"
 MODULES = {
     "device": "daily_report/prose.py",
     "exact": "agents/research.py",
@@ -26,6 +28,7 @@ IMPORTS = {
     ("claim", "_numbers"): ("exact", "_numbers"),
     ("claim", "extract_numbers"): ("quantity", "extract_numbers"),
     ("claim", "_rounded"): ("quantity", "_rounded"),
+    ("claim", "_canonical"): ("quantity", "_canonical"),
     ("claim", "_number_supported"): ("quantity", "_number_supported"),
     ("claim", "_ARCHITECTURE_NAME"): ("device", "_ARCHITECTURE_NAME"),
 }
@@ -162,9 +165,70 @@ def main():
     if not begin or not end or BEGIN in rest or END in after:
         raise ValueError("Missing or duplicate evidence mirror markers")
     source = mirrored_evidence_source()
+    contract = ast.parse(
+        (ROOT / "src/sage_vllm_daily/contracts/paper_screening.py").read_text("utf-8")
+    )
+    names = {
+        "COVERAGE_VERSION",
+        "completion_readiness",
+        "selection_readiness",
+        "disposition_table",
+        "delivery_result",
+    }
+    coverage = (
+        ast.unparse(
+            ast.Module(
+                body=[
+                    node
+                    for node in contract.body
+                    if getattr(node, "name", None) in names
+                    or isinstance(node, ast.Assign)
+                    and any(getattr(target, "id", None) in names for target in node.targets)
+                ],
+                type_ignores=[],
+            )
+        )
+        + "\n"
+    )
+    coverage_before, marker, tail = after.partition(COVERAGE_BEGIN)
+    for filename in ("reader_sources.py", "reader_receipts.py", "paper_failures.py"):
+        selection_contract = ast.parse(
+            (ROOT / "src/sage_vllm_daily/contracts" / filename).read_text("utf-8")
+        )
+        coverage += (
+            ast.unparse(
+                ast.Module(
+                    body=[
+                        node
+                        for node in selection_contract.body
+                        if isinstance(node, (ast.Assign, ast.FunctionDef))
+                    ],
+                    type_ignores=[],
+                )
+            )
+            + "\n"
+        )
+    existing_coverage, end_marker, coverage_after = tail.partition(COVERAGE_END)
+    if not marker or not end_marker:
+        raise ValueError("Missing coverage mirror markers")
     if args.write:
-        path.write_text(before + BEGIN + "\n" + source + END + after, encoding="utf-8")
-    elif ast.dump(ast.parse(existing)) != ast.dump(ast.parse(source)):
+        path.write_text(
+            before
+            + BEGIN
+            + "\n"
+            + source
+            + END
+            + coverage_before
+            + COVERAGE_BEGIN
+            + "\n"
+            + coverage
+            + COVERAGE_END
+            + coverage_after,
+            encoding="utf-8",
+        )
+    elif ast.dump(ast.parse(existing)) != ast.dump(ast.parse(source)) or ast.dump(
+        ast.parse(existing_coverage)
+    ) != ast.dump(ast.parse(coverage)):
         raise SystemExit(
             "Evidence mirror drift: run python scripts/sync_coverage_evidence.py --write"
         )

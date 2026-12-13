@@ -31,25 +31,32 @@ def _require(condition, message):
 
 def completion_ready(decided, total):
     try:
-        minimum = float(os.environ.get("SAGE_DAILY_MIN_COMPLETION_RATIO", "0.85"))
+        return completion_readiness(decided, total)["can_continue"]
     except ValueError:
-        raise CoverageError("Invalid completion minimum") from None
-    _require(math.isfinite(minimum) and 0 < minimum <= 1, "Invalid completion minimum")
-    _require(
-        type(decided) is int and type(total) is int and 0 <= decided <= total,
-        "Invalid completion counts",
-    )
-    return total > 0 and decided / total >= minimum
+        raise CoverageError("Invalid completion configuration or counts") from None
 
 
 def selection_ready(audit):
-    total = len(audit["eligible_card_ids"])
-    ready = completion_ready(total - len(audit["pending_card_ids"]), total)
-    return ready if total else True
+    return selection_readiness(audit)["can_continue"]
 
 
-def reviewable_draft(manifest):
+def reviewable_draft(manifest, *, allow_internal=False):
     """A sealed, honest review checklist permits delivery, never automatic publishing."""
+    result = manifest.get("delivery_result")
+    if result is not None:
+        try:
+            expected_result = delivery_result(
+                manifest["disposition_table"],
+            )
+        except (KeyError, TypeError, ValueError):
+            return False
+        if (
+            result != expected_result
+            or result["state"]
+            not in ({"reviewable", "partial_draft"} if allow_internal else {"reviewable"})
+            or not result["artifact_valid"]
+        ):
+            return False
     readiness = manifest.get("automation_readiness", {})
     checklist = manifest.get("review_checklist", [])
     publication = manifest.get("publication_decision", {})
@@ -105,12 +112,17 @@ def reviewable_draft(manifest):
         )
         and manifest.get("publication_ready") is False
         and manifest.get("review_status") == "needs_review"
-        and completion_ready(readiness.get("decided", 0), readiness.get("total", 0))
+        and (
+            completion_ready(readiness.get("decided", 0), readiness.get("total", 0))
+            or allow_internal
+            and result is not None
+            and result["artifact_valid"]
+        )
     )
 
 
-def _pending_review(manifest, *identities):
-    return reviewable_draft(manifest) and any(
+def _pending_review(manifest, *identities, allow_internal=False):
+    return reviewable_draft(manifest, allow_internal=allow_internal) and any(
         row["card_id"] in identities for row in manifest["review_checklist"]
     )
 
@@ -227,7 +239,15 @@ def _citations(citations, identity, ledger_row, raw_by_id, source_responses):
 
 
 def validate_candidate_coverage(
-    manifest, report_ids, outcomes, collection, ledger, plan, *, source_responses=None
+    manifest,
+    report_ids,
+    outcomes,
+    collection,
+    ledger,
+    plan,
+    *,
+    source_responses=None,
+    allow_internal=False,
 ):
     """Pure reconciliation; source_responses maps raw response IDs to verified JSON."""
     source_responses = source_responses or {}
@@ -288,7 +308,8 @@ def validate_candidate_coverage(
     }
     excluded = set(outcome_ids) - included - pending
     _require(
-        not pending or reviewable_draft(manifest), "Pending candidates lack a reviewable draft"
+        not pending or reviewable_draft(manifest, allow_internal=allow_internal),
+        "Pending candidates lack a reviewable draft",
     )
     records = collection.get("records", [])
     record_ids = [row["record_id"] for row in records]
@@ -302,7 +323,7 @@ def validate_candidate_coverage(
     _require(
         (
             included <= actual <= included | pending
-            if reviewable_draft(manifest)
+            if reviewable_draft(manifest, allow_internal=allow_internal)
             else actual == included
         )
         and included | pending
@@ -364,7 +385,9 @@ def validate_candidate_coverage(
             )
             if identity in pending:
                 _require(
-                    _pending_review(manifest, identity, candidate.get("event_id")),
+                    _pending_review(
+                        manifest, identity, candidate.get("event_id"), allow_internal=allow_internal
+                    ),
                     "Pending candidate is absent from the review checklist",
                 )
             continue
@@ -422,7 +445,10 @@ def validate_candidate_coverage(
     )
     _require(
         type(manifest.get("pending_cards")) is int
-        and (manifest["pending_cards"] == 0 or reviewable_draft(manifest)),
+        and (
+            manifest["pending_cards"] == 0
+            or reviewable_draft(manifest, allow_internal=allow_internal)
+        ),
         "Pending cards remain",
     )
     return {
@@ -495,7 +521,9 @@ def _announcement_abstract_locator(collection, record, source, start):
     versioned_id = metadata["identifier"] + metadata["version"]
     locator = "https://arxiv.org/abs/" + versioned_id
     _require(
-        metadata.get("announcement_date") == day and metadata["version"] == "v1",
+        metadata.get("announcement_date") == day
+        and metadata["version"] == "v1"
+        and metadata.get("atom_id") in (None, locator),
         "Paper announcement date or first version differs from the report day",
     )
     events = [
@@ -663,7 +691,11 @@ def _paper_sources(card, record, *, abstract_locator=None):
         has_archived_abstract,
         "Paper card has no matching archived abstract: " + card["event"]["subject_id"],
     )
-    return sources
+    selected = select_paper_reader_blocks(
+        card["evidence_items"], metadata["identifier"], metadata["version"]
+    )
+    _require(bool(selected["sources"]), "Paper reader has no complete source block within budget")
+    return selected["sources"]
 
 
 def _reader_hash(value):
@@ -898,7 +930,7 @@ def _exact_numbers(value):
 
 _quantity_VALUE = "[+-]?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?"
 _quantity_LATEX_MULTIPLIER = "(?:\\$[ \\t]*)?\\\\+times(?:[ \\t]*\\$)?"
-_quantity_UNIT = f"tokens?\\s*/\\s*s|toks?\\s*/\\s*s|requests?\\s*/\\s*s|req\\s*/\\s*s|(?:词元|令牌|请求)\\s*/\\s*秒|[kmgt]i?b\\s*/\\s*s|[numμµ]?s|毫秒|微秒|纳秒|秒|[kmgt]i?b|bytes?|%|％|倍|{_quantity_LATEX_MULTIPLIER}|[x×]|qps|rps"
+_quantity_UNIT = f"tokens?\\s*/\\s*s|toks?\\s*/\\s*s|requests?\\s*/\\s*s|req\\s*/\\s*s|(?:词元|令牌|请求)\\s*/\\s*秒|[kmgt]i?b\\s*/\\s*s|milliseconds?|microseconds?|nanoseconds?|seconds?|secs?|[numμµ]?s|毫秒|微秒|纳秒|秒钟?|minutes?|mins?|hours?|hrs?|h|分钟|小时|钟头|[kmgt]i?b|bytes?|%|％|倍|{_quantity_LATEX_MULTIPLIER}|[x×]|qps|rps"
 _quantity_NUMBER = re.compile(
     f"(?<![a-zA-Z0-9_.])(?P<value>{_quantity_VALUE})[\\s\\u200b\\u2060]*(?P<unit>{_quantity_UNIT})(?![a-zA-Z0-9_])|(?<![a-zA-Z0-9_.])(?P<bare>{_quantity_VALUE})(?![a-zA-Z0-9_.])",
     re.I,
@@ -915,6 +947,27 @@ _quantity_ALIASES = {
     "毫秒": "ms",
     "纳秒": "ns",
     "秒": "s",
+    "秒钟": "s",
+    "second": "s",
+    "seconds": "s",
+    "sec": "s",
+    "secs": "s",
+    "millisecond": "ms",
+    "milliseconds": "ms",
+    "microsecond": "us",
+    "microseconds": "us",
+    "nanosecond": "ns",
+    "nanoseconds": "ns",
+    "minute": "min",
+    "minutes": "min",
+    "mins": "min",
+    "分钟": "min",
+    "hour": "h",
+    "hours": "h",
+    "hr": "h",
+    "hrs": "h",
+    "小时": "h",
+    "钟头": "h",
     "％": "%",
     "倍": "x",
     "×": "x",
@@ -936,6 +989,8 @@ _quantity_SCALES = {
     "us": ("time", Decimal("1e-6")),
     "ms": ("time", Decimal("1e-3")),
     "s": ("time", Decimal(1)),
+    "min": ("time", Decimal(60)),
+    "h": ("time", Decimal(3600)),
 }
 for _index, _prefix in enumerate(("", "k", "m", "g", "t")):
     _quantity_SCALES[_prefix + "b"] = ("bytes", Decimal(1000) ** _index)
@@ -1857,7 +1912,9 @@ def _quantity_number_supported(number, sentence, texts, profile):
             change = (after - before) / before * 100
             if number.unit == "%":
                 expected = -change if direction < 0 else change if direction > 0 else abs(change)
-            elif metric in {"latency", "ttft", "tpot", "memory"} or direction < 0:
+            elif direction < 0 or (
+                not direction and metric in {"latency", "ttft", "tpot", "memory"}
+            ):
                 if not after:
                     continue
                 expected = before / after
@@ -2002,6 +2059,93 @@ def _claim_byte_quantities(text):
 
 
 def _claim_display_quantity_text(text):
+    text = re.sub(
+        "第\\s*[零〇一二两三四五六七八九十百\\d]+\\s*(?:章|节|步|项|条|段|次|轮|个|行)", "", text
+    )
+    digits = dict(zip("零〇一二两三四五六七八九", "001223456789", strict=True))
+
+    def chinese(number):
+        whole, point, fraction = number.partition("点")
+        scale = 1
+        if point and fraction and (fraction[-1] in "千万亿"):
+            scale = {"千": 1000, "万": 10000, "亿": 100000000}[fraction[-1]]
+            fraction = fraction[:-1]
+        if point and (not fraction or any((char not in digits for char in fraction))):
+            return None
+        last_unit = max(
+            (index for index, char in enumerate(whole) if char in "十百千万亿"), default=-1
+        )
+        if (
+            last_unit >= 0
+            and whole[last_unit] != "十"
+            and whole[last_unit + 1 :]
+            and ("零" not in whole[last_unit + 1 :])
+            and ("〇" not in whole[last_unit + 1 :])
+        ):
+            return None
+        if all((char in digits for char in whole)):
+            value = "".join((digits[char] for char in whole))
+        else:
+            total = section = current = 0
+            for char in whole:
+                if char in digits:
+                    current = int(digits[char])
+                elif char in "十百千":
+                    section += (current or 1) * {"十": 10, "百": 100, "千": 1000}[char]
+                    current = 0
+                else:
+                    group_scale = {"万": 10000, "亿": 100000000}[char]
+                    section += current
+                    total = (
+                        (total + section) * group_scale
+                        if char == "亿"
+                        else total + section * group_scale
+                    )
+                    section = current = 0
+            value = str(total + section + current)
+        value += "." + "".join((digits[char] for char in fraction)) if point else ""
+        return format(Decimal(value) * scale, "f")
+
+    def quantity(match):
+        number, unit = (match["number"], match["unit"])
+        suffix = text[match.end() :]
+        if number in {"千", "万", "亿"} and re.search(
+            "\\d[\\d,.eE+-]*\\s*$", text[: match.start()]
+        ):
+            return match[0]
+        if (
+            unit in {"个", "次", "台", "卡"}
+            and number == "一"
+            or (unit == "次" and re.match("提交|启动|(?:时间|空间|计算)?复杂度", suffix))
+            or (unit == "个" and suffix.startswith("批次"))
+        ):
+            return match[0]
+        value = chinese(number)
+        if value is None:
+            return match[0]
+        if unit == "成":
+            value, unit = (format(Decimal(value) * 10, "f"), "%")
+        if re.fullmatch("(?:[张块颗枚台个]\\s*)?(?:显卡|加速卡|GPUs?|NPUs?|卡)", unit, re.I):
+            unit = "卡"
+        return ("-" if match["sign"] else "") + value + unit
+
+    text = re.sub(
+        "百分之([零〇一二两三四五六七八九十百千万亿点]+)",
+        lambda match: chinese(match[1]) + "%" if chinese(match[1]) is not None else match[0],
+        text,
+    )
+    text = re.sub(
+        "([一二两三四五六七八九十])成([零〇一二两三四五六七八九])",
+        lambda match: format(Decimal(chinese(match[1])) * 10 + Decimal(chinese(match[2])), "f")
+        + "%",
+        text,
+    )
+    text = re.sub(
+        "(?<![数几上负零〇一二两三四五六七八九十百千万亿点])(?P<sign>负?)(?P<number>[零〇一二两三四五六七八九十百千万亿点]+)\\s*(?P<unit>(?:[张块颗枚台个]\\s*)?(?:显卡|加速卡|GPUs?|NPUs?|卡)|[毫微纳]?秒钟?|分钟|小时|钟头|倍|成|[%％]|台|个|次|词元|令牌|请求|[千兆吉太]字节)",
+        quantity,
+        text,
+        flags=re.I,
+    )
     text = re.sub("(?<=[A-Za-z0-9_])(?<!\\de)(?<!\\dE)-(?=\\d)", " ", text)
     text = re.sub("\\bboth\\b", "two", text, flags=re.I)
     scales = {
@@ -2039,11 +2183,60 @@ def _claim_display_quantity_text(text):
     )
 
 
+def _claim_display_quantity_matches(number, raw, *, decline=False, approximate=False):
+    """Compare units and precision before rejecting any competing source quantity."""
+    value = raw.value
+    source_quantum = Decimal(10) ** (-raw.decimal_places)
+    target_quantum = Decimal(10) ** (-number.decimal_places)
+    if number.unit and raw.unit:
+        dimension, base = _quantity_canonical(raw)
+        target_dimension, _ = _quantity_canonical(number)
+        if dimension != target_dimension:
+            return False
+        scale = _quantity_canonical(replace(number, value=Decimal(1)))[1]
+        value = base / scale
+        source_quantum *= _quantity_canonical(replace(raw, value=Decimal(1)))[1] / scale
+    if decline and number.value > 0:
+        value = abs(value)
+    return value == number.value or (
+        source_quantum < target_quantum
+        and (number.decimal_places > 0 or approximate)
+        and _quantity_rounded(value, number)
+    )
+
+
 def _claim_display_numbers_anchored(text, excerpts):
     text, excerpts = (_claim_display_quantity_text(text), _claim_display_quantity_text(excerpts))
     if _claim_byte_quantities(text) - _claim_byte_quantities(excerpts):
         return False
     readings = _quantity_extract_numbers(text)
+    reported = _quantity_extract_numbers(excerpts)
+    for number in readings:
+        same_values = [raw for raw in reported if raw.value == number.value]
+        clause = re.split("[。；;\\n]", text[: number.start])[-1]
+        decline = bool(re.search("下降|降低|减少|缩短|回落|降|少|差", clause))
+        approximate = bool(re.search("(?:约|大约|近)\\s*$", clause))
+        if (
+            number.unit
+            and same_values
+            and (
+                not any(
+                    (
+                        _claim_display_quantity_matches(
+                            number, raw, decline=decline, approximate=approximate
+                        )
+                        for raw in reported
+                    )
+                )
+            )
+            and (
+                not (
+                    number.unit in {"%", "x"}
+                    and _quantity_number_supported(number, text, [excerpts], _EvidenceProfile())
+                )
+            )
+        ):
+            return False
     required = set().union(*(_exact_numbers(n.raw) for n in readings))
     required.update(
         (
@@ -2052,14 +2245,30 @@ def _claim_display_numbers_anchored(text, excerpts):
                 "(?<![第负零〇一二两三四五六七八九十百千万亿点])[数几上]?[负零〇一二两三四五六七八九十百千万亿点]+\\s*(?:秒|倍|[%％]|台|卡|个|次)",
                 text,
             )
-            if not (match[0].endswith("次") and re.match("提交|启动", text[match.end() :]))
+            if not (
+                match[0].endswith("次")
+                and re.match("提交|启动", text[match.end() :])
+                or (
+                    match[0] in {"两个", "二个"}
+                    and text[match.end() :].startswith("批次")
+                    and (
+                        len(
+                            {
+                                n.raw
+                                for n in readings
+                                if _exact_numbers(n.raw) <= _exact_numbers(excerpts)
+                            }
+                        )
+                        >= 2
+                    )
+                )
+            )
             for number in _exact_numbers(match[0])
         )
     )
     missing = _claim_unanchored_fact_numbers(text, excerpts) & required
     if not missing:
         return True
-    reported = _quantity_extract_numbers(excerpts)
     for number in readings:
         tokens = _exact_numbers(number.raw) & missing
         if not tokens:
@@ -2068,13 +2277,8 @@ def _claim_display_numbers_anchored(text, excerpts):
         decline = bool(re.search("下降|降低|减少|缩短|回落|降|少|差", clause))
         approximate = bool(re.search("(?:约|大约|近)\\s*$", clause))
         for raw in reported:
-            if number.unit and raw.unit and (number.unit != raw.unit):
-                continue
-            value = abs(raw.value) if decline and number.value > 0 else raw.value
-            if value == number.value or (
-                raw.decimal_places > number.decimal_places
-                and (number.decimal_places > 0 or approximate)
-                and _quantity_rounded(value, number)
+            if _claim_display_quantity_matches(
+                number, raw, decline=decline, approximate=approximate
             ):
                 missing.difference_update(tokens)
                 break
@@ -2459,6 +2663,9 @@ def _paper_coverage(
     publication_decisions=None,
     analysis_failed_ids=(),
     drafts=None,
+    *,
+    allow_internal=False,
+    unscreened_failed_ids=(),
 ):
     request, records = collection["request"], {}
     window = request["window"]
@@ -2505,7 +2712,8 @@ def _paper_coverage(
         "arXiv collection is incomplete",
     )
     _require(
-        not manifest.get("pending_papers") or reviewable_draft(manifest),
+        not manifest.get("pending_papers")
+        or reviewable_draft(manifest, allow_internal=allow_internal),
         "Pending paper remains in the native report",
     )
     native = {}
@@ -2532,11 +2740,14 @@ def _paper_coverage(
         native[identity] = card
     selected_for_publication = None
     if publication_selection is None:
-        _require(set(native) == set(records), "Collected paper has no native decision")
+        _require(
+            set(native) | set(unscreened_failed_ids) == set(records)
+            and not set(native) & set(unscreened_failed_ids),
+            "Collected paper has no native decision or proven unscreened analysis failure",
+        )
     else:
         _require(
-            selection_ready(publication_selection)
-            and set(publication_selection["archive_paper_ids"]) == set(records),
+            set(publication_selection["archive_paper_ids"]) == set(records),
             "Paper publication selection does not cover the complete archive",
         )
         selected_for_publication = set(publication_selection["selected_card_ids"])
@@ -2554,10 +2765,15 @@ def _paper_coverage(
     included, excluded = set(), set()
     relevance_excluded = set()
     screen_pending = (
-        set(publication_selection["pending_card_ids"]) if publication_selection else set()
+        set(publication_selection["pending_card_ids"])
+        if publication_selection
+        else set(unscreened_failed_ids)
     )
     _require(
-        all(_pending_review(manifest, identity) for identity in screen_pending),
+        all(
+            _pending_review(manifest, identity, allow_internal=allow_internal)
+            for identity in screen_pending
+        ),
         "Pending paper screen lacks review checklist entries",
     )
     publication_excluded = set(records) - set(native) - screen_pending
@@ -2567,7 +2783,10 @@ def _paper_coverage(
         "Invalid failed analysis identity",
     )
     _require(
-        all(_pending_review(manifest, identity) for identity in analysis_failed_ids),
+        all(
+            _pending_review(manifest, identity, allow_internal=allow_internal)
+            for identity in analysis_failed_ids
+        ),
         "Failed paper analysis lacks a review checklist entry",
     )
     publication_excluded -= set(analysis_failed_ids)
@@ -2579,7 +2798,24 @@ def _paper_coverage(
             excluded.add(identity)
             publication_excluded.add(identity)
             continue
-        if identity in report and _pending_review(manifest, identity):
+        if identity in report:
+            _require(
+                not any(
+                    reader_content_issue(report[identity]["content"].get(field))
+                    for field in PAPER_FIELDS
+                ),
+                "Paper reader text contains raw implementation diagnostics: " + identity,
+            )
+        if identity in report and _pending_review(
+            manifest, identity, allow_internal=allow_internal
+        ):
+            _paper_sources(
+                card, records[identity], abstract_locator=abstract_locators.get(identity)
+            )
+            _require(
+                not confirmed_fact_conflict(deliveries.get(identity, {})),
+                "Known paper fact conflict cannot count as written: " + identity,
+            )
             fields = ("title_zh", "problem", "optimization", "effects_and_limits")
             displayed = report[identity]
             final = deliveries.get(identity, {}).get("final", {})
@@ -2598,7 +2834,7 @@ def _paper_coverage(
         if (
             identity not in report
             and (selected_for_publication is None or identity in selected_for_publication)
-            and _pending_review(manifest, identity)
+            and _pending_review(manifest, identity, allow_internal=allow_internal)
         ):
             pending.add(identity)
             continue
@@ -2639,7 +2875,9 @@ def _paper_coverage(
             excluded.add(identity)
             publication_excluded.add(identity)
             continue
-        if identity not in report and _pending_review(manifest, identity):
+        if identity not in report and _pending_review(
+            manifest, identity, allow_internal=allow_internal
+        ):
             pending.add(identity)
             continue
         classification = card.get("report_section") or {}
@@ -2751,7 +2989,9 @@ def paper_selection_source_replay(generator_src):
     return replay
 
 
-def validate_coverage_files(report_dir, day_root, collection_dir, *, generator_src=None):
+def validate_coverage_files(
+    report_dir, day_root, collection_dir, *, generator_src=None, allow_internal=False
+):
     """Verify sealed full-run evidence before applying the pure identity gate."""
     report_dir, day_root, collection_dir = map(Path, (report_dir, day_root, collection_dir))
     _require(
@@ -2866,6 +3106,7 @@ def validate_coverage_files(report_dir, day_root, collection_dir, *, generator_s
     mixed = any(source.get("source_type") == "arxiv" for source in collection["request"]["sources"])
     _require(mixed or not papers, "Published arXiv entries have no native arXiv collection")
     paper_proof = {}
+    publication_selection = None
     if mixed:
         paper_files = {
             name: _read_verified(report_dir, name, artifacts)
@@ -2882,6 +3123,7 @@ def validate_coverage_files(report_dir, day_root, collection_dir, *, generator_s
             drafts = json.loads(paper_files["reader-entries.json"])
         publication_selection = None
         analysis_failed_ids = set()
+        unscreened_failed_ids = set()
         selection_name = "paper-selection.json"
         has_selection = selection_name in artifacts
         _require(
@@ -2948,6 +3190,62 @@ def validate_coverage_files(report_dir, day_root, collection_dir, *, generator_s
                 "Paper publication selection counts differ from the bound audit",
             )
             blobs[selection_name] = selection_raw
+        else:
+            # A legacy failed-event placeholder is not a native keep decision.
+            # Recompute its scope from the actual sealed archive and ledgers.
+            failure_rows = legacy_analysis_failures(inventory.get("analysis_failures", []))
+            if "analysis-failures.json" in artifacts:
+                failure_raw = _read_verified(report_dir, "analysis-failures.json", artifacts)
+                blobs["analysis-failures.json"] = failure_raw
+                _require(
+                    legacy_analysis_failures(json.loads(failure_raw)) == failure_rows,
+                    "Analysis failure ledgers differ",
+                )
+            else:
+                _require(not failure_rows, "Analysis failure ledger is missing")
+            events = []
+            if "events.jsonl" in artifacts:
+                event_raw = _read_verified(report_dir, "events.jsonl", artifacts)
+                blobs["events.jsonl"] = event_raw
+                events = [json.loads(line) for line in event_raw.splitlines() if line.strip()]
+            try:
+                (date_basis,) = (
+                    source.get("date_basis", "first_submission")
+                    for source in collection["request"]["sources"]
+                    if source.get("source_type") == "arxiv"
+                )
+                failure_scope = legacy_paper_failure_scope(
+                    collection["records"],
+                    cards,
+                    events,
+                    failure_rows,
+                    date_basis=date_basis,
+                    day=report["day"],
+                )
+            except (ValueError, KeyError, TypeError) as error:
+                raise CoverageError("Legacy paper failure attribution is invalid") from error
+            unscreened_failed_ids = set(failure_scope["unscreened_failed_item_ids"])
+            analysis_failed_ids = unscreened_failed_ids
+            if "legacy_archive_paper_ids" in manifest:
+                _require(
+                    manifest["legacy_archive_paper_ids"] == failure_scope["archive_paper_ids"],
+                    "Legacy archive identities differ from the sealed collection",
+                )
+            if "legacy-paper-failure-scope.json" in artifacts:
+                proof_raw = _read_verified(report_dir, "legacy-paper-failure-scope.json", artifacts)
+                blobs["legacy-paper-failure-scope.json"] = proof_raw
+                proof = json.loads(proof_raw)
+                _require(
+                    proof
+                    == {
+                        "schema_version": "legacy-paper-failure-scope/1",
+                        "collection_manifest_sha256": _sha(collection_manifest_raw),
+                        "date_basis": date_basis,
+                        "records": legacy_paper_records(collection["records"]),
+                        **failure_scope,
+                    },
+                    "Legacy paper failure scope differs from the sealed collection",
+                )
         publication_decisions = None
         if any(
             card.get("final_status") == "escalated"
@@ -2967,6 +3265,8 @@ def validate_coverage_files(report_dir, day_root, collection_dir, *, generator_s
             publication_decisions,
             analysis_failed_ids,
             drafts,
+            allow_internal=allow_internal,
+            unscreened_failed_ids=unscreened_failed_ids,
         )
         blobs.update(paper_files)
     pr_collection = (
@@ -2985,8 +3285,99 @@ def validate_coverage_files(report_dir, day_root, collection_dir, *, generator_s
         ledger,
         json.loads(plan_raw),
         source_responses=responses,
+        allow_internal=allow_internal,
     )
     result.update(paper_proof)
+    if manifest.get("disposition_table") is not None:
+        table = manifest["disposition_table"]
+        stored = manifest.get("delivery_result", {})
+        judgment = delivery_result(table)
+        _require(
+            stored == judgment
+            and judgment["state"]
+            in ({"reviewable", "partial_draft"} if allow_internal else {"reviewable"}),
+            "Internal partial draft is not eligible for public import",
+        )
+        _require(
+            {row["item_id"] for row in table["items"] if row["written"]}
+            == set(pr_ids) | set(papers),
+            "Disposition table differs from actual report entries",
+        )
+        expected_prs = {
+            candidate_identity(row["candidate"])
+            for row in values["candidate-outcomes.json"]
+            if row["status"] != "excluded"
+        }
+        _require(
+            {
+                row["item_id"]
+                for row in table["items"]
+                if row["source"] == "engineering" and row["expected"]
+            }
+            == expected_prs,
+            "Disposition expected engineering scope differs from native candidates",
+        )
+        if mixed and publication_selection is None:
+            expected_papers = {
+                card["event"]["subject_id"]
+                for card in cards
+                if card.get("event", {}).get("subject_type") == "arxiv_paper"
+                and card.get("analysis", {}).get("relevant") is True
+            }
+            _require(
+                {
+                    row["item_id"]
+                    for row in table["items"]
+                    if row["source"] == "paper" and row["expected"]
+                }
+                == expected_papers,
+                "Disposition expected paper scope differs from native decisions",
+            )
+            _require(
+                {row["item_id"] for row in table["items"] if row["screen"] == "pending"}
+                == unscreened_failed_ids
+                and {
+                    row["item_id"]
+                    for row in table["items"]
+                    if row["source"] == "paper" and row["analysis_failed"] and not row["expected"]
+                }
+                == unscreened_failed_ids,
+                "Disposition pending papers differ from proven unscreened failures",
+            )
+        elif not mixed:
+            _require(
+                not any(row["source"] == "paper" for row in table["items"]),
+                "Disposition has papers without a native paper source",
+            )
+        if mixed and publication_selection is not None:
+            for key, state in (
+                ("selected_card_ids", "keep"),
+                ("excluded_card_ids", "exclude"),
+                ("pending_card_ids", "pending"),
+            ):
+                _require(
+                    {row["item_id"] for row in table["items"] if row["screen"] == state}
+                    == set(publication_selection[key]),
+                    "Disposition table differs from validated paper selection",
+                )
+    elif mixed and publication_selection is not None:
+        # Old manifests have no table. Recompute the same rule from sealed identities.
+        expected_prs = [
+            candidate_identity(row["candidate"])
+            for row in values["candidate-outcomes.json"]
+            if row["status"] != "excluded"
+        ]
+        table = disposition_table(
+            expected_prs,
+            publication_selection,
+            [*pr_ids, *papers],
+            failed_ids=sorted(analysis_failed_ids),
+        )
+        _require(
+            delivery_result(table)["state"]
+            in ({"reviewable", "partial_draft"} if allow_internal else {"reviewable"}),
+            "Internal partial draft is not eligible for public import",
+        )
     result["evidence_sha256"] = {
         "run_manifest": _sha(manifest_raw),
         "collection_manifest": _sha(collection_manifest_raw),
@@ -2994,3 +3385,512 @@ def validate_coverage_files(report_dir, day_root, collection_dir, *, generator_s
         **{name: _sha(raw) for name, raw in blobs.items()},
     }
     return result
+
+
+# BEGIN NATIVE COVERAGE MIRROR (scripts/sync_coverage_evidence.py)
+COVERAGE_VERSION = "daily-disposition/1"
+
+
+def completion_readiness(decided, total, *, minimum=None, kind="written"):
+    """Automation readiness grants a reviewable draft, never human publication approval."""
+    value = (
+        os.environ.get(
+            "SAGE_DAILY_MIN_SCREEN_RATIO" if kind == "screen" else "SAGE_DAILY_MIN_WRITTEN_RATIO",
+            "0.85"
+            if kind == "screen"
+            else os.environ.get("SAGE_DAILY_MIN_COMPLETION_RATIO", "0.85"),
+        )
+        if minimum is None
+        else minimum
+    )
+    try:
+        ratio = float(value)
+    except (TypeError, ValueError):
+        raise ValueError("completion_minimum_must_be_in_0_1") from None
+    if isinstance(value, bool) or not math.isfinite(ratio) or (not 0 < ratio <= 1):
+        raise ValueError("completion_minimum_must_be_in_0_1")
+    if type(total) is not int or type(decided) is not int or (not 0 <= decided <= total):
+        raise ValueError("completion_invalid_counts")
+    actual = decided / total if total else 0.0
+    return {
+        "decided": decided,
+        "total": total,
+        "decided_ratio": actual,
+        "minimum_ratio": ratio,
+        "can_continue": total > 0 and actual >= ratio,
+    }
+
+
+def selection_readiness(audit, *, minimum=None):
+    total = len(audit["eligible_card_ids"])
+    result = completion_readiness(
+        total - len(audit["pending_card_ids"]), total, minimum=minimum, kind="screen"
+    )
+    if total == 0:
+        result.update(decided_ratio=1.0, can_continue=True)
+    return result
+
+
+def disposition_table(engineering_ids, selection, written_ids, *, failed_ids=()):
+    """Freeze conserved, unique identities before rendering or judging coverage."""
+
+    def identities(values):
+        values = list(values)
+        if len(values) != len(set(values)) or any(
+            (not isinstance(cid, str) or not cid for cid in values)
+        ):
+            raise ValueError("disposition_invalid_identities")
+        return set(values)
+
+    engineering = identities(engineering_ids)
+    eligible, selected, excluded, pending = (
+        identities(selection.get(key, []))
+        for key in (
+            "eligible_card_ids",
+            "selected_card_ids",
+            "excluded_card_ids",
+            "pending_card_ids",
+        )
+    )
+    if (
+        selected | excluded | pending != eligible
+        or selected & excluded
+        or selected & pending
+        or excluded & pending
+        or engineering & eligible
+    ):
+        raise ValueError("disposition_not_conserved")
+    failed, written = (identities(failed_ids), identities(written_ids))
+    if (
+        any((cid.startswith("arxiv:") for cid in engineering))
+        or not failed <= engineering | eligible
+    ):
+        raise ValueError("disposition_failed_scope_unknown")
+    expected = engineering | selected
+    if not written <= expected:
+        raise ValueError("disposition_written_scope")
+    rows = [
+        {
+            "item_id": cid,
+            "source": "paper" if cid in eligible or cid.startswith("arxiv:") else "engineering",
+            "screen": "keep"
+            if cid in selected
+            else "exclude"
+            if cid in excluded
+            else "pending"
+            if cid in pending
+            else "not_applicable",
+            "expected": cid in expected,
+            "written": cid in written,
+            "analysis_failed": cid in failed,
+        }
+        for cid in sorted(eligible | expected)
+    ]
+    return {
+        "schema_version": COVERAGE_VERSION,
+        "items": rows,
+        "counts": {
+            "total": len(written),
+            "engineering": len(written & engineering),
+            "papers": len(written - engineering),
+            "candidates": len(eligible),
+            "kept": len(selected),
+            "excluded": len(excluded),
+            "screen_pending": len(pending),
+            "expected": len(expected),
+            "writing_pending": len(expected - written),
+            "engineering_expected": len(engineering),
+            "paper_expected": len(selected),
+            "unselected_failed": len(failed & (pending | excluded)),
+            "engineering_pending": len(engineering - written),
+            "paper_writing_pending": len(selected - written),
+        },
+    }
+
+
+def delivery_result(
+    table, *, artifact_valid=True, source_gaps=(), minimum_screen=None, minimum_written=None
+):
+    """Pure, versioned delivery judgment. Human publication authority is never granted."""
+    rows = table["items"]
+    canonical = disposition_table(
+        [row["item_id"] for row in rows if row["source"] == "engineering" and row["expected"]],
+        {
+            key: [row["item_id"] for row in rows if row["screen"] in states]
+            for key, states in (
+                ("eligible_card_ids", {"keep", "exclude", "pending"}),
+                ("selected_card_ids", {"keep"}),
+                ("excluded_card_ids", {"exclude"}),
+                ("pending_card_ids", {"pending"}),
+            )
+        },
+        [row["item_id"] for row in rows if row["written"]],
+        failed_ids=[row["item_id"] for row in rows if row["analysis_failed"]],
+    )
+    if json.dumps(canonical, sort_keys=True) != json.dumps(table, sort_keys=True):
+        raise ValueError("disposition_table_changed")
+    papers = [row for row in rows if row["screen"] != "not_applicable"]
+    screen = completion_readiness(
+        sum((row["screen"] != "pending" for row in papers)),
+        len(papers),
+        minimum=minimum_screen,
+        kind="screen",
+    )
+    screen.update(applicable=bool(papers), ratio=screen["decided_ratio"] if papers else None)
+    screen["can_continue"] = not papers or screen["can_continue"]
+    written = completion_readiness(
+        sum((row["written"] for row in rows)),
+        sum((row["expected"] for row in rows)),
+        minimum=minimum_written,
+    )
+    valid = bool(artifact_valid and written["decided"])
+    warnings = list(source_gaps)
+    if not screen["can_continue"]:
+        warnings.append("screen_coverage_below_minimum")
+    if not written["can_continue"]:
+        warnings.append("written_coverage_below_minimum")
+    for source in ("paper", "engineering"):
+        lane = [row for row in rows if row["source"] == source and row["expected"]]
+        if lane and (not any((row["written"] for row in lane))):
+            warnings.append(source + "_source_lane_empty")
+    return {
+        "schema_version": COVERAGE_VERSION,
+        "artifact_valid": valid,
+        "screen_coverage": screen,
+        "written_coverage": written,
+        "review_required": True,
+        "publication_ready": False,
+        "state": "failed" if not valid else "partial_draft" if warnings else "reviewable",
+        "warnings": sorted(set(warnings)),
+    }
+
+
+PAPER_READER_SOURCE_CHARACTERS = 32000
+PAPER_READER_SELECTION_VERSION = "paper-reader-blocks/1"
+
+
+def select_paper_reader_blocks(items, arxiv_id, version, *, budget=PAPER_READER_SOURCE_CHARACTERS):
+    """Validate every block, then select whole blocks in archive order."""
+    if not isinstance(version, str) or not re.fullmatch("v[1-9]\\d*", version):
+        raise ValueError("reader_paper_version_required")
+    sources, omitted, seen, total = ({}, [], set(), 0)
+    expected = arxiv_id + version
+    for item in items:
+        if item["item_id"].startswith("arxiv_unavailable:") or not item["text"].strip():
+            continue
+        if item["source_type"] not in {"arxiv_abstract", "arxiv_section", "arxiv_table"}:
+            raise ValueError("reader_paper_source_type_invalid")
+        locator = urlsplit(item["locator"])
+        kind, separator, identifier = unquote(locator.path).lstrip("/").partition("/")
+        if (
+            locator.scheme not in {"http", "https"}
+            or locator.hostname not in {"arxiv.org", "www.arxiv.org"}
+            or locator.username
+            or locator.password
+            or (not separator)
+            or (kind not in {"abs", "html", "pdf"})
+            or (identifier.removesuffix(".pdf") != expected)
+        ):
+            raise ValueError("reader_paper_source_version_mismatch")
+        identity = (item["source_type"], item["locator"], item["text"])
+        if identity in seen:
+            continue
+        seen.add(identity)
+        source_id = item["item_id"] + " | " + item["locator"]
+        if source_id in sources or any((row["source_id"] == source_id for row in omitted)):
+            raise ValueError("reader_paper_source_id_duplicate")
+        size = len(source_id) + len(item["text"])
+        if total + size > budget:
+            omitted.append(
+                {
+                    "source_id": source_id,
+                    "characters": len(item["text"]),
+                    "reason": "evidence_budget",
+                }
+            )
+        else:
+            sources[source_id] = item["text"]
+            total += size
+    return {
+        "schema_version": PAPER_READER_SELECTION_VERSION,
+        "sources": sources,
+        "omitted_blocks": omitted,
+    }
+
+
+READER_FILE_PATH = re.compile(
+    "(?<![A-Za-z0-9_])(?:[A-Za-z_][A-Za-z0-9_.-]*[/\\\\])+([A-Za-z_][A-Za-z0-9_.-]*\\.[A-Za-z]+)(?![A-Za-z0-9_])"
+)
+READER_EXCEPTION_DETAIL = re.compile(
+    "(?<![A-Za-z0-9_])([A-Z][A-Za-z0-9_]*(?:Error|Exception))\\s*[:：(]\\s*\\S[^，。；\\n]*"
+)
+READER_INTERNAL_DIAGNOSTIC = re.compile(
+    "(?<![A-Za-z0-9_])(?:reader_[a-z_]+|hybrid_[a-z_]+|paper_selection_[a-z_]+|priority_selection_skipped|budget[:：]\\s*(?:tokens?|seconds?|tool_calls?)\\s+limit reached)(?![A-Za-z0-9_])"
+)
+
+
+def reader_content_issue(text):
+    """Evidence cannot authorize implementation coordinates or raw diagnostics."""
+    if not isinstance(text, str):
+        return None
+    text = re.sub("https?://[^\\s<>\\u3400-\\u9fff，。；：]+", "URL", text)
+    if (
+        READER_FILE_PATH.search(text)
+        or READER_EXCEPTION_DETAIL.search(text)
+        or re.search("Traceback \\(most recent call last\\)|File [\\\"'].*?, line \\d+", text)
+    ):
+        return "源码路径、原始报错和堆栈不能进入读者正文，请改成可读的行为说明。"
+    if READER_INTERNAL_DIAGNOSTIC.search(text):
+        return "内部诊断信息不能进入读者正文。"
+    return None
+
+
+def confirmed_fact_conflict(record):
+    """A known false current assertion cannot be retained as a written draft."""
+    receipt = record.get("receipt") or {}
+    codes = {
+        "number_mismatch",
+        "fact_conflict",
+        "overclaim",
+        "reader_review_metric_fact",
+        "reader_review_source_mismatch",
+        "source_mismatch",
+        "device_mismatch",
+        "direction_mismatch",
+    }
+    if receipt.get("reason", "").split(":", 1)[0] in codes:
+        return True
+    rows = [
+        *receipt.get("fields", {}).values(),
+        *receipt.get("key_facts", []),
+        *receipt.get("claim_checks", []),
+        *receipt.get("diagnostics", []),
+    ]
+    return any(
+        (
+            row.get("diagnostic_code", row.get("code")) in codes
+            or (
+                row.get("category") == "fact_conflict"
+                and row.get("verdict") in {"failed", "contradicted"}
+            )
+            for row in rows
+        )
+    ) or any(
+        (
+            row.get("verdict") == "contradicted"
+            for row in receipt.get("paper_relations", {}).get("checks", {}).values()
+        )
+    )
+
+
+def legacy_analysis_failures(rows):
+    """Match the native AnalysisFailure defaults without a deployment dependency."""
+    result = []
+    for row in rows:
+        value = {
+            "schema_version": "1.0",
+            "stage": "analysis",
+            "retryable": False,
+            "report_section": None,
+            **row,
+        }
+        if (
+            set(value)
+            != {"schema_version", "stage", "retryable", "report_section", "event_id", "error_type"}
+            or value["schema_version"] != "1.0"
+            or value["stage"] != "analysis"
+            or (type(value["retryable"]) is not bool)
+            or (not isinstance(value["event_id"], str))
+            or (not value["event_id"])
+            or (not isinstance(value["error_type"], str))
+            or (not value["error_type"].strip())
+        ):
+            raise ValueError("legacy_analysis_failure_shape")
+        result.append(value)
+    return result
+
+
+def legacy_paper_records(records):
+    """Seal just the identity, date and abstract binding from the replayed archive."""
+    result = []
+    for record in records:
+        if record.get("source_type") != "arxiv":
+            continue
+        metadata = record["metadata"]
+        content = record.get("content")
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("legacy_paper_missing_abstract")
+        result.append(
+            {
+                "source_type": "arxiv",
+                "record_id": record["record_id"],
+                "title": record["title"],
+                "abstract_sha256": hashlib.sha256(content.encode("utf-8")).hexdigest(),
+                "metadata": {
+                    key: metadata.get(key)
+                    for key in (
+                        "identifier",
+                        "version",
+                        "atom_id",
+                        "published",
+                        "announcement_date",
+                    )
+                },
+            }
+        )
+    return result
+
+
+def _paper_time(value):
+    if not isinstance(value, str):
+        raise ValueError("legacy_paper_failure_date")
+    moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if moment.utcoffset() is None:
+        raise ValueError("legacy_paper_failure_date")
+    return moment.astimezone(timezone(timedelta(hours=8)))
+
+
+def _submission_id_matches(event_id, record_id, identity, occurred):
+    if event_id == identity:
+        return True
+    prefix = f"{record_id}:first_submission:"
+    return event_id.startswith(prefix) and _paper_time(event_id[len(prefix) :]) == occurred
+
+
+def legacy_paper_failure_scope(records, cards, events, failures, *, date_basis=None, day=None):
+    archive, native = ({}, {})
+    for record in records:
+        if record.get("source_type") != "arxiv":
+            continue
+        metadata = record.get("metadata", {})
+        identifier, version = (metadata.get("identifier", ""), metadata.get("version", ""))
+        identity = f"arxiv:{identifier}@{version}"
+        if (
+            not re.fullmatch("(?:\\d{4}\\.\\d{4,5}|[A-Za-z.-]+/\\d{7})", identifier)
+            or not re.fullmatch("v[1-9]\\d*", version)
+            or record.get("record_id") != f"arxiv:{identifier}"
+            or (identity in archive)
+            or (not record.get("title"))
+        ):
+            raise ValueError("legacy_paper_archive_identity")
+        archive[identity] = record
+    for card in cards:
+        event = card.get("event", {})
+        identity = card.get("card_id", event.get("subject_id", event.get("event_id", "")))
+        if not identity.startswith("arxiv:"):
+            continue
+        if identity not in archive or identity in native:
+            raise ValueError("legacy_paper_native_identity")
+        event, record = (card.get("event", {}), archive[identity])
+        metadata = record["metadata"]
+        if (
+            event.get("subject_id", identity) != identity
+            or event.get("arxiv_id") != metadata["identifier"]
+            or event.get("version") != metadata["version"]
+            or (event.get("title") != record["title"])
+        ):
+            raise ValueError("legacy_paper_native_version")
+        native[identity] = card
+    failed = {}
+    for row in legacy_analysis_failures(failures):
+        identity = row.get("event_id", "")
+        if identity in failed:
+            raise ValueError("legacy_paper_duplicate_failure")
+        failed[identity] = row
+        if not identity.startswith("arxiv:"):
+            continue
+        if (
+            identity not in archive
+            or row.get("stage", "analysis") != "analysis"
+            or (not isinstance(row.get("error_type"), str))
+            or (not row["error_type"].strip())
+            or (type(row.get("retryable", False)) is not bool)
+        ):
+            raise ValueError("legacy_paper_failure_identity")
+    missing = set(archive) - set(native)
+    if not missing <= set(failed):
+        raise ValueError("legacy_paper_missing_decision_or_failure")
+    by_paper = {}
+    for event in events:
+        if event.get("source_type") == "arxiv":
+            event_id = event.get("event_id")
+            claimed = (
+                re.match("arxiv:([^:@]+)(?:@|:)", event_id) if isinstance(event_id, str) else None
+            )
+            identifiers = {event.get("arxiv_id")}
+            if claimed:
+                identifiers.add(claimed[1])
+            for identifier in identifiers:
+                by_paper.setdefault(identifier, []).append(event)
+    for identity in missing:
+        record = archive[identity]
+        metadata = record["metadata"]
+        evidence = by_paper.get(metadata["identifier"], [])
+        if (
+            len(evidence) != 1
+            or evidence[0].get("arxiv_id") != metadata["identifier"]
+            or evidence[0].get("version") != metadata["version"]
+            or (not isinstance(evidence[0].get("event_id"), str))
+            or (not evidence[0].get("event_id"))
+        ):
+            raise ValueError("legacy_paper_failure_event_missing_or_duplicate")
+        event = evidence[0]
+        url = f"https://arxiv.org/abs/{metadata['identifier']}{metadata['version']}"
+        announcement = metadata.get("announcement_date")
+        basis = (
+            date_basis
+            if date_basis is not None
+            else "announcement"
+            if announcement is not None
+            else "first_submission"
+        )
+        atom = metadata.get("atom_id")
+        occurred = _paper_time(event.get("occurred_at"))
+        if day is not None and occurred.date().isoformat() != day:
+            raise ValueError("legacy_paper_failure_date")
+        if basis == "announcement":
+            valid = (
+                metadata["version"] == "v1"
+                and announcement == occurred.date().isoformat()
+                and (occurred.time() == datetime.min.time())
+                and (event.get("event_type") == "publication")
+                and (event.get("event_id") == f"{record['record_id']}:publication:{announcement}")
+                and (atom in (None, url))
+            )
+        elif basis == "first_submission":
+            valid = (
+                announcement is None
+                and atom == url
+                and (event.get("event_type") == "first_submission")
+                and (occurred == _paper_time(metadata.get("published")))
+                and _submission_id_matches(
+                    event["event_id"], record["record_id"], identity, occurred
+                )
+            )
+        else:
+            raise ValueError("legacy_paper_failure_date_basis")
+        if not valid:
+            raise ValueError("legacy_paper_failure_date_or_identity")
+        abstract = event.get("abstract")
+        if (
+            event.get("provenance") != "arxiv"
+            or event.get("title") != record["title"]
+            or event.get("url") != url
+            or (not isinstance(abstract, str))
+            or (not abstract.strip())
+            or (
+                abstract != record["content"]
+                if "content" in record
+                else hashlib.sha256(abstract.encode("utf-8")).hexdigest()
+                != record.get("abstract_sha256")
+            )
+        ):
+            raise ValueError("legacy_paper_failure_event_version")
+    return {
+        "archive_paper_ids": sorted(archive),
+        "unscreened_failed_item_ids": sorted(missing),
+        "selected_failed_item_ids": sorted(set(native) & set(failed)),
+    }
+
+
+# END NATIVE COVERAGE MIRROR

@@ -383,6 +383,12 @@ def recovery_packet(tmp_path, monkeypatch):
     prior_input = tmp_path / "prior-reader-input/cards.jsonl"
     prior_input.parent.mkdir()
     prior_input.write_bytes((old / "cards.jsonl").read_bytes())
+    # Preserve the real prepared events as well as the failure ledger. A missing
+    # analysis Card has no keep decision; legacy reader assembly now verifies its
+    # exact archived identity before retaining it as an unscreened private gap.
+    prior_input.with_name("events.jsonl").write_text(
+        "".join(event.model_dump_json() + "\n" for event in prepared.events), encoding="utf-8"
+    )
     # This parent intentionally contains only two of three written drafts.
     monkeypatch.setenv("SAGE_DAILY_MIN_COMPLETION_RATIO", "0.6")
     try:

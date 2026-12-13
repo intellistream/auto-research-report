@@ -17,7 +17,15 @@ def test_bound_encoder_range_is_speed_not_increased_duration():
     assert "编码速度约为包含共享捕获缓冲的当前主线的 1.07 至 1.13 倍" in fixed
     assert "在超过 2560 令牌的批次中，加速比约为 1.10 至 1.21 倍" in fixed
     assert fixed.endswith("默认上限下恰好 32 张图比精确匹配的图慢约 9%。")
-    assert not reader_field_issue("effects_and_limits", fixed, (_ENCODER,))
+    assert reader_field_issue("effects_and_limits", fixed, (_ENCODER,))
+    assert not reader_field_issue(
+        "effects_and_limits",
+        fixed,
+        (
+            _ENCODER,
+            "Under the default cap, exactly 32 graphs are about 9% slower than an exact match.",
+        ),
+    )
     assert paragraph(fixed, (_ENCODER,)) == fixed
 
 

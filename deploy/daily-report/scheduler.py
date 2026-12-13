@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import os
+import posixpath
 import re
 import runpy
 import signal
@@ -17,11 +18,14 @@ import tempfile
 import threading
 import time as clock
 import uuid
+import zlib
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree as ET
+from zipfile import BadZipFile, ZipFile
 from zoneinfo import ZoneInfo
 
 FROZEN_COMMIT = "acff459c4a5b36eda482aa71936f3105950f358e"
@@ -248,7 +252,12 @@ def validate_paper_selection(
     replay = coverage["paper_selection_source_replay"](generator_src)
     before = digest(selection)
     # Inspect original names before the portable contract normalizes references.
-    for name, checksum in read_json(selection).get("files_sha256", {}).items():
+    audit_value = read_json(selection)
+    if not isinstance(audit_value, dict) or not isinstance(
+        audit_value.get("files_sha256", {}), dict
+    ):
+        raise ValueError("Invalid paper selection archive")
+    for name, checksum in audit_value.get("files_sha256", {}).items():
         if digest(persistent_file(Path(name), data_root)) != checksum:
             raise ValueError("Paper selection archive input changed")
     references = helper["selection_references"](selection)
@@ -266,7 +275,6 @@ def validate_paper_selection(
         if digest(path) != checksum:
             raise ValueError("Paper selection archive input changed")
         snapshots[path] = checksum
-    audit_value = read_json(selection)
     coverage_disposition = None
     if audit_value.get("mode") == "normal":
         native_ids = {helper["paper_identity"](row) for row in helper["load_items"](cards)}
@@ -297,6 +305,83 @@ def validate_paper_selection(
     return audit
 
 
+def _has_pending_binding(proof):
+    return (
+        isinstance(proof, dict)
+        and proof.get("mode") == "normal"
+        and proof.get("status") == "pending"
+        and isinstance(proof.get("pending_card_ids"), list)
+        and bool(proof["pending_card_ids"])
+        and all(isinstance(key, str) and key for key in proof["pending_card_ids"])
+        and isinstance(proof.get("path"), str)
+        and bool(proof["path"].strip())
+        and isinstance(proof.get("sha256"), str)
+        and re.fullmatch("[0-9a-f]{64}", proof["sha256"]) is not None
+    )
+
+
+def _pending_selection(record, root):
+    """A pending marker on either side requires a matching proof and attempt."""
+    command = record.get("command")
+    if not isinstance(command, (list, tuple)):
+        command = ()
+    attempts = record.get("attempts")
+    last = attempts[-1] if isinstance(attempts, list) and attempts else None
+    proof = record.get("paper_selection")
+    if (
+        "--paper-screen-only" in command
+        and isinstance(proof, dict)
+        and proof.get("mode") == "recovery"
+    ):
+        return None
+    if not (
+        record.get("legacy_pending_reuse") is True
+        or isinstance(last, dict)
+        and (last.get("paper_selection_status") == "pending" or "paper_selection_output" in last)
+        or isinstance(proof, dict)
+        and proof.get("mode") == "normal"
+        or "paper_selection" in record
+        and "--paper-high-value-screen" in command
+    ):
+        return None
+    if (
+        not _has_pending_binding(proof)
+        or not isinstance(last, dict)
+        or "run" not in command
+        or "--paper-high-value-screen" not in command
+        or "--paper-screen-only" in command
+        or last.get("paper_selection_output") != proof["path"]
+        or last.get("paper_selection_sha256") != proof["sha256"]
+        or last.get("paper_selection_status") != "pending"
+        or record.get("last_exit_code") not in (None, 2)
+        or last.get("returncode") not in (None, 2)
+    ):
+        raise GateError("Original pre-analysis selection inheritance is unproven")
+    selection = persistent_file(Path(proof["path"]), root)
+    if digest(selection) != proof["sha256"]:
+        raise GateError("Inherited paper selection changed")
+    return selection, proof["sha256"]
+
+
+def _pending_recovery_hint(day, proof):
+    command = f"run-once --date {day} --retry --paper-selection-checkpoint <verified-path>"
+    if not _has_pending_binding(proof):
+        return (
+            "Normal recovery requires the original pending paper selection proof. "
+            f"The paper_selection binding in state.json for {day} is missing or invalid. "
+            "--paper-selection-checkpoint alone cannot replace it. Verify and restore the "
+            "original binding from a trusted historical backup or sealed archive first. "
+            "Without one, keep this day blocked for manual review and do not rerun. "
+            f"Only after restoration use {command}"
+        )
+    return (
+        f"Cannot inherit sealed paper selection for {day}. Verify the original command, "
+        "attempt and pending paper_selection path and SHA-256 against the trusted archive. "
+        "Restore any mismatch before retrying. If unverifiable, keep this day blocked. "
+        f"After verification use {command}"
+    )
+
+
 def validate_normal_paper_recovery(
     selection: Path,
     checksum: str,
@@ -308,23 +393,23 @@ def validate_normal_paper_recovery(
     data_root: Path,
 ) -> dict[str, Any]:
     """Verify the original pre-analysis pending archive and its converged descendant."""
-    if not isinstance(proof, dict) or (
-        proof.get("mode") != "normal"
-        or proof.get("status") != "pending"
-        or not proof.get("pending_card_ids")
-    ):
-        raise ValueError("Normal recovery requires the original pending paper selection proof")
+    if not _has_pending_binding(proof):
+        raise ValueError(_pending_recovery_hint(day, proof))
 
     def load(path, expected):
         path = persistent_file(Path(path), data_root)
         if digest(path) != expected:
             raise ValueError("Paper selection changed while planning the attempt")
         value = read_json(path)
+        if not isinstance(value, dict) or not isinstance(value.get("inputs_ref"), dict):
+            raise ValueError("Invalid paper selection input reference")
         ref = value["inputs_ref"]
         inputs_path = persistent_file(Path(ref["path"]), data_root)
         if digest(inputs_path) != ref["sha256"]:
             raise ValueError("Paper selection inputs changed")
         inputs = read_json(inputs_path)
+        if not isinstance(inputs, dict) or not isinstance(inputs.get("parent_cards_ref"), dict):
+            raise ValueError("Invalid paper selection parent reference")
         parent_ref = inputs["parent_cards_ref"]
         parent = persistent_file(Path(parent_ref["path"]), data_root)
         if digest(parent) != parent_ref["sha256"]:
@@ -348,8 +433,6 @@ def validate_normal_paper_recovery(
     new, after = load(selection, checksum)
     if old["status"] != "pending" or old["pending_card_ids"] != proof["pending_card_ids"]:
         raise ValueError("Original pending paper selection proof differs")
-    if not paper_selection_ready(new):
-        raise ValueError("Paper selection still has pending decisions")
     if (
         set(before) != set(after)
         or json.dumps({k: v for k, v in before.items() if k != "candidates"}, sort_keys=True)
@@ -632,6 +715,8 @@ def generator_environment(secret: dict[str, str]) -> dict[str, str]:
         "SSL_CERT_FILE",
         "SSL_CERT_DIR",
         "SAGE_DAILY_MIN_COMPLETION_RATIO",
+        "SAGE_DAILY_MIN_SCREEN_RATIO",
+        "SAGE_DAILY_MIN_WRITTEN_RATIO",
     }
     result = {key: value for key, value in os.environ.items() if key in keep}
     result.update(secret)
@@ -972,6 +1057,130 @@ def candidate_paths(output: Path, day: str) -> dict[str, Any]:
     }
 
 
+_EXPORTS = {"report.json", "report.md", "report.docx", "flow.svg", "flow.png", "numbers.json"}
+
+
+def _docx_targets(package, part):
+    """Resolve internal OPC relationships relative to their owning part."""
+    directory, name = posixpath.split(part)
+    rels = posixpath.join(directory, "_rels", name + ".rels")
+    try:
+        data = package.read(rels)
+    except KeyError:
+        if part:
+            return  # A leaf part need not have its own relationships.
+        raise
+    ns = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+    root = ET.fromstring(data)
+    if root.tag != ns + "Relationships":
+        raise GateError("Invalid report.docx relationships")
+    for rel in root.findall(ns + "Relationship"):
+        if rel.get("TargetMode") == "External":
+            continue
+        target = rel.attrib["Target"].partition("#")[0]
+        path = posixpath.normpath(posixpath.join(directory, target)).lstrip("/")
+        if not target or not package.getinfo(path).file_size:
+            raise GateError("Empty report.docx relationship target")
+        yield rel.attrib["Type"], path
+
+
+def _check_word_type(package, main):
+    ns = "{http://schemas.openxmlformats.org/package/2006/content-types}"
+    types = ET.fromstring(package.read("[Content_Types].xml"))
+    if types.tag != ns + "Types":
+        raise GateError("Invalid report.docx content types")
+    # A part-specific declaration takes precedence over the extension default.
+    matches = [
+        item for item in types.findall(ns + "Override") if item.get("PartName") == "/" + main
+    ]
+    if not matches:
+        extension = posixpath.splitext(main)[1][1:].lower()
+        matches = [
+            item
+            for item in types.findall(ns + "Default")
+            if item.get("Extension", "").lower() == extension
+        ]
+    if len(matches) != 1 or matches[0].get("ContentType") not in {
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
+    }:
+        raise GateError("Invalid report.docx main content type")
+
+
+def _check_docx(path):
+    word = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    try:
+        with ZipFile(path) as package:
+            if package.testzip() is not None:
+                raise GateError("Corrupt report.docx package")
+            office = (
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"
+            )
+            roots = list(_docx_targets(package, ""))
+            main = [target for kind, target in roots if kind == office]
+            if len(main) != 1:
+                raise GateError("Missing or ambiguous report.docx main relationship")
+            _check_word_type(package, main[0])
+            document = ET.fromstring(package.read(main[0]))
+            pending = [target for _, target in roots]
+            visited = set()
+            while pending:
+                target = pending.pop()
+                if target in visited:
+                    continue
+                visited.add(target)
+                if target != main[0] and target.lower().endswith((".xml", ".rels")):
+                    ET.fromstring(package.read(target))
+                pending.extend(child for _, child in _docx_targets(package, target))
+    except (BadZipFile, EOFError, RuntimeError, zlib.error, ET.ParseError, LookupError) as error:
+        raise GateError("Unreadable report.docx package") from error
+    body = document.find(word + "body")
+    if (
+        document.tag != word + "document"
+        or body is None
+        or not any((text.text or "").strip() for text in body.iter(word + "t"))
+    ):
+        raise GateError("Missing or empty report.docx body")
+
+
+def _checked_exports(directory, manifest, day):
+    """Validate the sealed files independently of their content and evidence version."""
+    hashes = manifest.get("artifacts")
+    if not isinstance(hashes, dict) or not _EXPORTS <= hashes.keys():
+        raise GateError("The delivered artifact inventory is incomplete")
+    for name, checksum in hashes.items():
+        path = directory / name
+        if Path(name).name != name or digest(path) != checksum:
+            raise GateError(f"Artifact checksum mismatch: {name}")
+        if name in _EXPORTS and not path.stat().st_size:
+            raise GateError(f"Empty export: {name}")
+    report = read_json(directory / "report.json")
+    if not isinstance(report, dict) or report.get("day") != day:
+        raise GateError("Report day mismatch")
+    if not isinstance(read_json(directory / "numbers.json"), dict):
+        raise GateError("Invalid numbers.json")
+    _check_docx(directory / "report.docx")
+    return report
+
+
+def _retained_exports(output, day):
+    """Recognize completed export bytes for retry suppression only, never acceptance."""
+    try:
+        paths = candidate_paths(output, day)
+        directory = inside(Path(paths["report_dir"]), output / day)
+        manifest = read_json(persistent_file(directory / "manifest.json", directory))
+        if (
+            not isinstance(manifest, dict)
+            or manifest.get("stage") != "export_checks"
+            or manifest.get("artifact_valid") is not True
+            or manifest.get("synthetic") is not False
+        ):
+            return None
+        _checked_exports(directory, manifest, day)
+        return paths
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def check_program_output(
     output: Path,
     day: str,
@@ -979,19 +1188,29 @@ def check_program_output(
     *,
     require_arxiv: bool = False,
     generator_src: Path | None = None,
+    allow_internal: bool = False,
 ) -> dict[str, Any]:
     """Strict operational gate. This intentionally does NOT perform source QA."""
     candidate = candidate_paths(output, day)
     directory = Path(candidate["report_dir"])
     manifest = read_json(directory / "manifest.json")
     coverage_helpers = runpy.run_path(str(Path(__file__).with_name("coverage_gate.py")))
-    draft = coverage_helpers["reviewable_draft"](manifest)
+    draft = coverage_helpers["reviewable_draft"](manifest, allow_internal=allow_internal)
     errors = []
+    if manifest.get("delivery_result", {}).get("state") == "failed" or (
+        not allow_internal and manifest.get("delivery_result", {}).get("state") == "partial_draft"
+    ):
+        errors.append("Internal partial drafts cannot enter public import or publication")
     if (
         manifest.get("schema_version") != "daily-report-run/0.1"
         or manifest.get("status")
         not in (
-            {"completed_program_checks", "complete_with_pending", "partial_draft"}
+            {
+                "completed_program_checks",
+                "complete_with_pending",
+                "partial_draft",
+                *({"internal_partial"} if allow_internal else set()),
+            }
             if draft
             else {"completed_program_checks"}
         )
@@ -1037,20 +1256,15 @@ def check_program_output(
     if errors:
         raise GateError("; ".join(errors))
     hashes = manifest.get("artifacts")
-    if (
-        not isinstance(hashes, dict)
-        or not {"report.json", "report.docx", "flow.png", "reader-delivery.json"} <= hashes.keys()
-    ):
+    if not isinstance(hashes, dict) or "reader-delivery.json" not in hashes:
         raise GateError("The delivered artifact inventory is incomplete")
-    for name, checksum in hashes.items():
-        if Path(name).name != name or digest(directory / name) != checksum:
-            raise GateError(f"Artifact checksum mismatch: {name}")
-    report = read_json(directory / "report.json")
-    if (
-        report.get("schema_version") != "daily-report/0.4"
-        or report.get("day") != day
-        or report.get("synthetic") is not False
-    ):
+    if allow_internal and manifest.get("delivery_result", {}).get("state") == "partial_draft":
+        if not {"review-checklist.json", "reader-entries.json"} <= hashes.keys():
+            raise GateError("Internal partial draft artifacts are incomplete")
+        if read_json(directory / "review-checklist.json") != manifest.get("review_checklist"):
+            raise GateError("Internal review checklist differs from its manifest")
+    report = _checked_exports(directory, manifest, day)
+    if report.get("schema_version") != "daily-report/0.4" or report.get("synthetic") is not False:
         raise GateError("Report day, schema or provenance mismatch")
     entries = [
         entry
@@ -1096,6 +1310,12 @@ def check_program_output(
     for entry in entries:
         card = entry["card"]
         receipt = delivery.get(card["card_id"], {})
+        if coverage_helpers["confirmed_fact_conflict"](receipt):
+            raise GateError("Known fact conflict cannot count as written")
+        if any(
+            coverage_helpers["reader_content_issue"](card["content"].get(key)) for key in fields
+        ):
+            raise GateError("Displayed reader text contains raw implementation diagnostics")
         final = receipt.get("final", {})
         if draft and card["card_id"] in review_ids:
             if not all(final.get(key) for key in fields):
@@ -1132,18 +1352,27 @@ def check_program_output(
         }
         if (
             len(record_ids) != len(set(record_ids))
-            or set(ids) != set(record_ids)
-            or set(ids) != selected
+            or set(record_ids) != selected
+            or not set(ids) <= selected
+            or (
+                legacy_coverage
+                and manifest.get("disposition_table") is None
+                and set(ids) != selected
+            )
         ):
             raise GateError("Collection, shortlist and delivered report identities differ")
     coverage_proof = None
-    if mixed_coverage or not legacy_coverage:
+    if mixed_coverage or not legacy_coverage or manifest.get("disposition_table") is not None:
         # Validate archived paper identities separately from the GitHub shortlist.
         # The native GitHub ledger can include screened-out, detail-confirmed PRs.
         helper = runpy.run_path(str(Path(__file__).with_name("coverage_gate.py")))
         try:
             coverage_proof = helper["validate_coverage_files"](
-                directory, day_root, collection, generator_src=generator_src
+                directory,
+                day_root,
+                collection,
+                generator_src=generator_src,
+                allow_internal=allow_internal,
             )
         except (OSError, ValueError, KeyError, TypeError) as error:
             raise GateError(
@@ -1161,6 +1390,7 @@ def check_program_output(
         artifacts=primary,
         entries=len(ids),
         collection=str(collection),
+        delivery_state=manifest.get("delivery_result", {}).get("state", "reviewable"),
     )
     if coverage_proof is not None:
         candidate["candidate_coverage_proof"] = coverage_proof
@@ -1214,6 +1444,38 @@ class Scheduler:
         )
         if not review:
             record["retry_after"] = stamp(now + timedelta(seconds=self.config.retry_delay_seconds))
+        else:
+            record.pop("retry_after", None)
+
+    def _missing_exit(self, record, finished_at):
+        record.update(recovered_without_exit_receipt=True, last_exit_code=None)
+        record["last_error"] = (
+            record["last_error"] + "; " if record["last_error"] else ""
+        ) + "Worker exit receipt is missing; no exit code was inferred"
+        attempt = record["attempts"][-1]
+        attempt.pop("returncode", None)
+        attempt.update(finished_at=finished_at, exit_receipt="missing")
+
+    def _finish_candidate(self, record, candidate, *, finished_at, missing_exit=False):
+        partial = candidate.get("delivery_state") in {"partial_draft", "internal_partial"}
+        if partial:
+            # Internal checks can inspect coverage, but a held draft carries no approval proof.
+            candidate = candidate.copy()
+            candidate.pop("candidate_coverage_proof", None)
+        record.update(
+            candidate=candidate,
+            status="review_blocked" if partial else "review_ready",
+            source_qa="pending",
+            finished_at=finished_at,
+            last_error=(
+                "Valid internal partial draft retained for manual review; public import prohibited"
+                if partial
+                else None
+            ),
+        )
+        record.pop("retry_after", None)
+        if missing_exit:
+            self._missing_exit(record, finished_at)
 
     def _paper_screen_result(
         self,
@@ -1319,7 +1581,13 @@ class Scheduler:
         """Recognize the one real pre-Analyze pending selection of this attempt."""
         if "--paper-high-value-screen" not in record.get("command", ()):
             return False
+        if returncode not in (None, 2):
+            return False
         output = inside(Path(record["output_root"]), self.root)
+        # A new worker can finish an honest internal partial with pending papers.
+        # Let the artifact gate classify it; it is not a pre-analysis legacy stop.
+        if any((output / day).glob("live-*/daily-report/manifest.json")):
+            return False
         paths = list((output / day).glob("live-*.paper-screen/selection.json"))
         if len(paths) != 1:
             return False
@@ -1366,8 +1634,6 @@ class Scheduler:
                 or not audit["pending_card_ids"]
             ):
                 raise GateError("Invalid pending paper selection")
-            if paper_selection_ready(audit):
-                return False
             proof = {
                 "path": str(selection),
                 "sha256": digest(selection),
@@ -1377,16 +1643,26 @@ class Scheduler:
             }
         except (OSError, ValueError, KeyError, TypeError):
             self._failure(
-                record, "Pending paper selection archive requires review", now, review=True
+                record,
+                "Pending paper selection archive requires review. "
+                + _pending_recovery_hint(day, record.get("paper_selection")),
+                now,
+                review=True,
             )
             return True
+        self._failure(
+            record,
+            "Legacy worker stopped before analysis; retry reuses the sealed selection",
+            now,
+            review=False,
+        )
         record.update(
-            status="review_blocked",
             source_qa="pending",
             finished_at=finished_at,
             last_exit_code=returncode,
             paper_selection=proof,
-            last_error="Paper selection has pending decisions; review before analysis",
+            legacy_pending_reuse=True,
+            last_error="Legacy worker stopped before analysis; retry reuses the sealed selection",
         )
         record["attempts"][-1].update(
             paper_selection_output=proof["path"],
@@ -1394,13 +1670,15 @@ class Scheduler:
             paper_selection_status="pending",
         )
         record.pop("candidate", None)
-        record.pop("retry_after", None)
         return True
 
     def reconcile(self, record: dict[str, Any], day: str, now: datetime) -> None:
         day_root = self.root / "days" / day
-        require_arxiv = "--arxiv-inference" in record.get("command", ())
-        screen_only = "--paper-screen-only" in record.get("command", ())
+        command = record.get("command")
+        if not isinstance(command, (list, tuple)):
+            command = ()
+        require_arxiv = "--arxiv-inference" in command
+        screen_only = "--paper-screen-only" in command
         if screen_only and record["status"] != "running":
             if record["status"] in SUCCESS:
                 self._failure(
@@ -1430,23 +1708,15 @@ class Scheduler:
                         review=True,
                     )
             return
-        if (
-            record["status"] == "review_blocked"
-            and record.get("paper_selection", {}).get("mode") == "normal"
-            and record["paper_selection"]["status"] == "pending"
-        ):
-            proof = record["paper_selection"]
+        if record["status"] in {"failed", "review_blocked"}:
             try:
-                if digest(persistent_file(Path(proof["path"]), self.root)) != proof["sha256"]:
-                    raise GateError("Pending selection changed")
+                if _pending_selection(record, self.root) is not None:
+                    return
             except (OSError, ValueError, KeyError, TypeError):
-                self._failure(
-                    record,
-                    "Pending paper selection archive changed; review is required",
-                    now,
-                    review=True,
-                )
-            return
+                hint = _pending_recovery_hint(day, record.get("paper_selection"))
+                if record.get("last_error") != hint or record["status"] != "review_blocked":
+                    self._failure(record, hint, now, review=True)
+                return
         if record["status"] in SUCCESS:
             candidate = record.get("candidate", {})
             try:
@@ -1536,46 +1806,16 @@ class Scheduler:
                 record, day, now, returncode=result["returncode"], finished_at=result["finished_at"]
             ):
                 return
-            record["resume"] = {**record.get("resume", {}), **discover_resume(output, day)}
-            try:
-                record["candidate"] = candidate_paths(output, day)
-                if result["returncode"] != 0:
-                    raise GateError(
-                        "Generator returned a nonzero exit code; inspect its retained diagnostics"
-                    )
-                record["candidate"] = check_program_output(
-                    output,
-                    day,
-                    day_root,
-                    require_arxiv=require_arxiv,
-                    generator_src=self.config.source_dir / "src",
-                )
-                record.update(
-                    status="review_ready",
-                    source_qa="pending",
-                    finished_at=result["finished_at"],
-                    last_error=None,
-                )
-                record.pop("retry_after", None)
-            except (OSError, ValueError, KeyError, TypeError) as error:
-                # Delivered reader/placement drafts require source review, not a blind rerun.
-                failure_message = str(error)
-                failure = collection_failure(day_root, day, record["started_at"])
-                if failure is not None:
-                    record["collection_failure"] = failure
-                    if record.get("attempts"):
-                        record["attempts"][-1]["collection_failure"] = failure
-                    summary = ", ".join(
-                        str(row["source_type"]) + ":" + str(row["code"])
-                        for row in failure["source_errors"]
-                    )
-                    failure_message = (
-                        "Source collection incomplete ("
-                        + summary
-                        + "); archive: "
-                        + failure["collection"]
-                    )
-                self._failure(record, failure_message, now, review=bool(record.get("candidate")))
+            self._finish_output(
+                record,
+                day,
+                now,
+                output,
+                day_root,
+                require_arxiv,
+                returncode=result["returncode"],
+                finished_at=result["finished_at"],
+            )
             return
         start_path = job_dir / "started.json"
         started = read_json(start_path) if start_path.is_file() else {}
@@ -1638,30 +1878,67 @@ class Scheduler:
             return
         if self._normal_paper_pending(record, day, now, returncode=None, finished_at=stamp(now)):
             return
+        self._finish_output(
+            record,
+            day,
+            now,
+            output,
+            day_root,
+            require_arxiv,
+            returncode=None,
+            finished_at=stamp(now),
+        )
+
+    def _finish_output(
+        self, record, day, now, output, day_root, require_arxiv, *, returncode, finished_at
+    ):
+        """The exit receipt records process history, never artifact completeness."""
         record["resume"] = {**record.get("resume", {}), **discover_resume(output, day)}
+        record.pop("candidate", None)
         try:
-            record["candidate"] = check_program_output(
+            if returncode not in (None, 0):
+                raise GateError(
+                    f"Generator returned a nonzero exit code ({returncode}); inspect its retained diagnostics"
+                )
+            candidate = check_program_output(
                 output,
                 day,
                 day_root,
                 require_arxiv=require_arxiv,
                 generator_src=self.config.source_dir / "src",
+                allow_internal=True,
             )
-        except (OSError, ValueError, KeyError, TypeError):
-            self._failure(
-                record,
-                "Scheduler or worker was interrupted; checkpoints retained",
-                now,
-                review=False,
-            )
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            # A worker can time out after sealing the export. Check the bytes
+            # independently of the receipt, without granting an acceptance proof.
+            retained = _retained_exports(output, day)
+            message = str(error)
+            if retained is not None:
+                record["candidate"] = retained
+                message = (
+                    f"Completed exports retained for manual evidence review or migration: {error}"
+                )
+            elif returncode is None:
+                message = f"Scheduler or worker was interrupted; checkpoints retained: {error}"
+            elif (failure := collection_failure(day_root, day, record["started_at"])) is not None:
+                record["collection_failure"] = failure
+                record["attempts"][-1]["collection_failure"] = failure
+                summary = ", ".join(
+                    str(row["source_type"]) + ":" + str(row["code"])
+                    for row in failure["source_errors"]
+                )
+                message = (
+                    "Source collection incomplete ("
+                    + summary
+                    + "); archive: "
+                    + failure["collection"]
+                )
+            self._failure(record, message, now, review=retained is not None)
+            if returncode is None:
+                self._missing_exit(record, finished_at)
         else:
-            record.update(
-                status="review_ready",
-                source_qa="pending",
-                finished_at=stamp(now),
-                recovered_without_exit_receipt=True,
-                last_exit_code=None,
-                last_error=None,
+            self._finish_candidate(
+                record, candidate, finished_at=finished_at, missing_exit=returncode is None
             )
 
     def _plan(
@@ -1718,12 +1995,16 @@ class Scheduler:
             raise ValueError(
                 "Paper selection recovery requires retained Cards, reader and complete sources"
             )
-        normal_analysis_resume = (
+        normal_analysis_resume = False
+        if (
             paper_selection_checkpoint is not None
             and not resume.get("cards")
-            and bool(resume.get("analysis_checkpoint"))
-            and read_json(paper_selection_checkpoint).get("mode") == "normal"
-        )
+            and resume.get("analysis_checkpoint")
+        ):
+            selection_data = read_json(paper_selection_checkpoint)
+            if not isinstance(selection_data, dict):
+                raise ValueError("Invalid paper selection checkpoint")
+            normal_analysis_resume = selection_data.get("mode") == "normal"
         normal_selection = paper_selection_checkpoint is not None and (
             record.get("resume") == {} or normal_analysis_resume
         )
@@ -1856,8 +2137,6 @@ class Scheduler:
                         raise ValueError(
                             "Retained Cards recovery requires a recovery checkpoint, not parent-cards"
                         )
-                    if not paper_selection_ready(audit):
-                        raise ValueError("Paper selection still has pending decisions")
                     args += [
                         "--paper-selection-checkpoint",
                         str(selection),
@@ -2075,9 +2354,17 @@ class Scheduler:
         fingerprint = checkpoint_fingerprint(override) if override is not None else None
         with file_lock(self.root / "state.lock"):
             state = self.load()
+            newly_blocked = []
+            before = json.dumps(state, sort_keys=True)
             for key, previous in state["days"].items():
+                prior = previous.get("last_error")
                 self.reconcile(previous, key, now)
-            self.save(state)
+                if previous.get("last_error") != prior and previous.get(
+                    "last_error"
+                ) == _pending_recovery_hint(key, previous.get("paper_selection")):
+                    newly_blocked.append(key)
+            if json.dumps(state, sort_keys=True) != before:
+                self.save(state)
             running = [
                 (key, value) for key, value in state["days"].items() if value["status"] == "running"
             ]
@@ -2092,6 +2379,9 @@ class Scheduler:
                         break
                     selected += timedelta(days=1)
             if selected > due:
+                if requested is None and newly_blocked:
+                    key = min(newly_blocked)
+                    return {"day": key, **state["days"][key]}
                 return {"status": "not_due", "due_through": due.isoformat(), "source_qa": "pending"}
             day = selected.isoformat()
             record = state["days"].get(day)
@@ -2117,6 +2407,8 @@ class Scheduler:
                         if collection is None:
                             raise ValueError("Paper selection collection is incomplete")
                         value = read_json(selection)
+                        if not isinstance(value, dict):
+                            raise ValueError("Invalid paper selection checkpoint")
                         if value.get("mode") == "normal":
                             validate_normal_paper_recovery(
                                 selection,
@@ -2136,7 +2428,7 @@ class Scheduler:
                             )
                         else:
                             cards = record["resume"]["cards"]
-                        audit = validate_paper_selection(
+                        validate_paper_selection(
                             selection,
                             persistent_file(Path(cards), self.root),
                             day=day,
@@ -2145,8 +2437,6 @@ class Scheduler:
                             generator_src=self.config.source_dir / "src",
                             data_root=self.root,
                         )
-                        if not paper_selection_ready(audit):
-                            raise ValueError("Paper selection still has pending decisions")
                         if digest(selection) != selection_sha256:
                             raise ValueError("Paper selection changed while checking the retry")
                     return {"day": day, **record}
@@ -2158,12 +2448,6 @@ class Scheduler:
                     and not self._automatic_retry(record, now)
                 ):
                     return {"day": day, **record}
-            # Validate credentials before creating an attempted model run; never store their values.
-            private_environment(self.config.env_file)
-            if not self.config.source_dir.is_dir() or not self.config.font_file.is_file():
-                raise ValueError("Frozen source directory or Chinese font is unavailable")
-            if is_locked(self.root / "generator.lock"):
-                raise Busy("A generation worker is still active")
             record = record or {
                 "status": "new",
                 "attempts": [],
@@ -2171,6 +2455,27 @@ class Scheduler:
                 "source_qa": "pending",
                 "resume": {},
             }
+            inherited_selection = None
+            if selection is None and not paper_screen_only:
+                try:
+                    inherited_selection = _pending_selection(record, self.root)
+                except (OSError, ValueError, KeyError, TypeError):
+                    self._failure(
+                        record,
+                        _pending_recovery_hint(day, record.get("paper_selection")),
+                        now,
+                        review=True,
+                    )
+                    self.save(state)
+                    return {"day": day, **record}
+                if inherited_selection:
+                    selection, selection_sha256 = inherited_selection
+            # Validate credentials before creating an attempted model run; never store their values.
+            private_environment(self.config.env_file)
+            if not self.config.source_dir.is_dir() or not self.config.font_file.is_file():
+                raise ValueError("Frozen source directory or Chinese font is unavailable")
+            if is_locked(self.root / "generator.lock"):
+                raise Busy("A generation worker is still active")
             attempt_root = self.root / "days" / day / "attempts"
             sequence = len(record["attempts"]) + 1
             attempt = attempt_root / f"attempt-{sequence:04d}"
@@ -2197,17 +2502,29 @@ class Scheduler:
                     paper_screen_evidence=evidence,
                     paper_screen_evidence_sha256=evidence_sha256,
                 )
-            command, output, phase = self._plan(
-                day,
-                record,
-                attempt,
-                override,
-                seed,
-                guidance_sha256,
-                review,
-                source_review_sha256,
-                **paper_options,
-            )
+            try:
+                command, output, phase = self._plan(
+                    day,
+                    record,
+                    attempt,
+                    override,
+                    seed,
+                    guidance_sha256,
+                    review,
+                    source_review_sha256,
+                    **paper_options,
+                )
+            except (OSError, ValueError, KeyError, TypeError):
+                if not inherited_selection:
+                    raise
+                self._failure(
+                    record,
+                    f'Cannot validate inherited selection or resume; review then use run-once --date {day} --retry --paper-selection-checkpoint "{selection}"',
+                    now,
+                    review=True,
+                )
+                self.save(state)
+                return {"day": day, **record}
             attempt.mkdir(parents=True, exist_ok=False, mode=0o700)
             job_id = uuid.uuid4().hex
             job_file = attempt / "job.json"
@@ -2314,6 +2631,7 @@ class Scheduler:
                 record["automatic_attempts"] += 1
             record.pop("candidate", None)
             record.pop("paper_selection", None)
+            record.pop("legacy_pending_reuse", None)
             record.pop("worker_pid", None)
             record.pop("worker_identity", None)
             state["days"][day] = record

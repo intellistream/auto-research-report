@@ -150,7 +150,15 @@ def test_vllm_m_instance_label_requires_source_proof_of_instances_and_coupling()
     draft = "Mooncake-[6P+6D] 与 vLLM-[12M] 比较。"
     expected = "Mooncake（6 个预填充实例配 6 个解码实例） 与 12 个未拆分的 vLLM 实例比较。"
     assert paragraph(draft, sources) == expected
-    assert reader_field_issue("effects_and_limits", expected, sources) is None
+    assert reader_field_issue("effects_and_limits", expected, sources)
+    assert (
+        reader_field_issue(
+            "effects_and_limits",
+            expected,
+            sources + ("Mooncake uses 6 prefill instances and 6 decode instances.",),
+        )
+        is None
+    )
 
 
 @pytest.mark.parametrize(

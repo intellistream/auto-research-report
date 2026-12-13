@@ -1,6 +1,7 @@
 """Source-bound review of exactly the fields shown to the daily report reader."""
 
 import re
+from dataclasses import replace
 from decimal import ROUND_HALF_UP, Decimal
 from html import unescape
 from itertools import pairwise
@@ -56,6 +57,7 @@ from sage_vllm_daily.editorial.measurement_provenance import BEFORE_FINAL_REWORK
 from sage_vllm_daily.operators.search.screen_input import measurement_comparisons
 from sage_vllm_daily.review.profile import ReportProfile
 from sage_vllm_daily.review.rules import (
+    _canonical,
     _has_condition,
     _number_supported,
     _rounded,
@@ -532,6 +534,95 @@ def _byte_quantities(text):
 def _display_quantity_text(text):
     # Identifier hyphens are not negative readings; Chinese/English count
     # scales express the same quantity (2.5 万 = 25 k = 25000).
+    # Section/step labels identify prose, not measurements, in either notation.
+    text = re.sub(
+        r"第\s*[零〇一二两三四五六七八九十百\d]+\s*(?:章|节|步|项|条|段|次|轮|个|行)", "", text
+    )
+    digits = dict(zip("零〇一二两三四五六七八九", "001223456789", strict=True))
+
+    def chinese(number):
+        whole, point, fraction = number.partition("点")
+        scale = 1
+        if point and fraction and fraction[-1] in "千万亿":
+            scale = {"千": 1000, "万": 10000, "亿": 100000000}[fraction[-1]]
+            fraction = fraction[:-1]
+        if point and (not fraction or any(char not in digits for char in fraction)):
+            return None
+        last_unit = max(
+            (index for index, char in enumerate(whole) if char in "十百千万亿"), default=-1
+        )
+        if (
+            last_unit >= 0
+            and whole[last_unit] != "十"
+            and whole[last_unit + 1 :]
+            and "零" not in whole[last_unit + 1 :]
+            and "〇" not in whole[last_unit + 1 :]
+        ):
+            return None  # Colloquial 一百二 is ambiguous; never invent its exact value.
+        if all(char in digits for char in whole):
+            value = "".join(digits[char] for char in whole)
+        else:
+            total = section = current = 0
+            for char in whole:
+                if char in digits:
+                    current = int(digits[char])
+                elif char in "十百千":
+                    section += (current or 1) * {"十": 10, "百": 100, "千": 1000}[char]
+                    current = 0
+                else:
+                    group_scale = {"万": 10000, "亿": 100000000}[char]
+                    section += current
+                    total = (
+                        (total + section) * group_scale
+                        if char == "亿"
+                        else total + section * group_scale
+                    )
+                    section = current = 0
+            value = str(total + section + current)
+        value += "." + "".join(digits[char] for char in fraction) if point else ""
+        return format(Decimal(value) * scale, "f")
+
+    def quantity(match):
+        number, unit = match["number"], match["unit"]
+        suffix = text[match.end() :]
+        if number in {"千", "万", "亿"} and re.search(r"\d[\d,.eE+-]*\s*$", text[: match.start()]):
+            return match[0]  # The scale in 1.5 亿 belongs to the Arabic number.
+        if (
+            unit in {"个", "次", "台", "卡"}
+            and number == "一"
+            or unit == "次"
+            and re.match(r"提交|启动|(?:时间|空间|计算)?复杂度", suffix)
+            or unit == "个"
+            and suffix.startswith("批次")
+        ):
+            return match[0]
+        value = chinese(number)
+        if value is None:
+            return match[0]
+        if unit == "成":
+            value, unit = format(Decimal(value) * 10, "f"), "%"
+        if re.fullmatch(r"(?:[张块颗枚台个]\s*)?(?:显卡|加速卡|GPUs?|NPUs?|卡)", unit, re.I):
+            unit = "卡"
+        return ("-" if match["sign"] else "") + value + unit
+
+    text = re.sub(
+        r"百分之([零〇一二两三四五六七八九十百千万亿点]+)",
+        lambda match: (chinese(match[1]) + "%") if chinese(match[1]) is not None else match[0],
+        text,
+    )
+    text = re.sub(
+        r"([一二两三四五六七八九十])成([零〇一二两三四五六七八九])",
+        lambda match: format(Decimal(chinese(match[1])) * 10 + Decimal(chinese(match[2])), "f")
+        + "%",
+        text,
+    )
+
+    text = re.sub(
+        r"(?<![数几上负零〇一二两三四五六七八九十百千万亿点])(?P<sign>负?)(?P<number>[零〇一二两三四五六七八九十百千万亿点]+)\s*(?P<unit>(?:[张块颗枚台个]\s*)?(?:显卡|加速卡|GPUs?|NPUs?|卡)|[毫微纳]?秒钟?|分钟|小时|钟头|倍|成|[%％]|台|个|次|词元|令牌|请求|[千兆吉太]字节)",
+        quantity,
+        text,
+        flags=re.I,
+    )
     text = re.sub(r"(?<=[A-Za-z0-9_])(?<!\de)(?<!\dE)-(?=\d)", " ", text)
     text = re.sub(r"\bboth\b", "two", text, flags=re.I)
     scales = {
@@ -572,11 +663,52 @@ def _display_quantity_text(text):
     )
 
 
+def _display_quantity_matches(number, raw, *, decline=False, approximate=False):
+    """Compare units and precision before rejecting any competing source quantity."""
+    value = raw.value
+    source_quantum = Decimal(10) ** -raw.decimal_places
+    target_quantum = Decimal(10) ** -number.decimal_places
+    if number.unit and raw.unit:
+        dimension, base = _canonical(raw)
+        target_dimension, _ = _canonical(number)
+        if dimension != target_dimension:
+            return False
+        scale = _canonical(replace(number, value=Decimal(1)))[1]
+        value = base / scale
+        source_quantum *= _canonical(replace(raw, value=Decimal(1)))[1] / scale
+    if decline and number.value > 0:
+        value = abs(value)
+    return value == number.value or (
+        source_quantum < target_quantum
+        and (number.decimal_places > 0 or approximate)
+        and _rounded(value, number)
+    )
+
+
 def _display_numbers_anchored(text, excerpts):
     text, excerpts = _display_quantity_text(text), _display_quantity_text(excerpts)
     if _byte_quantities(text) - _byte_quantities(excerpts):
         return False
     readings = extract_numbers(text)
+    reported = extract_numbers(excerpts)
+    for number in readings:
+        same_values = [raw for raw in reported if raw.value == number.value]
+        clause = re.split(r"[。；;\n]", text[: number.start])[-1]
+        decline = bool(re.search(r"下降|降低|减少|缩短|回落|降|少|差", clause))
+        approximate = bool(re.search(r"(?:约|大约|近)\s*$", clause))
+        if (
+            number.unit
+            and same_values
+            and not any(
+                _display_quantity_matches(number, raw, decline=decline, approximate=approximate)
+                for raw in reported
+            )
+            and not (
+                number.unit in {"%", "x"}
+                and _number_supported(number, text, [excerpts], ReportProfile())
+            )
+        ):
+            return False
     # Digits in identifiers (PP1, Qwen3, FP8) and conceptual prose counts
     # (两次提交) are not measured quantities. Hardware is checked separately.
     required = set().union(*(_numbers(n.raw) for n in readings))
@@ -587,13 +719,18 @@ def _display_numbers_anchored(text, excerpts):
             r"[数几上]?[负零〇一二两三四五六七八九十百千万亿点]+\s*(?:秒|倍|[%％]|台|卡|个|次)",
             text,
         )
-        if not (match[0].endswith("次") and re.match(r"提交|启动", text[match.end() :]))
+        if not (
+            match[0].endswith("次")
+            and re.match(r"提交|启动", text[match.end() :])
+            or match[0] in {"两个", "二个"}
+            and text[match.end() :].startswith("批次")
+            and len({n.raw for n in readings if _numbers(n.raw) <= _numbers(excerpts)}) >= 2
+        )
         for number in _numbers(match[0])
     )
     missing = _unanchored_fact_numbers(text, excerpts) & required
     if not missing:
         return True
-    reported = extract_numbers(excerpts)
     for number in readings:
         tokens = _numbers(number.raw) & missing
         if not tokens:
@@ -602,14 +739,7 @@ def _display_numbers_anchored(text, excerpts):
         decline = bool(re.search(r"下降|降低|减少|缩短|回落|降|少|差", clause))
         approximate = bool(re.search(r"(?:约|大约|近)\s*$", clause))
         for raw in reported:
-            if number.unit and raw.unit and number.unit != raw.unit:
-                continue
-            value = abs(raw.value) if decline and number.value > 0 else raw.value
-            if value == number.value or (
-                raw.decimal_places > number.decimal_places
-                and (number.decimal_places > 0 or approximate)
-                and _rounded(value, number)
-            ):
+            if _display_quantity_matches(number, raw, decline=decline, approximate=approximate):
                 missing.difference_update(tokens)
                 break
         if (

@@ -17,7 +17,7 @@ from sage_vllm_daily.daily_report import model_setup
 from sage_vllm_daily.daily_report.generation import ModelGenerator
 from sage_vllm_daily.daily_report.model_routing import HybridModelGenerator
 from sage_vllm_daily.daily_report.prose import unexplained_english
-from sage_vllm_daily.daily_report.reader import reader_field_issue
+from sage_vllm_daily.daily_report.reader import reader_field_assessment, reader_field_issue
 from sage_vllm_daily.daily_report.reader_delivery import (
     ReaderReviewProtocol,
     _display_numbers_anchored,
@@ -34,7 +34,7 @@ from sage_vllm_daily.daily_report.relation_audit import (
     bind_relation_audit,
     validate_relation_audit,
 )
-from sage_vllm_daily.orchestration.daily_report import DailyReportFailed, run_daily_report
+from sage_vllm_daily.orchestration.daily_report import run_daily_report
 
 card = publication_fixtures.card
 pipeline = publication_fixtures.pipeline
@@ -244,7 +244,10 @@ def test_standard_inference_terms_are_allowed_in_chinese_prose(term):
 def test_standard_terms_do_not_waive_untranslated_english_sentences():
     text = "通过 GPTQ 和 JIT 优化 CT 加载路径，减少同一模型的重复编译。"
     assert reader_field_issue("optimization", text, ()) is None
-    assert reader_field_issue("optimization", text + " This greatly improves everything.", ())
+    assessment = reader_field_assessment(
+        "optimization", text + " This greatly improves everything.", ()
+    )
+    assert not assessment["fact_risks"] and assessment["style_notes"]
 
 
 @pytest.mark.parametrize("length", [256, 320, 321])
@@ -253,10 +256,9 @@ def test_effect_length_keeps_counterexamples_and_still_has_a_hard_cap(length):
     text = core + "仅适用该组请求回放条件。" * 30
     text = text[: length - 1] + "。"
     assert len(text) == length
-    issue = reader_field_issue("effects_and_limits", text, ())
-    assert (issue is None) == (length <= 320)
-    if issue:
-        assert "320" in issue
+    assessment = reader_field_assessment("effects_and_limits", text, (text,))
+    assert not assessment["fact_risks"] and assessment["content_usable"]
+    assert bool(assessment["style_notes"]) == (length > 320)
 
 
 def test_long_counterexample_has_room_in_source_bound_review_and_checkpoint():
@@ -307,19 +309,18 @@ def test_local_draft_rejection_retains_the_specific_reason(pipeline, tmp_path):
             return self.draft_reader_entry(card_id, sources)
 
     target = tmp_path / "local-rejection"
-    with pytest.raises(DailyReportFailed, match="reader_projection"):
-        run_daily_report(
-            source,
-            target,
-            Rejected(),
-            day=DAY,
-            source_collection_path=archive,
-            direct_reader_writing=True,
-        )
-    [diagnostic] = target.rglob("reader-draft-failures.json")
-    [failure] = json.loads(diagnostic.read_bytes())
-    assert "320" in failure["unresolved"]["effects_and_limits"]
-    assert "同组请求回放存在退化边界。" not in json.dumps(failure, ensure_ascii=False)
+    run_daily_report(
+        source,
+        target,
+        Rejected(),
+        day=DAY,
+        source_collection_path=archive,
+        direct_reader_writing=True,
+    )
+    assert not list(target.rglob("reader-draft-failures.json"))
+    manifest = json.loads((target / "manifest.json").read_bytes())
+    assert manifest["status"] != "failed" and not manifest["publication_ready"]
+    assert any("style_notes" in row["categories"] for row in manifest["review_checklist"])
 
 
 @pytest.mark.parametrize("isolating", [False, True])
@@ -359,27 +360,15 @@ def test_truncated_priority_keeps_budget_and_later_verified_checkpoints(
 
     generator = Truncated()
     target = tmp_path / "isolated-deep"
-    if failure_stage == "draft":
-        with pytest.raises(DailyReportFailed, match="reader_projection"):
-            run_daily_report(
-                source,
-                target,
-                generator,
-                day=DAY,
-                source_collection_path=archive,
-                direct_reader_writing=True,
-                isolate_reader_failures=isolating,
-            )
-    else:
-        run_daily_report(
-            source,
-            target,
-            generator,
-            day=DAY,
-            source_collection_path=archive,
-            direct_reader_writing=True,
-            isolate_reader_failures=isolating,
-        )
+    run_daily_report(
+        source,
+        target,
+        generator,
+        day=DAY,
+        source_collection_path=archive,
+        direct_reader_writing=True,
+        isolate_reader_failures=isolating,
+    )
     [delivery_path] = target.rglob("reader-delivery.json")
     deliveries = json.loads(delivery_path.read_bytes())
     assert all(
@@ -394,12 +383,14 @@ def test_truncated_priority_keeps_budget_and_later_verified_checkpoints(
     assert state["deep_calls"] == 1 and state["pending"] is None
     assert state["failure_types"][failed_id] == "_OutputTruncated"
     assert len(deep.calls) == 1
-    assert len(flash.calls) == (1 if failure_stage == "draft" else 3)
+    assert len(flash.calls) == 3
     output = delivery_path.parent
     manifest = json.loads((output / "manifest.json").read_bytes())
-    assert manifest["status"] == ("failed" if failure_stage == "draft" else "complete_with_pending")
+    assert manifest["status"] == (
+        "internal_partial" if failure_stage == "draft" else "complete_with_pending"
+    )
     if failure_stage == "draft":
-        assert manifest["error_code"] == "report_completion_below_minimum"
+        assert manifest["completion_ratio"] == 2 / 3 and not manifest["publication_ready"]
     else:
         assert manifest["completion_ratio"] == 1
     diagnostics = json.loads((output / "diagnostics.json").read_bytes())

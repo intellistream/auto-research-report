@@ -787,7 +787,6 @@ def load_normal_selection(path, checksum, *, day, collection_path, source_snapsh
             row.get("decision_policy_sha256", POLICY_SHA256) != POLICY_SHA256
             for row in audit.get("decisions", [])
         )
-        or not selection_readiness(audit)["can_continue"]
     ):
         raise ValueError("paper_selection_requires_complete_normal_checkpoint_without_reader")
     parent, _ = _read_ref(inputs["parent_cards_ref"], path.parent)
@@ -879,8 +878,6 @@ class PaperHighValueScreen(MapFunction):
                     title_normalizer=self.title_normalizer,
                 )
                 audit = json.loads(path.read_bytes())
-            if not selection_readiness(audit)["can_continue"]:
-                raise PaperScreenPending("paper_high_value_screen_pending")
             admitted = set(audit["selected_card_ids"])
             subjects = [
                 s
@@ -913,4 +910,4 @@ class PaperHighValueScreen(MapFunction):
 
 
 class PaperScreenPending(ValueError):
-    """Too few paper decisions completed to safely start INITIAL."""
+    """Legacy exception retained for callers; low coverage no longer stops INITIAL."""

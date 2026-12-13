@@ -2,6 +2,10 @@
 
 import re
 
+from sage_vllm_daily.contracts.reader_receipts import (
+    READER_EXCEPTION_DETAIL as _EXCEPTION_DETAIL,
+)
+from sage_vllm_daily.contracts.reader_receipts import READER_FILE_PATH as _FILE_PATH
 from sage_vllm_daily.editorial.mechanisms import validate_mechanisms
 from sage_vllm_daily.editorial.protected_results import UnitPacket, assemble_results, render_unit
 
@@ -32,11 +36,7 @@ _MODEL_OR_HARDWARE = re.compile(
 )
 _ARCHITECTURE_NAME = re.compile(r"MI\d{3}[A-Za-z]{0,2}|gfx\d{2,4}[a-z]?|SM\d{2,3}[a-z]?", re.I)
 _BYTE_READING = re.compile(r"(?<![A-Za-z0-9_.])\d[\d,.]*[ \t]*(?:[KMGT](?:i)?B)(?![A-Za-z0-9_./-])")
-_FILE_PATH = re.compile(r"(?:[A-Za-z_][\w.-]*[/\\])+([A-Za-z_][\w.-]*\.[A-Za-z]+)\b")
 _QUALIFIED_NAME = re.compile(r"\b(?:[A-Za-z_]\w*\.){2,}([A-Za-z_]\w*)\b")
-_EXCEPTION_DETAIL = re.compile(
-    r"\b([A-Z][A-Za-z]*(?:Error|Exception)):\s*[^\u3400-\u9fff，。；：\n]+"
-)
 _NO_TEST_PERFORMED = re.compile(
     r"未测|没(?:有)?测(?:过|量)|"
     r"(?:未|没有)(?:在[^。；，]{1,36})?(?:(?:执行|进行|开展|做)(?:过)?[^。；，]{0,12})?(?:测试|测量|验证)"
@@ -113,6 +113,33 @@ def source_terms_readable(text, sources):
             )
             for term in architectures
         )
+    )
+
+
+def unsupported_source_literals(text, sources):
+    """Known generic vocabulary is safe; concrete identifiers must occur in evidence."""
+    sources = tuple(sources)
+    declared = {term.casefold() for source in sources for term in _LATIN_TERM.findall(source)}
+    commands = {
+        command
+        for command in re.findall(r"(?<![\w-])--[a-z][a-z0-9-]*(?:=[\w.-]+)?", text)
+        if not any(command in source for source in sources)
+    }
+    return sorted(
+        commands
+        | {
+            term
+            for term in _LATIN_TERM.findall(text)
+            if re.search(r"[A-Za-z]", term)
+            and term.casefold() not in _PLAIN_TERM_SPELLINGS
+            and term.casefold() not in declared
+            and (
+                _MODEL_OR_HARDWARE.fullmatch(term)
+                or _ARCHITECTURE_NAME.fullmatch(term)
+                or "_" in term
+                or any(char.isupper() for char in term[1:])
+            )
+        }
     )
 
 

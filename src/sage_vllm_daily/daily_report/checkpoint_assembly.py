@@ -43,7 +43,7 @@ class CheckpointGenerator:
         if self.prior_report is not None:
             prior = next(row for row in self.prior_report.chapters if row.key == chapter)
             return GroupReply(
-                intro=prior.intro,
+                intro=f"以下续装本栏目已写出的 {len(cards)} 条草稿，待人工核对。",
                 groups=[]
                 if chapter == "papers"
                 else [
@@ -62,8 +62,6 @@ class CheckpointGenerator:
         )
 
     def summarize(self, entries):
-        if self.prior_report is not None:
-            return self.prior_report.summary
         return f"本期从既有检查点续装 {len(entries)} 条草稿。正文与原自动审读记录一并保留，待人工核对签字；本次未调用模型。"
 
 
@@ -156,6 +154,66 @@ def assemble_from_checkpoint(checkpoint, output, *, day, font_files=None):
     failures = [AnalysisFailure.model_validate(row) for row in read("analysis-failures.json", [])]
     paper = read("paper-selection.json", {})
     inventory = read("pr-inventory.json", {})
+    unscreened = ()
+    if not paper and (
+        "legacy-paper-failure-scope.json" in blobs
+        or old.get("legacy_archive_paper_ids")
+        or any(row.event_id.startswith("arxiv:") for row in failures)
+        or any(
+            row.get("event_id", "").startswith("arxiv:")
+            for row in inventory.get("analysis_failures", [])
+        )
+    ):
+        from sage_vllm_daily.contracts.paper_failures import (
+            legacy_analysis_failures,
+            legacy_paper_failure_scope,
+        )
+
+        native = [json.loads(line) for line in blobs["cards.jsonl"].splitlines() if line.strip()]
+        ledger = [row.model_dump(mode="json") for row in failures]
+        if inventory and legacy_analysis_failures(inventory.get("analysis_failures", [])) != ledger:
+            raise ValueError("legacy_paper_failure_ledger_changed")
+        if "legacy-paper-failure-scope.json" in blobs:
+            proof = read("legacy-paper-failure-scope.json")
+            if (
+                not isinstance(proof, dict)
+                or proof.get("schema_version") != "legacy-paper-failure-scope/1"
+                or proof.get("date_basis") not in {"announcement", "first_submission"}
+                or not proof.get("collection_manifest_sha256")
+                or proof["collection_manifest_sha256"]
+                != read("diagnostics.json", {}).get("reader_source_sha256")
+                or inventory
+                and proof["collection_manifest_sha256"]
+                != inventory.get("collection_manifest_sha256")
+            ):
+                raise ValueError("legacy_paper_failure_scope_binding")
+            scope = legacy_paper_failure_scope(
+                proof["records"],
+                native,
+                [
+                    json.loads(line)
+                    for line in blobs.get("events.jsonl", b"").splitlines()
+                    if line.strip()
+                ],
+                ledger,
+                date_basis=proof["date_basis"],
+                day=day.isoformat(),
+            )
+            if any(proof.get(key) != value for key, value in scope.items()) or (
+                scope["archive_paper_ids"] != old.get("legacy_archive_paper_ids")
+            ):
+                raise ValueError("legacy_paper_failure_scope_changed")
+            unscreened = scope["unscreened_failed_item_ids"]
+        else:
+            native_ids = sorted(
+                f"arxiv:{event['arxiv_id']}@{event['version']}"
+                for card in native
+                if (event := card.get("event", {})).get("arxiv_id")
+            )
+            if native_ids != old.get("legacy_archive_paper_ids") or any(
+                row.event_id.startswith("arxiv:") for row in failures
+            ):
+                raise ValueError("legacy_paper_missing_decision_or_failure")
     days = {
         value.get("day")
         for value in (old, inventory, paper, read("input.json", {}), read("selection.json", {}))
@@ -198,6 +256,7 @@ def assemble_from_checkpoint(checkpoint, output, *, day, font_files=None):
         deliveries,
         expected_ids=paper.get("selected_card_ids", ()),
         failures=failures,
+        unscreened_failed_ids=unscreened,
     )
     cards = adapt_cards(batch)
     prior_report = None
@@ -262,7 +321,7 @@ def assemble_from_checkpoint(checkpoint, output, *, day, font_files=None):
     for cid in readiness["expected_item_ids"]:
         decision = decisions.get(cid)
         record = deliveries.get(cid, {})
-        receipt = record.get("receipt", {})
+        receipt = record.get("receipt") or {}
         if (
             decision
             and decision["status"] == "ready"
@@ -313,7 +372,7 @@ def assemble_from_checkpoint(checkpoint, output, *, day, font_files=None):
             "card_id": "report-summary",
             "stage": "summary",
             "status": "needs_review",
-            "reason": "沿用检查点原有归纳与分组，未新增审读，请人工核对覆盖范围。"
+            "reason": "沿用检查点分组，按本次条目表重建数量说明；未新增事实审读，请人工核对覆盖范围。"
             if prior_report
             else "本次离线续装仅生成草稿目录导语与数量说明，需人工编写和复核本日归纳。",
         }
@@ -327,6 +386,7 @@ def assemble_from_checkpoint(checkpoint, output, *, day, font_files=None):
         publication=publication,
         expected_ids=readiness["expected_item_ids"],
         written_ids=readiness["written_item_ids"],
+        unscreened_ids=unscreened,
     )
     manifest = {
         **old,
@@ -349,6 +409,11 @@ def assemble_from_checkpoint(checkpoint, output, *, day, font_files=None):
         "analysis_failures": len(failures),
         "writing_failures": old.get("writing_failures", 0),
     }
+    if projection and projection.get("coverage_notice"):
+        historical = {"day": str(batch.day), "text": projection["coverage_notice"]}
+        records = manifest.setdefault("historical_coverage_notices", [])
+        if historical not in records:
+            records.append(historical)
     for key in (
         "error_type",
         "error_code",
@@ -390,7 +455,7 @@ def assemble_from_checkpoint(checkpoint, output, *, day, font_files=None):
             },
         )
         write_json(output / "review-checklist.json", checklist)
-        require_written_drafts(manifest, readiness)
+        require_written_drafts(manifest, readiness, selection=paper, batch=batch)
         review_ids = {row["card_id"] for row in checklist}
         batch.reader_ready_ids = [row["item_id"] for row in publication["ready_items"]]
         # Candidate outcomes are publication decisions, independent of visible drafts.
@@ -415,7 +480,7 @@ def assemble_from_checkpoint(checkpoint, output, *, day, font_files=None):
             }
         manifest["reader_delivery"] = {
             status: sum(
-                deliveries.get(card.card_id, {}).get("receipt", {}).get("status", "unverified")
+                (deliveries.get(card.card_id, {}).get("receipt") or {}).get("status", "unverified")
                 == status
                 for card in cards
             )
@@ -439,6 +504,18 @@ def assemble_from_checkpoint(checkpoint, output, *, day, font_files=None):
                 "ready": len(ready_papers),
                 "pending": len(set(paper["selected_card_ids"]) - ready_papers),
             }
+        from sage_vllm_daily.daily_report.draft_delivery import update_coverage_notice
+
+        update_coverage_notice(manifest, batch)
+        if prior_report:
+            historical_summary = {
+                "day": str(prior_report.day),
+                "text": prior_report.summary,
+            }
+            manifest.setdefault("historical_summary", historical_summary)
+            summaries = manifest.setdefault("historical_summaries", [])
+            if historical_summary not in summaries:
+                summaries.append(historical_summary)
         manifest["title_failures"] = sum(card.content.title_status == "failed" for card in cards)
         manifest["provisional_locations"] = sum(
             card.content.location_basis in {"title_hint", "default_scheduling"} for card in cards
@@ -486,9 +563,16 @@ def assemble_from_checkpoint(checkpoint, output, *, day, font_files=None):
             (source / name).read_bytes() != raw for name, raw in blobs.items()
         ):
             raise ValueError("Source checkpoint changed during assembly")
-        manifest["status"] = "complete_with_pending"
+        manifest["status"] = (
+            "internal_partial"
+            if manifest["delivery_result"]["state"] == "partial_draft"
+            else "complete_with_pending"
+        )
     except Exception as error:
         manifest.update(status="failed", error_type=type(error).__name__)
+        manifest["artifact_valid"] = False
+        if "delivery_result" in manifest:
+            manifest["delivery_result"].update(artifact_valid=False, state="failed")
         if hasattr(error, "code"):
             manifest.update(error_code=error.code, check_details=error.details)
         raise DailyReportFailed(manifest["stage"], type(error).__name__) from None

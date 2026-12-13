@@ -432,6 +432,12 @@ def main() -> int:
 
         manifest = json.loads((report_path.parent / "manifest.json").read_text(encoding="utf-8"))
         status = manifest["status"]
+        from sage_vllm_daily.daily_report.draft_delivery import internal_partial_notice
+
+        if notice := internal_partial_notice(manifest, report_path.parent):
+            print(notice)
+            print(f"Word draft: {report_path.with_suffix('.docx')}")
+            return 0
         if status == "no_cards":
             print(f"No eligible cards; coverage and pending diagnostics: {report_path.parent}")
             return 0

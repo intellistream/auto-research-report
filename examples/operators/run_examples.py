@@ -523,7 +523,6 @@ def paper_high_value_screen():
     from sage_vllm_daily.operators.search._paper_screen_sources import make_source_snapshot_replay
     from sage_vllm_daily.operators.search.paper_high_value import (
         PaperHighValueScreen,
-        PaperScreenPending,
     )
     from sage_vllm_daily.orchestration.source_review import _fulltext_title, read_source_supplement
     from sage_vllm_daily.retrieval.storage import save_collection
@@ -786,10 +785,9 @@ def paper_high_value_screen():
                     title_normalizer=_fulltext_title,
                 )
                 with patch.object(paper_high_value, "LLMClient", external_client("pending")):
-                    pending_error = expect_error(
-                        PaperScreenPending,
-                        lambda: node.execute(SearchEvents(bundle, DAY, 20).execute()),
-                    )
+                    pending_batch = node.execute(SearchEvents(bundle, DAY, 20).execute())
+                pending_kept = [subject.subject_id for subject in pending_batch["subjects"]]
+                assert pending_kept and paper_id not in pending_kept
                 assert json.loads((root / "pending/selection.json").read_bytes())[
                     "pending_card_ids"
                 ] == [paper_id]
@@ -824,7 +822,7 @@ def paper_high_value_screen():
         return {
             "合成离线示例": True,
             **outputs,
-            "待核阻止分析": pending_error,
+            "待核论文隔离且工程继续": pending_kept,
             "原文漂移拒绝": drift,
             "模型固定回复次数": len(model_calls),
             "模拟版本化HTML读取": len(source_calls),

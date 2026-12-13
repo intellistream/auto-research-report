@@ -595,6 +595,7 @@ def production_input(
     pr_candidates=None,
     analysis_failures=(),
     failed_events=(),
+    unscreened_paper_ids=(),
     select_effects=None,
     polish_entry=None,
     polish_title=None,
@@ -860,6 +861,8 @@ def production_input(
                 by_work[draft.work_id] = draft
         failed = {failure.event_id: failure for failure in analysis_failures}
         for failure_id, event in failed_events:
+            if failure_id in unscreened_paper_ids:
+                continue
             if isinstance(event, PaperEvent):
                 draft = pending_display_card(paper_event=event, failure=failed[failure_id])
             else:

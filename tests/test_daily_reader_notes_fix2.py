@@ -140,11 +140,14 @@ def test_checkpoint_preserves_full_historical_scope_and_internal_review(
     output = assemble_from_checkpoint(source, tmp_path / "resumed", day=day)
     report, md, word, _ = exported_text(output)
     notice = row["coverage_notice"]
-    assert report["coverage_notice"] == notice and escape(notice) in md and notice in word
+    assert all(notice not in text for text in (report["coverage_notice"], md, word))
+    assert report["coverage_notice"].count("本期已写") == 1
+    assert report["coverage_notice"].startswith("本期已写 85 条")
     assert report["reader_notes"] == [CHECKPOINT_NOTE + PENDING_NOTE]
     assert all(len(note) <= 160 for note in report["reader_notes"])
     assert before == {path.name: path.read_bytes() for path in source.iterdir() if path.is_file()}
     saved = json.loads((output / "manifest.json").read_bytes())
+    assert {"day": day.isoformat(), "text": notice} in saved["historical_coverage_notices"]
     checklist = json.loads((output / "review-checklist.json").read_bytes())
     assert saved["model_calls"] == 0 and saved["publication_ready"] is False
     assert saved["review_status"] == "needs_review" and saved["review_checklist"] == checklist
@@ -154,6 +157,12 @@ def test_checkpoint_preserves_full_historical_scope_and_internal_review(
     for name in ("reader-entries.json", "reader-delivery.json"):
         assert (output / name).read_bytes() == before[name]
     original.assert_clean_exports(output)
+    again = assemble_from_checkpoint(output, tmp_path / "resumed-again", day=day)
+    second, second_md, second_word, _ = exported_text(again)
+    assert second["coverage_notice"] == report["coverage_notice"]
+    assert second["summary"] == report["summary"]
+    for text in (second_md, second_word):
+        assert notice not in text and text.count("本期已写") == 1
 
 
 def test_existing_short_notes_and_scope_are_never_replaced_or_duplicated():

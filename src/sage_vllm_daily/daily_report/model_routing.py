@@ -3,6 +3,7 @@
 import copy
 import hashlib
 import json
+import math
 import os
 import re
 import stat
@@ -10,8 +11,12 @@ from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from uuid import uuid4
 
-from sage_vllm_daily.agents.harness import HarnessError, LLMResponse, _InvalidFinalJSON
-from sage_vllm_daily.daily_report.generation import ModelGenerator
+from sage_vllm_daily.agents.harness import (
+    HarnessError,
+    LLMResponse,
+    _InvalidFinalJSON,
+)
+from sage_vllm_daily.daily_report.generation import ModelGenerator, ReportModelUnavailable
 
 _WRITING = {"reader_entry", "reader_edit", "reader_single"}
 _SUMMARY = {"summary", "summary_day", "summary_day_structured"}
@@ -150,6 +155,26 @@ def _short(value, limit):
 
 def _settings(value):
     return asdict(value) if is_dataclass(value) else vars(value)
+
+
+def _safe_priority_failure(state):
+    """Only explicit pre-send or measured rejection receipts permit fallback."""
+    if not isinstance(state, dict) or state.get("retry_safe") is not True:
+        return False
+    if state.get("stage") == "not_sent":
+        return state.get("usage") == "none" and "http_status" not in state
+    amount = state.get("amount_usd")
+    status = state.get("http_status")
+    return (
+        state.get("stage") == "server_rejected"
+        and state.get("usage") == "known"
+        and type(status) is int
+        and (status == 429 or 500 <= status < 600)
+        and state.get("billing_source") in {"go", "go-plus", "go-teams"}
+        and type(amount) in (int, float)
+        and math.isfinite(amount)
+        and amount >= 0
+    )
 
 
 class _DailyState:
@@ -376,6 +401,25 @@ class HybridModelGenerator(ModelGenerator):
             )
         ):
             raise RuntimeError("hybrid_state_plan_error_code_invalid")
+        if (
+            plan is not None
+            and "priority_selection_skipped" in plan
+            and (
+                plan["priority_selection_skipped"] is not True
+                or plan["status"] != "selection_failed"
+                or plan.get("error_code") != "selector_failed"
+                or plan.get("selected") != []
+                or not _safe_priority_failure(plan.get("delivery_state"))
+                or plan.get("error_type")
+                not in {
+                    "HarnessError",
+                    "ModelRateLimited",
+                    "ModelTransportError",
+                    "ReportModelUnavailable",
+                }
+            )
+        ):
+            raise RuntimeError("hybrid_state_plan_skip_invalid")
         if plan is not None and "recovery" in plan:
             audit = plan["recovery"]
             if (
@@ -488,7 +532,11 @@ class HybridModelGenerator(ModelGenerator):
                 self.priority_plan = None
                 self._priority_ids.clear()
             else:
-                if self.priority_plan["status"] == "selection_failed":
+                if self.priority_plan[
+                    "status"
+                ] == "selection_failed" and not self.priority_plan.get(
+                    "priority_selection_skipped"
+                ):
                     raise HarnessError("hybrid_priority_selection_failed")
                 return self.priority_plan
         if (
@@ -496,6 +544,10 @@ class HybridModelGenerator(ModelGenerator):
             and self._saved_plan["input_hash"] == input_hash
             and self._saved_plan["status"] == "selection_failed"
         ):
+            if self._saved_plan.get("priority_selection_skipped"):
+                self.priority_plan = copy.deepcopy(self._saved_plan)
+                self._priority_ids.clear()
+                return self.priority_plan
             raise HarnessError("hybrid_priority_selection_failed")
         if self._saved_plan is not None and self._saved_plan["input_hash"] != input_hash:
             # New sources permit a new plan, but never a new daily call budget.
@@ -614,14 +666,16 @@ class HybridModelGenerator(ModelGenerator):
             self._priority_ids = {row["subject_id"] for row in selected}
             self._save_state()
             return plan
-        except (ValueError, TypeError, HarnessError) as error:
+        except (ValueError, TypeError, HarnessError, ReportModelUnavailable) as error:
+            state = getattr(error, "delivery_state", None)
+            transient = _safe_priority_failure(state) and getattr(error, "retry_safe", True) is True
             code = (
                 error.error_code
                 if isinstance(error, _SelectionInvalid)
                 else "invalid_json"
                 if isinstance(error, (json.JSONDecodeError, _InvalidFinalJSON))
                 else "selector_failed"
-                if isinstance(error, HarnessError)
+                if isinstance(error, (HarnessError, ReportModelUnavailable))
                 else "candidate_invalid"
             )
             plan.update(
@@ -629,8 +683,16 @@ class HybridModelGenerator(ModelGenerator):
                 error_type="ValueError" if isinstance(error, ValueError) else type(error).__name__,
                 error_code=code,
             )
+            if isinstance(state, dict):
+                plan["delivery_state"] = copy.deepcopy(state)
             self.fallbacks.append({"stage": "hybrid-priority", "reason": "selection_failed"})
+            if transient:
+                plan["priority_selection_skipped"] = True
+                self._priority_ids.clear()
+                self.fallbacks[-1]["reason"] = "priority_selection_skipped"
             self._save_state()
+            if transient:
+                return plan
             raise HarnessError("hybrid_priority_selection_failed") from error
 
     def _validate_selected(self, selected, valid_ids):
