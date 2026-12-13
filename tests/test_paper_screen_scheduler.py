@@ -50,6 +50,15 @@ def save_retained(instance, record):
     )
 
 
+def register_worker(instance, job_file):
+    job = scheduler.read_json(job_file)
+    active = {**job, "attempt_dir": str(job_file.parent)}
+    save_retained(
+        instance,
+        {**active, "status": "running", "job_file": str(job_file), "attempts": [active.copy()]},
+    )
+
+
 def fake_worker(instance, monkeypatch):
     calls = []
     monkeypatch.setattr(scheduler, "private_environment", lambda path: {})
@@ -303,6 +312,7 @@ def test_worker_rechecks_evidence_before_generator_or_credentials(controller, mo
         write_json(job, value)
     monkeypatch.setattr(scheduler.subprocess, "Popen", no_call)
     monkeypatch.setattr(scheduler, "private_environment", no_call)
+    register_worker(controller, job)
     assert scheduler.run_worker(job) == 1
     result = scheduler.read_json(job.parent / "result.json")
     assert result["error_type"] == "ValueError"
@@ -1369,6 +1379,7 @@ def test_queued_selection_replacement_is_rejected_at_every_boundary(controller, 
         controller.reconcile(record, DAY, NOW)
         assert record["status"] == "review_blocked" and "selection changed" in record["last_error"]
     else:
+        register_worker(controller, job_file)
         assert scheduler.run_worker(job_file) == 1
         assert scheduler.read_json(job_file.parent / "result.json")["error_type"] == "ValueError"
 
