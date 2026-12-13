@@ -2272,6 +2272,21 @@ class Scheduler:
             ]
         return [*config.generator_command, *args, *priority_args], output, "generate"
 
+    def _unregistered_disk_day(self, day: str) -> dict[str, Any] | None:
+        day_dir = self.root / "days" / day
+        # Even an empty directory or dangling link can belong to an external run.
+        # Do not inspect its contents, adopt it into state, or allocate an attempt.
+        if not os.path.lexists(day_dir):
+            return None
+        return {
+            "day": day,
+            "status": "unregistered_disk_artifacts",
+            "action": "refused",
+            "reason": "day_path_exists_without_state_record",
+            "day_dir": str(day_dir),
+            "source_qa": "pending",
+        }
+
     def run_once(
         self,
         requested: date | None = None,
@@ -2371,20 +2386,35 @@ class Scheduler:
             if running:
                 return {"day": running[0][0], **running[0][1]}
             selected = requested
+            refused_days = []
             if selected is None:
                 selected = self.config.start_date
                 while selected <= due:
-                    record = state["days"].get(selected.isoformat())
-                    if record is None or self._automatic_retry(record, now):
+                    key = selected.isoformat()
+                    record = state["days"].get(key)
+                    if key not in state["days"]:
+                        refusal = self._unregistered_disk_day(key)
+                        if refusal is None:
+                            break
+                        refused_days.append(refusal)
+                    elif self._automatic_retry(record, now):
                         break
                     selected += timedelta(days=1)
+            skipped = {"skipped_days": refused_days} if refused_days else {}
             if selected > due:
                 if requested is None and newly_blocked:
                     key = min(newly_blocked)
-                    return {"day": key, **state["days"][key]}
+                    return {"day": key, **state["days"][key], **skipped}
+                if refused_days:
+                    return {**refused_days[0], **skipped}
                 return {"status": "not_due", "due_through": due.isoformat(), "source_qa": "pending"}
             day = selected.isoformat()
             record = state["days"].get(day)
+            if (
+                day not in state["days"]
+                and (refusal := self._unregistered_disk_day(day)) is not None
+            ):
+                return refusal
             if record is not None:
                 if (
                     record["status"] in SUCCESS
@@ -2439,15 +2469,15 @@ class Scheduler:
                         )
                         if digest(selection) != selection_sha256:
                             raise ValueError("Paper selection changed while checking the retry")
-                    return {"day": day, **record}
+                    return {"day": day, **record, **skipped}
                 if record["status"] == "review_blocked" and not retry:
-                    return {"day": day, **record}
+                    return {"day": day, **record, **skipped}
                 if (
                     record["status"] == "failed"
                     and not retry
                     and not self._automatic_retry(record, now)
                 ):
-                    return {"day": day, **record}
+                    return {"day": day, **record, **skipped}
             record = record or {
                 "status": "new",
                 "attempts": [],
@@ -2467,7 +2497,7 @@ class Scheduler:
                         review=True,
                     )
                     self.save(state)
-                    return {"day": day, **record}
+                    return {"day": day, **record, **skipped}
                 if inherited_selection:
                     selection, selection_sha256 = inherited_selection
             # Validate credentials before creating an attempted model run; never store their values.
@@ -2524,7 +2554,7 @@ class Scheduler:
                     review=True,
                 )
                 self.save(state)
-                return {"day": day, **record}
+                return {"day": day, **record, **skipped}
             attempt.mkdir(parents=True, exist_ok=False, mode=0o700)
             job_id = uuid.uuid4().hex
             job_file = attempt / "job.json"
@@ -2657,7 +2687,7 @@ class Scheduler:
             worker.wait()
             self.reconcile(record, day, max(now, utcnow()))
             self.save(state)
-            return {"day": day, **record}
+            return {"day": day, **record, **skipped}
 
     def _automatic_retry(self, record: dict[str, Any], now: datetime) -> bool:
         return (
