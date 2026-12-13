@@ -593,10 +593,10 @@ def test_unregistered_attempt_and_job_creation_are_exclusive(
     if entry == "job.json":
         real_job = scheduler._exclusive_job
 
-        def exclusive_job(path, job):
+        def exclusive_job(path, job, **kwargs):
             write(path, b"external job must not be overwritten\n")
             observed["snapshot"] = snapshot(day_path)
-            return real_job(path, job)
+            return real_job(path, job, **kwargs)
 
         monkeypatch.setattr(scheduler, "_exclusive_job", exclusive_job)
     else:
@@ -1036,3 +1036,373 @@ def test_real_internal_worker_cli_rejects_native_job_replay_offline(
         assert result.returncode != 0, (result.stdout, result.stderr)
     assert (snapshot(native_job.parent), snapshot(controller.state_path)) == before
     assert_operations(operations, (0, 0, 0, 0), request)
+
+
+@pytest.mark.parametrize("failure", ["job-fsync", "state-replace"])
+@pytest.mark.parametrize("cold_state", [False, True], ids=["existing-state", "absent-state"])
+@pytest.mark.parametrize("retry", [False, True], ids=["normal-next-call", "retry-next-call"])
+def test_uncommitted_job_io_failure_unlinks_only_own_job_and_can_start_again(
+    controller, operations, monkeypatch, request, failure, cold_state, retry
+):
+    empty_state(controller)
+    if cold_state:
+        controller.state_path.unlink()
+    before = snapshot(controller.state_path)
+    days_root = controller.root / "days"
+    real_replace = os.replace
+    with monkeypatch.context() as patch:
+        if failure == "job-fsync":
+            patch.setattr(scheduler.os, "fsync", Mock(side_effect=OSError(errno.EIO, "job fsync")))
+        else:
+
+            def replace_file(source, destination):
+                if Path(destination) == controller.state_path:
+                    raise OSError(errno.EIO, "state replace before effect")
+                return real_replace(source, destination)
+
+            patch.setattr(scheduler.os, "replace", replace_file)
+        with pytest.raises(OSError) as error:
+            controller.run_once(date.fromisoformat(DAY), now=NOW)
+        assert error.value.errno == errno.EIO
+    assert snapshot(controller.state_path) == before
+    assert not os.path.lexists(days_root), "Own job and empty claim must all be removed"
+    assert not list(controller.root.glob(".pending-*"))
+    assert_operations(operations, (1, 1, 0, int(failure == "state-replace")), request)
+    for operation in operations.values():
+        operation.reset_mock()
+    result = controller.run_once(date.fromisoformat(DAY), retry=retry, now=NOW)
+    assert result["status"] == "running" and len(result["attempts"]) == 1
+    assert Path(result["attempt_dir"]).name == "attempt-0001"
+    assert result["automatic_attempts"] == int(not retry)
+    assert_operations(operations, (1, 1, 1, 3), request)
+
+
+@pytest.mark.parametrize(
+    "change", ["modified-job", "replaced-job", "committed-state", "invalid-state"]
+)
+def test_job_rollback_preserves_external_or_uncertain_ownership(
+    controller, operations, monkeypatch, request, change
+):
+    empty_state(controller)
+    day_path = controller.root / "days" / DAY
+    job_file = day_path / "attempts/attempt-0001/job.json"
+    real_replace = os.replace
+    observed = {}
+
+    def replace_file(source, destination):
+        if Path(destination) != controller.state_path:
+            return real_replace(source, destination)
+        if change == "modified-job":
+            job_file.write_bytes(b"external edit; must retain\n")
+        elif change == "replaced-job":
+            replacement = controller.root / "external-job"
+            replacement.write_bytes(job_file.read_bytes())
+            real_replace(replacement, job_file)
+        elif change == "committed-state":
+            real_replace(source, destination)
+        else:
+            controller.state_path.write_bytes(b"external invalid ledger\n")
+        observed["day"] = snapshot(day_path)
+        observed["state"] = snapshot(controller.state_path)
+        raise OSError(errno.EIO, "ambiguous publication failure")
+
+    monkeypatch.setattr(scheduler.os, "replace", replace_file)
+    with pytest.raises(OSError):
+        controller.run_once(date.fromisoformat(DAY), now=NOW)
+    assert snapshot(day_path) == observed["day"]
+    assert snapshot(controller.state_path) == observed["state"]
+    assert job_file.is_file()
+    if change == "committed-state":
+        assert controller.load()["days"][DAY]["status"] == "running"
+    assert_operations(operations, (1, 1, 0, 1), request)
+
+
+def reconciled_history(controller, *, pending=False):
+    empty_state(controller, "2026-12-10")
+    state = controller.load()
+    record = {
+        "status": "failed" if pending else "review_ready",
+        "attempts": [{"paper_selection_status": "pending"}] if pending else [],
+        "automatic_attempts": 1,
+        "source_qa": "pending",
+        "resume": {},
+        "budget": {"tokens": 42},
+    }
+    if not pending:
+        directory = controller.root / "days/2026-12-10/report"
+        write(directory / "sentinel.txt", b"changed candidate")
+        record["candidate"] = {
+            "report_dir": str(directory),
+            "artifacts": {"sentinel.txt": sha(b"original candidate")},
+        }
+    state["days"]["2026-12-10"] = record
+    state["budget"] = {"tokens": 42}
+    write(controller.state_path, json.dumps(state, indent=3).encode() + b"\n\n")
+
+
+@pytest.mark.parametrize("automatic", [False, True], ids=["candidate-explicit", "pending-auto"])
+def test_mkdir_conflict_persists_other_days_reconcile_on_the_first_call(
+    controller, operations, monkeypatch, request, automatic
+):
+    reconciled_history(controller, pending=automatic)
+    original = controller._unregistered_disk_day
+    day_path = controller.root / "days" / DAY
+    observed = {}
+
+    def between_checks(day):
+        answer = original(day)
+        if day == DAY and answer is None:
+            external_archive(day_path, observed)
+        return answer
+
+    monkeypatch.setattr(controller, "_unregistered_disk_day", between_checks)
+    result = controller.run_once(
+        None if automatic else date.fromisoformat(DAY), now=NOW - timedelta(days=1)
+    )
+    state = controller.load()
+    assert set(state["days"]) == {"2026-12-10"}
+    assert state["days"]["2026-12-10"]["status"] == "review_blocked"
+    assert state["days"]["2026-12-10"]["budget"] == state["budget"] == {"tokens": 42}
+    assert snapshot(day_path) == observed["snapshot"]
+    if automatic:
+        assert result["day"] == "2026-12-10" and result["status"] == "review_blocked"
+        assert result["skipped_days"] == [refusal(DAY, controller)]
+    else:
+        assert result == refusal(DAY, controller)
+    assert "skipped_days" not in controller.state_path.read_text(encoding="utf-8")
+    assert_operations(operations, (0, 0, 0, 1), request)
+
+
+@pytest.mark.parametrize("automatic", [False, True], ids=["explicit-retry", "automatic"])
+@pytest.mark.parametrize("shape", ["file", "symlink", "junction"])
+def test_registered_failed_retry_validates_days_parent_before_any_operation(
+    controller, operations, monkeypatch, request, tmp_path, capsys, automatic, shape
+):
+    empty_state(controller)
+    state = controller.load()
+    state["days"][DAY] = {
+        "status": "failed",
+        "attempts": [],
+        "automatic_attempts": 0,
+        "source_qa": "pending",
+        "resume": {},
+    }
+    write(controller.state_path, json.dumps(state, indent=3).encode() + b"\n\n")
+    days_root = controller.root / "days"
+    outside = tmp_path / "outside"
+    write(outside / DAY / "report/sentinel.txt", b"outside archive")
+    outside_before = snapshot(outside)
+    if shape == "file":
+        write(days_root)
+    elif shape == "symlink":
+        days_root.symlink_to(outside, target_is_directory=True)
+    else:
+        if os.name != "nt":
+            pytest.skip("Real Windows junction is tested on Windows")
+        import _winapi
+
+        _winapi.CreateJunction(str(outside), str(days_root))
+    state_before, parent_before = snapshot(controller.state_path), os.lstat(days_root)
+    with pytest.raises(ValueError, match="real"):
+        controller.run_once(
+            None if automatic else date.fromisoformat(DAY), retry=not automatic, now=NOW
+        )
+    config = cli_config(controller, tmp_path)
+    monkeypatch.setattr(scheduler, "utcnow", lambda: NOW)
+    arguments = [] if automatic else ["--date", DAY, "--retry"]
+    assert scheduler.main(["--config", str(config), "run-once", *arguments]) == 2
+    output = capsys.readouterr()
+    assert output.out == "" and json.loads(output.err)["status"] == "configuration_or_state_error"
+    assert snapshot(controller.state_path) == state_before
+    assert os.lstat(days_root) == parent_before
+    assert snapshot(outside) == outside_before
+    assert_operations(operations, (0, 0, 0, 0), request)
+
+
+@pytest.mark.parametrize("automatic", [False, True], ids=["explicit", "automatic"])
+@pytest.mark.parametrize("report", [False, True], ids=["nested-run-receipts", "report"])
+@pytest.mark.parametrize(
+    "stage", ["before-save", "state-fsync", "before-replace", "after-replace", "after-save"]
+)
+def test_fresh_day_publication_races_revoke_before_launch_and_keep_all_skips(
+    controller, operations, monkeypatch, request, automatic, report, stage
+):
+    empty_state(controller, "2026-12-10" if automatic else DAY)
+    days_root = controller.root / "days"
+    if automatic:
+        write(days_root / "2026-12-10/report/old.txt")
+    old_ten = snapshot(days_root / "2026-12-10")
+    day_path = days_root / DAY
+    before = snapshot(controller.state_path)
+    observed = {}
+    real_save = operations["save"]._mock_wraps
+    real_replace, real_fsync = os.replace, os.fsync
+    state_replacements = 0
+    syncs = 0
+
+    def inject():
+        if not observed:
+            external_archive(day_path, observed, report=report)
+
+    def save(state, **kwargs):
+        target = DAY in state["days"] and not observed
+        if stage == "before-save" and target:
+            inject()
+        result = real_save(state, **kwargs)
+        if stage == "after-save" and target:
+            inject()
+        return result
+
+    def replace_file(source, destination):
+        nonlocal state_replacements
+        if Path(destination) == controller.state_path:
+            if stage == "before-replace":
+                inject()
+            result = real_replace(source, destination)
+            state_replacements += 1
+            if stage == "after-replace":
+                inject()
+            return result
+        return real_replace(source, destination)
+
+    def fsync(descriptor):
+        nonlocal syncs
+        real_fsync(descriptor)
+        syncs += 1
+        if stage == "state-fsync" and syncs == 2:
+            inject()
+
+    operations["save"].side_effect = save
+    monkeypatch.setattr(scheduler.os, "replace", replace_file)
+    monkeypatch.setattr(scheduler.os, "fsync", fsync)
+    result = controller.run_once(None if automatic else date.fromisoformat(DAY), now=NOW)
+    state = controller.load()
+    assert DAY not in state["days"]
+    assert snapshot(day_path) == observed["snapshot"]
+    assert snapshot(days_root / "2026-12-10") == old_ten
+    assert not (day_path / "attempts/attempt-0002").exists()
+    committed = stage in {"before-replace", "after-replace", "after-save"}
+    if automatic:
+        assert result["day"] == "2026-12-12" and result["status"] == "running"
+        assert set(state["days"]) == {"2026-12-12"}
+        assert result["skipped_days"] == [refusal(day, controller) for day in ("2026-12-10", DAY)]
+        assert "skipped_days" not in controller.state_path.read_text(encoding="utf-8")
+    else:
+        assert result == refusal(DAY, controller)
+        assert state["days"] == {}
+        if not committed:
+            assert snapshot(controller.state_path) == before
+    assert state_replacements == 2 * committed + 3 * automatic
+    request.node.user_properties.append(("state_replacements", state_replacements))
+    assert_operations(
+        operations,
+        (1 + automatic, 1 + automatic, int(automatic), 1 + committed + 3 * automatic),
+        request,
+    )
+    # Replaying the actual native job after refusal must also remain read-only.
+    for operation in operations.values():
+        operation.reset_mock()
+    replay_before = snapshot(day_path), snapshot(controller.state_path)
+    with scheduler.file_lock(controller.root / "state.lock"):
+        assert (
+            scheduler.main(["--internal-worker", str(day_path / "attempts/attempt-0001/job.json")])
+            == 1
+        )
+    assert (snapshot(day_path), snapshot(controller.state_path)) == replay_before
+    assert_operations(operations, (0, 0, 0, 0), request)
+
+
+@pytest.mark.parametrize("automatic", [False, True], ids=["explicit", "automatic"])
+def test_postcommit_revocation_keeps_other_days_reconciled_state(
+    controller, operations, monkeypatch, request, automatic
+):
+    reconciled_history(controller)
+    real_save = operations["save"]._mock_wraps
+    observed = {}
+    day_path = controller.root / "days" / DAY
+
+    def save(state, **kwargs):
+        result = real_save(state, **kwargs)
+        if DAY in state["days"] and not observed:
+            external_archive(day_path, observed, report=True)
+        return result
+
+    operations["save"].side_effect = save
+    result = controller.run_once(None if automatic else date.fromisoformat(DAY), now=NOW)
+    state = controller.load()
+    assert DAY not in state["days"]
+    assert state["days"]["2026-12-10"]["status"] == "review_blocked"
+    assert state["days"]["2026-12-10"]["budget"] == state["budget"] == {"tokens": 42}
+    assert snapshot(day_path) == observed["snapshot"]
+    if automatic:
+        assert result["day"] == "2026-12-12"
+        assert result["skipped_days"] == [refusal(DAY, controller)]
+    else:
+        assert result == refusal(DAY, controller)
+    assert_operations(
+        operations, (1 + automatic, 1 + automatic, int(automatic), 2 + 3 * automatic), request
+    )
+
+
+@pytest.mark.parametrize("report", [False, True], ids=["nested-run-receipts", "report"])
+@pytest.mark.parametrize("real_cli", [False, True], ids=["locked-parent", "real-cli"])
+def test_fresh_running_worker_checks_entire_day_before_claiming(
+    controller, operations, native_job, monkeypatch, request, report, real_cli
+):
+    day_path = controller.root / "days" / DAY
+    observed = {}
+    external_archive(day_path, observed, report=report)
+    before = snapshot(day_path), snapshot(controller.state_path)
+    assert scheduler.read_json(native_job)["fresh_day_attempt"] is True
+    if real_cli:
+        with monkeypatch.context() as patch:
+            patch.setattr(subprocess, "Popen", REAL_POPEN)
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-B",
+                    str(ROOT / "deploy/daily-report/scheduler.py"),
+                    "--internal-worker",
+                    str(native_job),
+                ],
+                capture_output=True,
+                timeout=30,
+                env=scheduler.generator_environment({}),
+            )
+            assert result.returncode == 1 and result.stdout == result.stderr == b""
+    else:
+        with scheduler.file_lock(controller.root / "state.lock"):
+            assert scheduler.main(["--internal-worker", str(native_job)]) == 1
+    assert (snapshot(day_path), snapshot(controller.state_path)) == before
+    assert_operations(operations, (0, 0, 0, 0), request)
+
+
+def test_fresh_worker_marker_is_bound_to_current_record_and_attempt(
+    controller, operations, native_job, request
+):
+    job = scheduler.read_json(native_job)
+    job.pop("fresh_day_attempt")
+    write(native_job, json.dumps(job).encode())
+    before = snapshot(native_job.parent), snapshot(controller.state_path)
+    assert scheduler.main(["--internal-worker", str(native_job)]) == 1
+    assert (snapshot(native_job.parent), snapshot(controller.state_path)) == before
+    assert_operations(operations, (0, 0, 0, 0), request)
+
+
+@pytest.mark.parametrize("automatic", [False, True], ids=["explicit", "automatic"])
+def test_bare_retry_for_a_wholly_new_day_keeps_manual_first_start_cli_contract(
+    controller, operations, monkeypatch, request, tmp_path, capsys, automatic
+):
+    empty_state(controller)
+    config = cli_config(controller, tmp_path)
+    monkeypatch.setattr(scheduler, "Scheduler", lambda config: controller)
+    monkeypatch.setattr(scheduler, "utcnow", lambda: NOW)
+    arguments = [] if automatic else ["--date", DAY]
+    assert scheduler.main(["--config", str(config), "run-once", *arguments, "--retry"]) == 0
+    output = capsys.readouterr()
+    result = json.loads(output.out)
+    assert output.err == "" and result["day"] == DAY and result["status"] == "running"
+    assert result["automatic_attempts"] == 0 and len(result["attempts"]) == 1
+    assert Path(result["attempt_dir"]).name == "attempt-0001"
+    assert_operations(operations, (1, 1, 1, 3), request)

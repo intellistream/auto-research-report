@@ -43,11 +43,13 @@ python scripts/deploy_daily_report.py \
 
 ## 调度拒绝与恢复前提
 
-`--retry` 及调度计划中的 `--resume-collection` 恢复只适用于已登记在 `state.json` 的 `days` 中的日期。未登记日期若磁盘 `days/YYYY-MM-DD` 已存在，包括空目录、普通文件、符号链接或悬空链接，均不创建记录或启动作业。返回 `day`、绝对 `day_dir`、`source_qa=pending`，并明确标记 `status=unregistered_disk_artifacts`、`action=refused`、`reason=day_path_exists_without_state_record`。CLI 退出 **1**，stdout 为一行 JSON，stderr 为空。坏的 `days` 父目录或元数据查询错误属于配置/状态错误，退出 **2**，stderr 为 `configuration_or_state_error` JSON。
+从已有采集/归档目录恢复（调度计划中的 `--resume-collection`，或带已有磁盘目录的 `--retry`）只适用于已登记在 `state.json` 的 `days` 中的日期。若日期既未登记又完全没有磁盘目录，裸 `--retry` 沿用人工触发首发契约，`automatic_attempts=0`；调用方应先核对登记状态。未登记日期若磁盘 `days/YYYY-MM-DD` 已存在，包括空目录、普通文件、符号链接或悬空链接，均不创建记录或启动作业。返回 `day`、绝对 `day_dir`、`source_qa=pending`，并明确标记 `status=unregistered_disk_artifacts`、`action=refused`、`reason=day_path_exists_without_state_record`。CLI 退出 **1**，stdout 为一行 JSON，stderr 为空。坏的 `days` 父目录或元数据查询错误属于配置/状态错误，退出 **2**，stderr 为 `configuration_or_state_error` JSON。
 
 无 `--date` 时，`skipped_days` 按日期顺序列出全部拒绝对象，并继续扫描后续合法到期日；跳过信息不写入台账。若找到可运行的新日，顶层描述该新日；若只遇到孤儿日期，顶层描述最早拒绝日并附完整列表。已登记日期的重试生命周期保持，任何已登记运行中作业仍优先返回。
 
 调用方必须先核对返回 `day` 与请求日期，再判断 `status/action`。退出 0 的 `running/review_ready/published/not_due` 不单独证明本轮新启动，必要时比较前后 `job_id` 或 attempt 身份；退出 1 还包括 `failed/review_blocked`，不可统一当成可重试故障。孤儿拒绝禁止自动改用 `--retry`、挪走旧目录或伪造台账；保留原盘和台账，只读核对可信历史证据后交操作员处置。`--internal-worker` 也只接受与当前 `running` 登记精确匹配、尚无执行回执的作业，不能手工重放旧 `job.json`。
+
+单用户锁模型下，本防护确定性覆盖既有未登记孤儿目录、坏父目录、元数据 I/O 异常、预提交失败撤销及脱离台账的内部作业重放，并在提交前、提交后启动前和 worker 认领前复核全新日目录洁净性。它不承诺对忽略 `state.lock` / `generator.lock`、在内核系统调用微秒间隙替换目录的同 UID 对手提供内核级隔离。线上运行约束为单个 `07:05` `dailyreport` 调度器，关闭远端 daemon。
 
 ## 原初分析检查点恢复
 

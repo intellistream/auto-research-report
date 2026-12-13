@@ -104,18 +104,20 @@ def _own_directory(path, cleanup, root):
     return identity
 
 
-def _exclusive_job(path, job):
+def _exclusive_job(path, job, *, created):
+    payload = (json.dumps(job, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     try:
         descriptor = os.open(path, flags, 0o600)
     except FileExistsError as error:
         raise _DayConflict from error
-    with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-        json.dump(job, stream, ensure_ascii=False, indent=2)
-        stream.write("\n")
+    with os.fdopen(descriptor, "wb") as stream:
+        identity = _entry_identity(os.fstat(stream.fileno()))
+        created(identity, payload)
+        stream.write(payload)
         stream.flush()
         os.fsync(stream.fileno())
-        return _entry_identity(os.fstat(stream.fileno()))
+        return identity
 
 
 def utcnow() -> datetime:
@@ -132,7 +134,7 @@ def read_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
-def atomic_json(path: Path, value: Any) -> None:
+def atomic_json(path: Path, value: Any, *, before_replace=None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     if path.is_symlink():
         raise ValueError(f"Refusing a symlink: {path.name}")
@@ -147,6 +149,8 @@ def atomic_json(path: Path, value: Any) -> None:
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
+        if before_replace is not None:
+            before_replace()
         os.replace(temporary, path)
     finally:
         if temporary is not None:
@@ -1489,8 +1493,8 @@ class Scheduler:
                 raise ValueError("Persistent state contains an out-of-scope historical day")
         return state
 
-    def save(self, state: dict[str, Any]) -> None:
-        atomic_json(self.state_path, state)
+    def save(self, state: dict[str, Any], *, before_replace=None) -> None:
+        atomic_json(self.state_path, state, before_replace=before_replace)
 
     def _failure(self, record: dict[str, Any], error: str, now: datetime, *, review: bool) -> None:
         record.update(
@@ -2404,6 +2408,41 @@ class Scheduler:
                 return False
         return True
 
+    def _require_claim(self, parent_identity, owned):
+        if not self._claim_intact(parent_identity, owned):
+            raise _DayConflict
+
+    def _remove_unpublished_job(self, day, path, payload, parent_identity, owned, publication):
+        try:
+            # An ambiguous or completed state commit must retain its job. A
+            # polluted/replaced tree also belongs to the archive, not cleanup.
+            if publication["committed"] or day in self.load()["days"]:
+                return
+            if not self._claim_intact(parent_identity, owned):
+                return
+            if path.read_bytes() != payload or _entry_identity(os.lstat(path)) != owned[path]:
+                return
+            os.unlink(path)
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+
+    def _revoke_unstarted_day(self, day, job_id, job_file):
+        # Called only while the scheduler still holds state.lock. Reload the
+        # committed record and remove only the first attempt we just published.
+        state = self.load()
+        record = state["days"].get(day, {})
+        if (
+            record.get("status") != "running"
+            or record.get("job_id") != job_id
+            or record.get("job_file") != str(job_file)
+            or record.get("fresh_day_attempt") is not True
+            or "worker_pid" in record
+        ):
+            raise ValueError("Cannot revoke an unstarted day with a different registration")
+        del state["days"][day]
+        self.save(state)
+        return state
+
     def run_once(
         self,
         requested: date | None = None,
@@ -2485,17 +2524,8 @@ class Scheduler:
             source_review_paths(review, self.root)
         fingerprint = checkpoint_fingerprint(override) if override is not None else None
         with file_lock(self.root / "state.lock"):
+            self._days_root()
             state = self.load()
-            if requested is not None:
-                needs_guard = requested.isoformat() not in state["days"]
-            else:
-                needs_guard = any(
-                    (self.config.start_date + timedelta(days=offset)).isoformat()
-                    not in state["days"]
-                    for offset in range((due - self.config.start_date).days + 1)
-                )
-            if needs_guard:
-                self._days_root()
             newly_blocked = []
             before = json.dumps(state, sort_keys=True)
             for key, previous in state["days"].items():
@@ -2515,7 +2545,6 @@ class Scheduler:
                 return {"day": running[0][0], **running[0][1]}
             selected = requested or self.config.start_date
             refused_days = []
-            raced = False
             while selected <= due:
                 day = selected.isoformat()
                 record = state["days"].get(day)
@@ -2537,8 +2566,10 @@ class Scheduler:
                     self.save(state)
                     state_changed = False
                 skipped = {"skipped_days": refused_days} if refused_days else {}
+                job_id = None
                 try:
                     with ExitStack() as cleanup:
+                        publication = {"committed": False}
                         owned = None
                         if new_day:
                             parent_identity, owned = self._claim_new_day(day, cleanup)
@@ -2739,6 +2770,9 @@ class Scheduler:
                             "command": command,
                             "generator_commit": self.config.generator_commit,
                         }
+                        record.pop("fresh_day_attempt", None)
+                        if new_day:
+                            job["fresh_day_attempt"] = metadata["fresh_day_attempt"] = True
                         if priority_recovery is not None:
                             binding = {
                                 "priority_plan_recovery": str(priority_recovery),
@@ -2813,11 +2847,22 @@ class Scheduler:
                             record.pop("source_review", None)
                             record.pop("source_review_sha256", None)
                         if owned is not None:
-                            if not self._claim_intact(parent_identity, owned):
-                                raise _DayConflict
-                            owned[job_file] = _exclusive_job(job_file, job)
-                            if not self._claim_intact(parent_identity, owned):
-                                raise _DayConflict
+                            self._require_claim(parent_identity, owned)
+
+                            def created(identity, payload):
+                                owned[job_file] = identity
+                                cleanup.callback(
+                                    self._remove_unpublished_job,
+                                    day,
+                                    job_file,
+                                    payload,
+                                    parent_identity,
+                                    owned,
+                                    publication,
+                                )
+
+                            _exclusive_job(job_file, job, created=created)
+                            self._require_claim(parent_identity, owned)
                         else:
                             atomic_json(job_file, job)
                         record["attempts"].append(metadata.copy())
@@ -2837,9 +2882,22 @@ class Scheduler:
                         record.pop("worker_pid", None)
                         record.pop("worker_identity", None)
                         state["days"][day] = record
-                        self.save(state)
                         if owned is not None:
+                            self._require_claim(parent_identity, owned)
+                            self.save(
+                                state,
+                                before_replace=lambda: self._require_claim(parent_identity, owned),
+                            )
+                            publication["committed"] = True
+                            state_changed = False
+                            try:
+                                self._require_claim(parent_identity, owned)
+                            except (_DayConflict, OSError, ValueError):
+                                state = self._revoke_unstarted_day(day, job_id, job_file)
+                                raise
                             cleanup.pop_all()  # The running record now owns these directories.
+                        else:
+                            self.save(state)
                         flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
                         worker = subprocess.Popen(
                             [
@@ -2865,13 +2923,16 @@ class Scheduler:
                         self.save(state)
                         return {"day": day, **record, **skipped}
                 except _DayConflict:
-                    raced = True
+                    if new_day and state["days"].get(day, {}).get("job_id") == job_id:
+                        state["days"].pop(day, None)
                     refusal = self._disk_day_refusal(day)
                     refused_days.append(refusal)
                     if requested is not None:
+                        if state_changed:
+                            self.save(state)
                         return refusal
                     selected += timedelta(days=1)
-            if state_changed and not raced:
+            if state_changed:
                 self.save(state)
             skipped = {"skipped_days": refused_days} if refused_days else {}
             if requested is None and newly_blocked:
@@ -2913,6 +2974,26 @@ class Scheduler:
         }
 
 
+def _fresh_day_tree(root, day, directory):
+    if date.fromisoformat(day).isoformat() != day:
+        raise ValueError("Worker day is not a canonical date")
+    days_root = root / "days"
+    day_dir = days_root / day
+    attempts = day_dir / "attempts"
+    if directory != attempts / "attempt-0001":
+        raise ValueError("Fresh worker attempt is outside its first day attempt")
+    _real_directory(root)
+    _real_directory(days_root)
+    for path, expected in (
+        (day_dir, {"attempts"}),
+        (attempts, {"attempt-0001"}),
+        (directory, {"job.json"}),
+    ):
+        _real_directory(path)
+        if set(os.listdir(path)) != expected:
+            raise ValueError("Fresh worker day contains external archive entries")
+
+
 def _claim_worker(job_file, job, root, directory):
     # The scheduler holds state.lock while waiting for us. Read its atomic
     # running commit without trying to acquire that lock again.
@@ -2934,9 +3015,15 @@ def _claim_worker(job_file, job, root, directory):
         or active.get("job_id") != job["job_id"]
         or active.get("command") != job.get("command")
         or inside(Path(active["attempt_dir"]), root) != directory
+        or record.get("fresh_day_attempt", False) != job.get("fresh_day_attempt", False)
+        or active.get("fresh_day_attempt", False) != job.get("fresh_day_attempt", False)
         or any(key in active for key in ("finished_at", "returncode", "exit_receipt"))
     ):
         raise ValueError("Worker job has no matching active running registration")
+    if job.get("fresh_day_attempt") is True:
+        if len(attempts) != 1:
+            raise ValueError("Fresh worker registration contains prior attempts")
+        _fresh_day_tree(root, job["day"], directory)
     _real_directory(directory)
     for name in ("started.json", "generator.log", "result.json"):
         try:
