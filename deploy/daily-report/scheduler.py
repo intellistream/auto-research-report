@@ -1102,7 +1102,6 @@ def _check_word_type(package, main):
         ]
     if len(matches) != 1 or matches[0].get("ContentType") not in {
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml",
     }:
         raise GateError("Invalid report.docx main content type")
 

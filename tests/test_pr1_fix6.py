@@ -39,9 +39,16 @@ def _break_package(folder, fault):
         parts["word/styles.xml"] = b"<"
     elif fault == "bad-rels":
         parts["word/_rels/document.xml.rels"] = b"<"
-    elif fault == "no-main-type":
+    elif fault in ("no-main-type", "template-main"):
         types = ET.fromstring(parts["[Content_Types].xml"])
-        types.remove(next(item for item in types if item.get("PartName") == "/word/document.xml"))
+        main = next(item for item in types if item.get("PartName") == "/word/document.xml")
+        if fault == "no-main-type":
+            types.remove(main)
+        else:
+            main.set(
+                "ContentType",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml",
+            )
         parts["[Content_Types].xml"] = ET.tostring(types)
     elif fault == "missing-properties":
         del parts["customXml/itemProps1.xml"]
@@ -57,6 +64,7 @@ def _break_package(folder, fault):
     write(folder / "manifest.json", manifest)
     expected = {
         "no-main-type": ValueError,
+        "template-main": ValueError,
         "missing-properties": KeyError,
         "bad-property-rels": SyntaxError,
     }.get(fault, (KeyError, SyntaxError))
@@ -181,6 +189,7 @@ def test_sealed_word_relationships_and_worker_exit(native_run, tmp_path, monkeyp
         "no-styles",
         "bad-rels",
         "no-main-type",
+        "template-main",
         "missing-properties",
         "bad-property-rels",
     ):
