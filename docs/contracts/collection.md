@@ -18,7 +18,9 @@ examples/workflow/CollectionBundle.example.json是status=failed的合成空包�
 
 ### 失败的公告来源恢复
 
-原 `scheduler.py run-once --date D --retry` 在没有完整采集包、但存在唯一同日 partial 谱系时，改走原 `run --resume-collection PARENT`，不再运行 planning、editorial 或 shortlist。下游仍使用原分析、reader、导出和覆盖检查。
+原 `scheduler.py run-once --date D --retry` 仅对已登记在 `state.json` 的 `days` 中的日期恢复：没有完整采集包、但存在唯一同日 partial 谱系时，改走原 `run --resume-collection PARENT`，不再运行 planning、editorial 或 shortlist。下游仍使用原分析、reader、导出和覆盖检查。
+
+未登记日期若磁盘 `days/D` 已存在（包括空目录或悬空链接），调度器只读拒绝：`status=unregistered_disk_artifacts`、`action=refused`、`reason=day_path_exists_without_state_record`，另有 `day`、绝对 `day_dir`、`source_qa=pending`；CLI 退出 1，stdout 为 JSON。自动窗口用 `skipped_days` 列出拒绝日期并继续扫描后续到期日，不把这些信息补入台账。调用方须先核对返回 `day` 和 `status/action`，不能把所有退出 1 当成可重试故障；禁止自动加 `--retry`、挪走旧目录或伪造登记绕过保护。保留原目录和台账，只读核对来源，交操作员按可信历史证据处置。
 
 旧 `failed-announcement-source-recovery/1` 合同保持：1.1 归档，GitHub merged/selected-v1 来源完整，announcement arXiv 的所有类别列表均在接收语义页之前失败，且没有成功 arXiv 记录或事件。HTTP 200 的完整原文不等于已接受的语义页。其他来源组合、多条不相接的 partial 谱系，以及不满足下述窄元数据合同的部分成功来源仍明确拒绝。
 
@@ -30,7 +32,7 @@ examples/workflow/CollectionBundle.example.json是status=failed的合成空包�
 
 输出是新归档，旧归档和 plan 不修改。`recovery-parent/` 原字节保留父 manifest、失败及 raw；子 manifest 包含嵌套父 manifest 的 SHA，并用 `source_recovery` 和 `collection-recovery.json` 绑定父 manifest SHA、原统计及新增真实用量。完整子档须通过原 replay；若仍 partial，则保留失败并阻止后续生成。
 
-两种模式共用底层 `collect --resume-collection PARENT --output NEW_ROOT`，不能同时覆盖原日期、来源或预算。该入口不运行模型；正常任务仍使用同一个 `scheduler.py run-once --date D --retry`，按已核验的父档形状分派，无新增控制器或恢复命令。
+两种模式共用底层 `collect --resume-collection PARENT --output NEW_ROOT`，不能同时覆盖原日期、来源或预算。该入口不运行模型；正常任务仍使用同一个 `scheduler.py run-once --date D --retry`，只对已登记日期按已核验的父档形状分派。底层归档恢复能力不等于调度器允许重跑未登记的磁盘日期；无新增控制器或恢复命令。
 
 ### RetrievalRequest
 

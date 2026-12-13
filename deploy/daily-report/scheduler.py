@@ -19,7 +19,7 @@ import threading
 import time as clock
 import uuid
 import zlib
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
@@ -59,6 +59,63 @@ class Busy(RuntimeError):
 
 class GateError(ValueError):
     pass
+
+
+class _DayConflict(Exception):
+    """An unregistered date acquired external contents before its state commit."""
+
+
+def _real_directory(path: Path):
+    metadata = os.lstat(path)
+    if (
+        not stat.S_ISDIR(metadata.st_mode)
+        or stat.S_ISLNK(metadata.st_mode)
+        or getattr(os.path, "isjunction", lambda _: False)(path)
+        or getattr(metadata, "st_file_attributes", 0)
+        & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    ):
+        raise ValueError("Scheduler directory must be real, not a link or reparse point")
+    return metadata
+
+
+def _entry_identity(metadata):
+    return metadata.st_dev, metadata.st_ino, stat.S_IFMT(metadata.st_mode)
+
+
+def _remove_owned_empty_directory(path, identity, root):
+    try:
+        if not path.resolve(strict=True).is_relative_to(root):
+            return
+        for parent in path.parents:
+            _real_directory(parent)
+            if parent == root:
+                break
+        if _entry_identity(_real_directory(path)) == identity:
+            os.rmdir(path)
+    except (OSError, ValueError):
+        # A replaced or populated directory belongs to the archive; never recurse.
+        pass
+
+
+def _own_directory(path, cleanup, root):
+    os.mkdir(path, mode=0o700)
+    identity = _entry_identity(_real_directory(path))
+    cleanup.callback(_remove_owned_empty_directory, path, identity, root)
+    return identity
+
+
+def _exclusive_job(path, job):
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(path, flags, 0o600)
+    except FileExistsError as error:
+        raise _DayConflict from error
+    with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+        json.dump(job, stream, ensure_ascii=False, indent=2)
+        stream.write("\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+        return _entry_identity(os.fstat(stream.fileno()))
 
 
 def utcnow() -> datetime:
@@ -2272,12 +2329,20 @@ class Scheduler:
             ]
         return [*config.generator_command, *args, *priority_args], output, "generate"
 
-    def _unregistered_disk_day(self, day: str) -> dict[str, Any] | None:
-        day_dir = self.root / "days" / day
-        # Even an empty directory or dangling link can belong to an external run.
-        # Do not inspect its contents, adopt it into state, or allocate an attempt.
-        if not os.path.lexists(day_dir):
+    def _days_root(self):
+        _real_directory(self.root)
+        days_root = self.root / "days"
+        try:
+            metadata = _real_directory(days_root)
+        except FileNotFoundError:
             return None
+        resolved = days_root.resolve(strict=True)
+        if resolved == self.root or not resolved.is_relative_to(self.root):
+            raise ValueError("Scheduler days directory is outside its data root")
+        return _entry_identity(metadata)
+
+    def _disk_day_refusal(self, day: str) -> dict[str, Any]:
+        day_dir = self.root / "days" / day
         return {
             "day": day,
             "status": "unregistered_disk_artifacts",
@@ -2286,6 +2351,58 @@ class Scheduler:
             "day_dir": str(day_dir),
             "source_qa": "pending",
         }
+
+    def _unregistered_disk_day(self, day: str) -> dict[str, Any] | None:
+        self._days_root()
+        try:
+            os.lstat(self.root / "days" / day)
+        except FileNotFoundError:
+            return None
+        # Metadata errors propagate. Every existing leaf, including a broken
+        # link, is an archive, without inspecting or adopting its contents.
+        return self._disk_day_refusal(day)
+
+    def _claim_new_day(self, day, cleanup):
+        days_root = self.root / "days"
+        parent_identity = self._days_root()
+        if parent_identity is None:
+            try:
+                _own_directory(days_root, cleanup, self.root)
+            except FileExistsError:
+                pass
+            parent_identity = self._days_root()
+            if parent_identity is None:
+                raise ValueError("Scheduler days directory disappeared during creation")
+        day_dir = days_root / day
+        try:
+            identity = _own_directory(day_dir, cleanup, self.root)
+        except FileExistsError as error:
+            raise _DayConflict from error
+        owned = {day_dir: identity}
+        if not self._claim_intact(parent_identity, owned):
+            raise _DayConflict
+        return parent_identity, owned
+
+    def _claim_intact(self, parent_identity, owned):
+        if self._days_root() != parent_identity:
+            raise ValueError("Scheduler days directory changed during creation")
+        for path, identity in owned.items():
+            try:
+                metadata = os.lstat(path)
+            except FileNotFoundError:
+                return False
+            if _entry_identity(metadata) != identity:
+                return False
+            if stat.S_ISDIR(metadata.st_mode):
+                _real_directory(path)
+                expected = {child.name for child in owned if child.parent == path}
+                if set(os.listdir(path)) != expected:
+                    return False
+            elif not stat.S_ISREG(metadata.st_mode) or getattr(
+                metadata, "st_file_attributes", 0
+            ) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
+                return False
+        return True
 
     def run_once(
         self,
@@ -2369,6 +2486,16 @@ class Scheduler:
         fingerprint = checkpoint_fingerprint(override) if override is not None else None
         with file_lock(self.root / "state.lock"):
             state = self.load()
+            if requested is not None:
+                needs_guard = requested.isoformat() not in state["days"]
+            else:
+                needs_guard = any(
+                    (self.config.start_date + timedelta(days=offset)).isoformat()
+                    not in state["days"]
+                    for offset in range((due - self.config.start_date).days + 1)
+                )
+            if needs_guard:
+                self._days_root()
             newly_blocked = []
             before = json.dumps(state, sort_keys=True)
             for key, previous in state["days"].items():
@@ -2378,316 +2505,381 @@ class Scheduler:
                     "last_error"
                 ) == _pending_recovery_hint(key, previous.get("paper_selection")):
                     newly_blocked.append(key)
-            if json.dumps(state, sort_keys=True) != before:
-                self.save(state)
+            state_changed = json.dumps(state, sort_keys=True) != before
             running = [
                 (key, value) for key, value in state["days"].items() if value["status"] == "running"
             ]
             if running:
-                return {"day": running[0][0], **running[0][1]}
-            selected = requested
-            refused_days = []
-            if selected is None:
-                selected = self.config.start_date
-                while selected <= due:
-                    key = selected.isoformat()
-                    record = state["days"].get(key)
-                    if key not in state["days"]:
-                        refusal = self._unregistered_disk_day(key)
-                        if refusal is None:
-                            break
-                        refused_days.append(refusal)
-                    elif self._automatic_retry(record, now):
-                        break
-                    selected += timedelta(days=1)
-            skipped = {"skipped_days": refused_days} if refused_days else {}
-            if selected > due:
-                if requested is None and newly_blocked:
-                    key = min(newly_blocked)
-                    return {"day": key, **state["days"][key], **skipped}
-                if refused_days:
-                    return {**refused_days[0], **skipped}
-                return {"status": "not_due", "due_through": due.isoformat(), "source_qa": "pending"}
-            day = selected.isoformat()
-            record = state["days"].get(day)
-            if (
-                day not in state["days"]
-                and (refusal := self._unregistered_disk_day(day)) is not None
-            ):
-                return refusal
-            if record is not None:
-                if (
-                    record["status"] in SUCCESS
-                    and not paper_screen_only
-                    and (override is None or record.get("reader_override_sha256") == fingerprint)
-                    and (seed is None or record.get("guidance_seed_sha256") == guidance_sha256)
-                    and (
-                        review is None or record.get("source_review_sha256") == source_review_sha256
-                    )
-                    and (
-                        selection is None
-                        or record.get("paper_selection_sha256") == selection_sha256
-                    )
-                ):
-                    if selection is not None:
-                        # The selection file can stay unchanged while a bound
-                        # source or parent receipt changes. Idempotent explicit
-                        # retries still verify every referenced archive input.
-                        collection = verified_collection(self.root / "days" / day, day)
-                        if collection is None:
-                            raise ValueError("Paper selection collection is incomplete")
-                        value = read_json(selection)
-                        if not isinstance(value, dict):
-                            raise ValueError("Invalid paper selection checkpoint")
-                        if value.get("mode") == "normal":
-                            validate_normal_paper_recovery(
-                                selection,
-                                selection_sha256,
-                                record.get("paper_selection_pending_proof"),
-                                day=day,
-                                collection=collection,
-                                generator_src=self.config.source_dir / "src",
-                                data_root=self.root,
-                            )
-                            inputs = read_json(
-                                persistent_file(Path(value["inputs_ref"]["path"]), self.root)
-                            )
-                            cards = (
-                                record.get("resume", {}).get("cards")
-                                or inputs["parent_cards_ref"]["path"]
-                            )
-                        else:
-                            cards = record["resume"]["cards"]
-                        validate_paper_selection(
-                            selection,
-                            persistent_file(Path(cards), self.root),
-                            day=day,
-                            collection=collection,
-                            reader_checkpoint=None,
-                            generator_src=self.config.source_dir / "src",
-                            data_root=self.root,
-                        )
-                        if digest(selection) != selection_sha256:
-                            raise ValueError("Paper selection changed while checking the retry")
-                    return {"day": day, **record, **skipped}
-                if record["status"] == "review_blocked" and not retry:
-                    return {"day": day, **record, **skipped}
-                if (
-                    record["status"] == "failed"
-                    and not retry
-                    and not self._automatic_retry(record, now)
-                ):
-                    return {"day": day, **record, **skipped}
-            record = record or {
-                "status": "new",
-                "attempts": [],
-                "automatic_attempts": 0,
-                "source_qa": "pending",
-                "resume": {},
-            }
-            inherited_selection = None
-            if selection is None and not paper_screen_only:
-                try:
-                    inherited_selection = _pending_selection(record, self.root)
-                except (OSError, ValueError, KeyError, TypeError):
-                    self._failure(
-                        record,
-                        _pending_recovery_hint(day, record.get("paper_selection")),
-                        now,
-                        review=True,
-                    )
+                if state_changed:
                     self.save(state)
-                    return {"day": day, **record, **skipped}
-                if inherited_selection:
-                    selection, selection_sha256 = inherited_selection
-            # Validate credentials before creating an attempted model run; never store their values.
-            private_environment(self.config.env_file)
-            if not self.config.source_dir.is_dir() or not self.config.font_file.is_file():
-                raise ValueError("Frozen source directory or Chinese font is unavailable")
-            if is_locked(self.root / "generator.lock"):
-                raise Busy("A generation worker is still active")
-            attempt_root = self.root / "days" / day / "attempts"
-            sequence = len(record["attempts"]) + 1
-            attempt = attempt_root / f"attempt-{sequence:04d}"
-            # Power loss between mkdir/job.json and the atomic state commit can
-            # leave an unlaunched directory. Preserve it without wedging retries.
-            while attempt.exists():
-                sequence += 1
-                attempt = attempt_root / f"attempt-{sequence:04d}"
-            paper_options = {}
-            if priority_recovery is not None:
-                paper_options.update(
-                    priority_plan_recovery=priority_recovery,
-                    priority_plan_recovery_sha256=priority_sha256,
-                )
-            if paper_screen_only:
-                paper_options["paper_screen_only"] = True
-            if selection is not None:
-                paper_options.update(
-                    paper_selection_checkpoint=selection,
-                    paper_selection_sha256=selection_sha256,
-                )
-            if evidence is not None:
-                paper_options.update(
-                    paper_screen_evidence=evidence,
-                    paper_screen_evidence_sha256=evidence_sha256,
-                )
-            try:
-                command, output, phase = self._plan(
-                    day,
-                    record,
-                    attempt,
-                    override,
-                    seed,
-                    guidance_sha256,
-                    review,
-                    source_review_sha256,
-                    **paper_options,
-                )
-            except (OSError, ValueError, KeyError, TypeError):
-                if not inherited_selection:
-                    raise
-                self._failure(
-                    record,
-                    f'Cannot validate inherited selection or resume; review then use run-once --date {day} --retry --paper-selection-checkpoint "{selection}"',
-                    now,
-                    review=True,
-                )
+                return {"day": running[0][0], **running[0][1]}
+            selected = requested or self.config.start_date
+            refused_days = []
+            raced = False
+            while selected <= due:
+                day = selected.isoformat()
+                record = state["days"].get(day)
+                new_day = day not in state["days"]
+                if new_day:
+                    refusal = self._unregistered_disk_day(day)
+                    if refusal is not None:
+                        refused_days.append(refusal)
+                        if requested is not None:
+                            if state_changed:
+                                self.save(state)
+                            return refusal
+                        selected += timedelta(days=1)
+                        continue
+                elif requested is None and not self._automatic_retry(record, now):
+                    selected += timedelta(days=1)
+                    continue
+                if not new_day and state_changed:
+                    self.save(state)
+                    state_changed = False
+                skipped = {"skipped_days": refused_days} if refused_days else {}
+                try:
+                    with ExitStack() as cleanup:
+                        owned = None
+                        if new_day:
+                            parent_identity, owned = self._claim_new_day(day, cleanup)
+                        if record is not None:
+                            if (
+                                record["status"] in SUCCESS
+                                and not paper_screen_only
+                                and (
+                                    override is None
+                                    or record.get("reader_override_sha256") == fingerprint
+                                )
+                                and (
+                                    seed is None
+                                    or record.get("guidance_seed_sha256") == guidance_sha256
+                                )
+                                and (
+                                    review is None
+                                    or record.get("source_review_sha256") == source_review_sha256
+                                )
+                                and (
+                                    selection is None
+                                    or record.get("paper_selection_sha256") == selection_sha256
+                                )
+                            ):
+                                if selection is not None:
+                                    # The selection file can stay unchanged while a bound
+                                    # source or parent receipt changes. Idempotent explicit
+                                    # retries still verify every referenced archive input.
+                                    collection = verified_collection(self.root / "days" / day, day)
+                                    if collection is None:
+                                        raise ValueError("Paper selection collection is incomplete")
+                                    value = read_json(selection)
+                                    if not isinstance(value, dict):
+                                        raise ValueError("Invalid paper selection checkpoint")
+                                    if value.get("mode") == "normal":
+                                        validate_normal_paper_recovery(
+                                            selection,
+                                            selection_sha256,
+                                            record.get("paper_selection_pending_proof"),
+                                            day=day,
+                                            collection=collection,
+                                            generator_src=self.config.source_dir / "src",
+                                            data_root=self.root,
+                                        )
+                                        inputs = read_json(
+                                            persistent_file(
+                                                Path(value["inputs_ref"]["path"]), self.root
+                                            )
+                                        )
+                                        cards = (
+                                            record.get("resume", {}).get("cards")
+                                            or inputs["parent_cards_ref"]["path"]
+                                        )
+                                    else:
+                                        cards = record["resume"]["cards"]
+                                    validate_paper_selection(
+                                        selection,
+                                        persistent_file(Path(cards), self.root),
+                                        day=day,
+                                        collection=collection,
+                                        reader_checkpoint=None,
+                                        generator_src=self.config.source_dir / "src",
+                                        data_root=self.root,
+                                    )
+                                    if digest(selection) != selection_sha256:
+                                        raise ValueError(
+                                            "Paper selection changed while checking the retry"
+                                        )
+                                return {"day": day, **record, **skipped}
+                            if record["status"] == "review_blocked" and not retry:
+                                return {"day": day, **record, **skipped}
+                            if (
+                                record["status"] == "failed"
+                                and not retry
+                                and not self._automatic_retry(record, now)
+                            ):
+                                return {"day": day, **record, **skipped}
+                        record = record or {
+                            "status": "new",
+                            "attempts": [],
+                            "automatic_attempts": 0,
+                            "source_qa": "pending",
+                            "resume": {},
+                        }
+                        inherited_selection = None
+                        if selection is None and not paper_screen_only:
+                            try:
+                                inherited_selection = _pending_selection(record, self.root)
+                            except (OSError, ValueError, KeyError, TypeError):
+                                self._failure(
+                                    record,
+                                    _pending_recovery_hint(day, record.get("paper_selection")),
+                                    now,
+                                    review=True,
+                                )
+                                self.save(state)
+                                return {"day": day, **record, **skipped}
+                            if inherited_selection:
+                                selection, selection_sha256 = inherited_selection
+                        # Validate credentials before creating an attempted model run; never store their values.
+                        private_environment(self.config.env_file)
+                        if owned is not None and not self._claim_intact(parent_identity, owned):
+                            raise _DayConflict
+                        if (
+                            not self.config.source_dir.is_dir()
+                            or not self.config.font_file.is_file()
+                        ):
+                            raise ValueError(
+                                "Frozen source directory or Chinese font is unavailable"
+                            )
+                        if is_locked(self.root / "generator.lock"):
+                            raise Busy("A generation worker is still active")
+                        attempt_root = self.root / "days" / day / "attempts"
+                        if new_day:
+                            attempt = attempt_root / "attempt-0001"
+                        else:
+                            sequence = len(record["attempts"]) + 1
+                            attempt = attempt_root / f"attempt-{sequence:04d}"
+                            # Registered days keep interrupted directories and their retry lifecycle.
+                            while attempt.exists():
+                                sequence += 1
+                                attempt = attempt_root / f"attempt-{sequence:04d}"
+                        paper_options = {}
+                        if priority_recovery is not None:
+                            paper_options.update(
+                                priority_plan_recovery=priority_recovery,
+                                priority_plan_recovery_sha256=priority_sha256,
+                            )
+                        if paper_screen_only:
+                            paper_options["paper_screen_only"] = True
+                        if selection is not None:
+                            paper_options.update(
+                                paper_selection_checkpoint=selection,
+                                paper_selection_sha256=selection_sha256,
+                            )
+                        if evidence is not None:
+                            paper_options.update(
+                                paper_screen_evidence=evidence,
+                                paper_screen_evidence_sha256=evidence_sha256,
+                            )
+                        try:
+                            command, output, phase = self._plan(
+                                day,
+                                record,
+                                attempt,
+                                override,
+                                seed,
+                                guidance_sha256,
+                                review,
+                                source_review_sha256,
+                                **paper_options,
+                            )
+                        except (OSError, ValueError, KeyError, TypeError):
+                            if not inherited_selection:
+                                raise
+                            self._failure(
+                                record,
+                                f'Cannot validate inherited selection or resume; review then use run-once --date {day} --retry --paper-selection-checkpoint "{selection}"',
+                                now,
+                                review=True,
+                            )
+                            self.save(state)
+                            return {"day": day, **record, **skipped}
+                        if owned is not None:
+                            if not self._claim_intact(parent_identity, owned):
+                                raise _DayConflict
+                            try:
+                                owned[attempt_root] = _own_directory(
+                                    attempt_root, cleanup, self.root
+                                )
+                                if not self._claim_intact(parent_identity, owned):
+                                    raise _DayConflict
+                                owned[attempt] = _own_directory(attempt, cleanup, self.root)
+                            except FileExistsError as error:
+                                raise _DayConflict from error
+                            if not self._claim_intact(parent_identity, owned):
+                                raise _DayConflict
+                        else:
+                            attempt.mkdir(parents=True, exist_ok=False, mode=0o700)
+                        job_id = uuid.uuid4().hex
+                        job_file = attempt / "job.json"
+                        job = {
+                            "job_id": job_id,
+                            "day": day,
+                            "data_dir": str(self.root),
+                            "command": command,
+                            "cwd": str(self.config.source_dir),
+                            "env_file": str(self.config.env_file),
+                            "timeout": self.config.process_timeout_seconds,
+                            "max_log_bytes": self.config.max_log_bytes,
+                        }
+                        metadata = {
+                            "job_id": job_id,
+                            "phase": phase,
+                            "attempt_dir": str(attempt),
+                            "output_root": str(output),
+                            "started_at": stamp(now),
+                            "command": command,
+                            "generator_commit": self.config.generator_commit,
+                        }
+                        if priority_recovery is not None:
+                            binding = {
+                                "priority_plan_recovery": str(priority_recovery),
+                                "priority_plan_recovery_sha256": priority_sha256,
+                            }
+                            job.update(binding)
+                            metadata.update(binding)
+                            check_queued_priority_recovery(job, self.root)
+                        else:
+                            record.pop("priority_plan_recovery", None)
+                            record.pop("priority_plan_recovery_sha256", None)
+                        if evidence is not None:
+                            check_paper_screen_evidence(evidence, self.root, day, evidence_sha256)
+                            binding = {
+                                "paper_screen_evidence": str(evidence),
+                                "paper_screen_evidence_sha256": evidence_sha256,
+                            }
+                            job.update(binding)
+                            metadata.update(binding)
+                        else:
+                            record.pop("paper_screen_evidence", None)
+                            record.pop("paper_screen_evidence_sha256", None)
+                        if paper_screen_only:
+                            binding = {
+                                "paper_screen_only": True,
+                                "paper_screen_input_sha256": digest(
+                                    persistent_file(Path(record["resume"]["cards"]), self.root)
+                                ),
+                                "paper_screen_selection_path": str(
+                                    paper_screen_output(command, self.root, day)
+                                ),
+                            }
+                            job.update(binding)
+                            metadata.update(binding)
+                        else:
+                            record.pop("paper_screen_only", None)
+                            record.pop("paper_screen_input_sha256", None)
+                            record.pop("paper_screen_selection_path", None)
+                        if selection is not None:
+                            binding = {
+                                "paper_selection_checkpoint": str(selection),
+                                "paper_selection_sha256": selection_sha256,
+                            }
+                            if "run" in command:
+                                binding["paper_selection_pending_proof"] = record.get(
+                                    "paper_selection_pending_proof", record.get("paper_selection")
+                                )
+                            job.update(binding)
+                            metadata.update(binding)
+                            check_queued_paper_selection(job, self.root)
+                        else:
+                            record.pop("paper_selection_checkpoint", None)
+                            record.pop("paper_selection_sha256", None)
+                        if seed is not None:
+                            binding = {
+                                "guidance_seed": str(seed),
+                                "guidance_seed_sha256": guidance_sha256,
+                            }
+                            job.update(binding)
+                            metadata.update(binding)
+                        else:
+                            record.pop("guidance_seed", None)
+                            record.pop("guidance_seed_sha256", None)
+                        if review is not None:
+                            binding = {
+                                "source_review": str(review),
+                                "source_review_sha256": source_review_sha256,
+                            }
+                            job.update(binding)
+                            metadata.update(binding)
+                        else:
+                            record.pop("source_review", None)
+                            record.pop("source_review_sha256", None)
+                        if owned is not None:
+                            if not self._claim_intact(parent_identity, owned):
+                                raise _DayConflict
+                            owned[job_file] = _exclusive_job(job_file, job)
+                            if not self._claim_intact(parent_identity, owned):
+                                raise _DayConflict
+                        else:
+                            atomic_json(job_file, job)
+                        record["attempts"].append(metadata.copy())
+                        record.update(
+                            metadata,
+                            status="running",
+                            source_qa="pending",
+                            job_file=str(job_file),
+                            reader_override_sha256=fingerprint,
+                            last_error=None,
+                        )
+                        if not retry:
+                            record["automatic_attempts"] += 1
+                        record.pop("candidate", None)
+                        record.pop("paper_selection", None)
+                        record.pop("legacy_pending_reuse", None)
+                        record.pop("worker_pid", None)
+                        record.pop("worker_identity", None)
+                        state["days"][day] = record
+                        self.save(state)
+                        if owned is not None:
+                            cleanup.pop_all()  # The running record now owns these directories.
+                        flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+                        worker = subprocess.Popen(
+                            [
+                                sys.executable,
+                                "-I",
+                                str(Path(__file__).resolve()),
+                                "--internal-worker",
+                                str(job_file),
+                            ],
+                            stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            start_new_session=os.name != "nt",
+                            creationflags=flags,
+                            env=generator_environment({}),
+                        )
+                        record.update(
+                            worker_pid=worker.pid, worker_identity=process_identity(worker.pid)
+                        )
+                        self.save(state)
+                        worker.wait()
+                        self.reconcile(record, day, max(now, utcnow()))
+                        self.save(state)
+                        return {"day": day, **record, **skipped}
+                except _DayConflict:
+                    raced = True
+                    refusal = self._disk_day_refusal(day)
+                    refused_days.append(refusal)
+                    if requested is not None:
+                        return refusal
+                    selected += timedelta(days=1)
+            if state_changed and not raced:
                 self.save(state)
-                return {"day": day, **record, **skipped}
-            attempt.mkdir(parents=True, exist_ok=False, mode=0o700)
-            job_id = uuid.uuid4().hex
-            job_file = attempt / "job.json"
-            job = {
-                "job_id": job_id,
-                "day": day,
-                "data_dir": str(self.root),
-                "command": command,
-                "cwd": str(self.config.source_dir),
-                "env_file": str(self.config.env_file),
-                "timeout": self.config.process_timeout_seconds,
-                "max_log_bytes": self.config.max_log_bytes,
-            }
-            metadata = {
-                "job_id": job_id,
-                "phase": phase,
-                "attempt_dir": str(attempt),
-                "output_root": str(output),
-                "started_at": stamp(now),
-                "command": command,
-                "generator_commit": self.config.generator_commit,
-            }
-            if priority_recovery is not None:
-                binding = {
-                    "priority_plan_recovery": str(priority_recovery),
-                    "priority_plan_recovery_sha256": priority_sha256,
-                }
-                job.update(binding)
-                metadata.update(binding)
-                check_queued_priority_recovery(job, self.root)
-            else:
-                record.pop("priority_plan_recovery", None)
-                record.pop("priority_plan_recovery_sha256", None)
-            if evidence is not None:
-                check_paper_screen_evidence(evidence, self.root, day, evidence_sha256)
-                binding = {
-                    "paper_screen_evidence": str(evidence),
-                    "paper_screen_evidence_sha256": evidence_sha256,
-                }
-                job.update(binding)
-                metadata.update(binding)
-            else:
-                record.pop("paper_screen_evidence", None)
-                record.pop("paper_screen_evidence_sha256", None)
-            if paper_screen_only:
-                binding = {
-                    "paper_screen_only": True,
-                    "paper_screen_input_sha256": digest(
-                        persistent_file(Path(record["resume"]["cards"]), self.root)
-                    ),
-                    "paper_screen_selection_path": str(
-                        paper_screen_output(command, self.root, day)
-                    ),
-                }
-                job.update(binding)
-                metadata.update(binding)
-            else:
-                record.pop("paper_screen_only", None)
-                record.pop("paper_screen_input_sha256", None)
-                record.pop("paper_screen_selection_path", None)
-            if selection is not None:
-                binding = {
-                    "paper_selection_checkpoint": str(selection),
-                    "paper_selection_sha256": selection_sha256,
-                }
-                if "run" in command:
-                    binding["paper_selection_pending_proof"] = record.get(
-                        "paper_selection_pending_proof", record.get("paper_selection")
-                    )
-                job.update(binding)
-                metadata.update(binding)
-                check_queued_paper_selection(job, self.root)
-            else:
-                record.pop("paper_selection_checkpoint", None)
-                record.pop("paper_selection_sha256", None)
-            if seed is not None:
-                binding = {"guidance_seed": str(seed), "guidance_seed_sha256": guidance_sha256}
-                job.update(binding)
-                metadata.update(binding)
-            else:
-                record.pop("guidance_seed", None)
-                record.pop("guidance_seed_sha256", None)
-            if review is not None:
-                binding = {
-                    "source_review": str(review),
-                    "source_review_sha256": source_review_sha256,
-                }
-                job.update(binding)
-                metadata.update(binding)
-            else:
-                record.pop("source_review", None)
-                record.pop("source_review_sha256", None)
-            atomic_json(job_file, job)
-            record["attempts"].append(metadata.copy())
-            record.update(
-                metadata,
-                status="running",
-                source_qa="pending",
-                job_file=str(job_file),
-                reader_override_sha256=fingerprint,
-                last_error=None,
-            )
-            if not retry:
-                record["automatic_attempts"] += 1
-            record.pop("candidate", None)
-            record.pop("paper_selection", None)
-            record.pop("legacy_pending_reuse", None)
-            record.pop("worker_pid", None)
-            record.pop("worker_identity", None)
-            state["days"][day] = record
-            self.save(state)
-            flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
-            worker = subprocess.Popen(
-                [
-                    sys.executable,
-                    "-I",
-                    str(Path(__file__).resolve()),
-                    "--internal-worker",
-                    str(job_file),
-                ],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=os.name != "nt",
-                creationflags=flags,
-                env=generator_environment({}),
-            )
-            record.update(worker_pid=worker.pid, worker_identity=process_identity(worker.pid))
-            self.save(state)
-            worker.wait()
-            self.reconcile(record, day, max(now, utcnow()))
-            self.save(state)
-            return {"day": day, **record, **skipped}
+            skipped = {"skipped_days": refused_days} if refused_days else {}
+            if requested is None and newly_blocked:
+                key = min(newly_blocked)
+                return {"day": key, **state["days"][key], **skipped}
+            if refused_days:
+                return {**refused_days[0], **skipped}
+            return {"status": "not_due", "due_through": due.isoformat(), "source_qa": "pending"}
 
     def _automatic_retry(self, record: dict[str, Any], now: datetime) -> bool:
         return (
@@ -2721,13 +2913,50 @@ class Scheduler:
         }
 
 
+def _claim_worker(job_file, job, root, directory):
+    # The scheduler holds state.lock while waiting for us. Read its atomic
+    # running commit without trying to acquire that lock again.
+    state = read_json(root / "state.json")
+    record = state["days"][job["day"]]
+    attempts = record.get("attempts")
+    active = attempts[-1] if isinstance(attempts, list) and attempts else None
+    if (
+        state.get("schema_version") != 1
+        or state.get("generator_commit") != FROZEN_COMMIT
+        or record.get("status") != "running"
+        or not isinstance(job["job_id"], str)
+        or not job["job_id"]
+        or record.get("job_id") != job["job_id"]
+        or record.get("command") != job.get("command")
+        or persistent_file(Path(record["job_file"]), root) != persistent_file(job_file, root)
+        or inside(Path(record["attempt_dir"]), root) != directory
+        or not isinstance(active, dict)
+        or active.get("job_id") != job["job_id"]
+        or active.get("command") != job.get("command")
+        or inside(Path(active["attempt_dir"]), root) != directory
+        or any(key in active for key in ("finished_at", "returncode", "exit_receipt"))
+    ):
+        raise ValueError("Worker job has no matching active running registration")
+    _real_directory(directory)
+    for name in ("started.json", "generator.log", "result.json"):
+        try:
+            os.lstat(directory / name)
+        except FileNotFoundError:
+            continue
+        raise ValueError("Worker attempt already has execution receipts; refusing replay")
+
+
 def run_worker(job_file: Path) -> int:
-    job = read_json(job_file)
-    root = Path(job["data_dir"])
-    directory = inside(job_file.parent, root)
-    result = {"job_id": job["job_id"], "day": job["day"], "returncode": 1}
+    claimed = False
+    result = {"returncode": 1}
     try:
+        job = read_json(job_file)
+        root = Path(job["data_dir"]).resolve()
+        directory = inside(job_file.parent, root)
+        result.update(job_id=job["job_id"], day=job["day"])
         with file_lock(root / "generator.lock") as lock_fd:
+            _claim_worker(job_file, job, root, directory)
+            claimed = True
             check_queued_paper_selection(job, root)
             check_queued_priority_recovery(job, root)
             if job.get("paper_screen_evidence") is not None:
@@ -2807,8 +3036,9 @@ def run_worker(job_file: Path) -> int:
         # Error classes are sufficient; exception strings can include credential-bearing third-party URLs.
         result.update(returncode=1, error_type=type(error).__name__)
     finally:
-        result["finished_at"] = stamp()
-        atomic_json(directory / "result.json", result)
+        if claimed:
+            result["finished_at"] = stamp()
+            atomic_json(directory / "result.json", result)
     return int(result["returncode"])
 
 

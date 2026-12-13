@@ -41,19 +41,27 @@ python scripts/deploy_daily_report.py \
 
 新 commit 配置须满足对应 release 的 `source_commit`、入口布局、完整文件清单和所有 SHA。旧两个 baseline 仍可读取。schema 1 的 `state.json` 顶层旧 hash 继续作为历史 marker，不迁移；新的 attempt 才记录实际部署 commit。
 
+## 调度拒绝与恢复前提
+
+`--retry` 及调度计划中的 `--resume-collection` 恢复只适用于已登记在 `state.json` 的 `days` 中的日期。未登记日期若磁盘 `days/YYYY-MM-DD` 已存在，包括空目录、普通文件、符号链接或悬空链接，均不创建记录或启动作业。返回 `day`、绝对 `day_dir`、`source_qa=pending`，并明确标记 `status=unregistered_disk_artifacts`、`action=refused`、`reason=day_path_exists_without_state_record`。CLI 退出 **1**，stdout 为一行 JSON，stderr 为空。坏的 `days` 父目录或元数据查询错误属于配置/状态错误，退出 **2**，stderr 为 `configuration_or_state_error` JSON。
+
+无 `--date` 时，`skipped_days` 按日期顺序列出全部拒绝对象，并继续扫描后续合法到期日；跳过信息不写入台账。若找到可运行的新日，顶层描述该新日；若只遇到孤儿日期，顶层描述最早拒绝日并附完整列表。已登记日期的重试生命周期保持，任何已登记运行中作业仍优先返回。
+
+调用方必须先核对返回 `day` 与请求日期，再判断 `status/action`。退出 0 的 `running/review_ready/published/not_due` 不单独证明本轮新启动，必要时比较前后 `job_id` 或 attempt 身份；退出 1 还包括 `failed/review_blocked`，不可统一当成可重试故障。孤儿拒绝禁止自动改用 `--retry`、挪走旧目录或伪造台账；保留原盘和台账，只读核对可信历史证据后交操作员处置。`--internal-worker` 也只接受与当前 `running` 登记精确匹配、尚无执行回执的作业，不能手工重放旧 `job.json`。
+
 ## 原初分析检查点恢复
 
 原 `run --analysis-checkpoint PATH` 在正式 `--daily-report --direct-reader-writing` 的 targeted live 模式下，还会核对该 INITIAL 同一次运行旁已经封存的终态、审查日志与库存。日期、完整来源包 SHA、策略指纹、逐项输入、原 INITIAL、终态和费用均匹配时，精确复用的旧 INITIAL 对应终态沿现有 `TerminalCards` 支路交回汇总；缺卡仍由原 `AnalyzeEvents` 和卡片审查处理。独立 INITIAL 检查点继续使用原初分析复用行为。
 
 新结果保留复用卡片和审查记录的原始行，并在 `initial-terminal-reuse.json` 与 `analysis-checkpoint-parent/` 中封存父文件 SHA、复用范围、历史失败及 prior/attempt/cumulative 实耗。原 `reused` INITIAL 回执保持原状态；后续来源审核通过这条真实血缘追溯初分析费用。原失败文件、同日模型账本及缓存保持；终态复用不新增审查调用，也不重置原预算。
 
-同一 scheduler 的明确 `--retry` 已发现完整 collection、INITIAL 和 reader 检查点时，会转发原 `--reader-checkpoint`。因此可先用下文原 preparer 写入来源核实后的字段修订，保留其余有效正文，再从这个入口补缺失分析。来源审核仍在原 Cards 和完整 INITIAL 可用于 `assemble-report` 时接入。若补 INITIAL 前已有真实通过来源与主题检查的 Kimi 概览，下面的原 `overview_checkpoint` 也可随同一 guidance seed 接入这条恢复路径，保留其每日预算。
+同一 scheduler 对已登记日期明确 `--retry`，已发现完整 collection、INITIAL 和 reader 检查点时，会转发原 `--reader-checkpoint`。因此可先用下文原 preparer 写入来源核实后的字段修订，保留其余有效正文，再从这个入口补缺失分析。来源审核仍在原 Cards 和完整 INITIAL 可用于 `assemble-report` 时接入。若补 INITIAL 前已有真实通过来源与主题检查的 Kimi 概览，下面的原 `overview_checkpoint` 也可随同一 guidance seed 接入这条恢复路径，保留其每日预算。
 
 ## 有源恢复
 
 `assemble_current_guidance.py SEED <原 entrypoint 参数>` 保留原接口。`entrypoint` 和 `generator_src` 必须来自同一已校验 release；`placement_guidance`、`request_guidance` 是 **exact task ID → text** 的直接映射，不能再包一层同名对象。注入提示仍要求原 Flash 独立验证。
 
-原调度入口也可在明确重试时接入同一 JSON 指导，无须更换 controller：
+原调度入口也可对已登记日期在明确重试时接入同一 JSON 指导，无须更换 controller；先确认上述日期及返回状态契约：
 
 ```bash
 /root/daily-report/venv/bin/python -I -B /root/daily-report/deploy/scheduler.py \
@@ -145,7 +153,7 @@ python -m pytest tests/test_daily_report_deployment.py \
 
 ## 论文高价值筛选与日报恢复
 
-论文检查点恢复有两条互斥路径，均须明确 `run-once --date YYYY-MM-DD --retry --paper-selection-checkpoint PATH`。检查点必须完整封存且与同一份完整 collection 绑定；允许保留 pending，但这些论文只能进入私有清单，不能进正文。仅日期相同不够。
+论文检查点恢复有两条互斥路径，均仅适用于已登记日期，须明确 `run-once --date YYYY-MM-DD --retry --paper-selection-checkpoint PATH`。检查点必须完整封存且与同一份完整 collection 绑定；允许保留 pending，但这些论文只能进入私有清单，不能进正文。仅日期相同不够。
 
 - 已有 retained Cards 和 Reader（例如 12/3）：继续原 `assemble-report`，使用 `mode=recovery` 检查点，保留原 Cards/Reader 字节和 SHA、相关性、Reader 缓存及 `required_native_ids`；不重跑 INITIAL/Reader。
 - 尚未进入分析、`resume={}`（例如 12/7、12/4）：state 必须有原正常初筛 pending 证明。完成单次或多批 `resolve-paper-screen-once` 后，scheduler 完整验证原档与新档的继承关系，只允许原 pending 子集收敛，其他 candidate/decision 零漂移，然后执行 `run --collection ARCHIVE --daily-report --direct-reader-writing --one-event-per-work --paper-high-value-screen --paper-selection-checkpoint PATH --paper-selection-sha256 HEX`。不带 `--collect`，不伪造分析结果。
@@ -183,7 +191,7 @@ python -I -B deploy/scheduler.py --config config/scheduler.json run-once \
 
 `resolve-paper-screen-once` 保持旧退出码：封存 complete 返回 0，封存后仍有 pending 或预检拒绝返回 2。stdout 的 `paper-screen-resolution/1` 收据用 `sealed=true/state=sealed_pending` 与 `sealed=false/state=preflight_rejected` 明确区分；调用方应验证收据及封存散列，不能只看退出码。
 
-上线并核验新 release 后，12/08 原地重筛使用已有 complete collection，保留原 attempt 与同日 model-routing 目录：
+上线并核验新 release、只读确认 12/08 已在台账中登记后，原地重筛使用已有 complete collection，保留原 attempt 与同日 model-routing 目录：
 
 ```bash
 SAGE_DAILY_MIN_COMPLETION_RATIO=0.85 /root/daily-report/venv/bin/python -I -B \
