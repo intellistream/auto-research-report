@@ -658,6 +658,25 @@ _LEGACY_PENDING_REASONS = frozenset(
 )
 
 
+def _paper_quote_safe(citation, context):
+    """Only source-bound citations may use sentence case or technical compounds."""
+    quote = citation["quote"]
+    source = context["sources"][citation["source_id"]]
+    # A quote can start just after an omitted Authorization header.
+    start = citation["start"]
+    line = source[source.rfind("\n", 0, start) + 1 : citation["end"]]
+    if re.search(r"(?i)\b(?:proxy-)?authorization\b", line):
+        return False
+    # Normalize only for classification, never for reconstruction or hashing.
+    # Use the shared lowercase check (including its Basic credential check).
+    normalized = re.sub(
+        r"\b[Bb]asic (self-attention|KV-cache|[a-z]{1,23})(?=[.,;:!?)]*(?:\s|$))",
+        lambda m: "basic " + ("attention" if "-" in m[1] else m[1]),
+        quote,
+    )
+    return _AUTH_REDACTION["redact_auth"](normalized) == normalized
+
+
 def _journal_reply(call, decision, context, policy):
     """Verify the original digest; only bound citation slices can repair old masking.
 
@@ -667,9 +686,8 @@ def _journal_reply(call, decision, context, policy):
     """
     reply = call.get("reply")
     hashes = [record["reply_sha256"] for record in call["trace"] if "reply_sha256" in record]
-    if not hashes:
-        return reply
-    if isinstance(reply, str) and hashes == [sha(reply.encode())]:
+    if not hashes or (isinstance(reply, str) and hashes == [sha(reply.encode())]):
+        _require(not isinstance(reply, str) or "[redacted]" not in reply, "journal_reply_trace")
         return reply
     try:
         _require(
@@ -704,11 +722,6 @@ def _journal_reply(call, decision, context, policy):
             )
             quote = context["sources"][sid][bound_citation["start"] : bound_citation["end"]]
             original = json.dumps(quote, ensure_ascii=False)
-            _require(
-                _AUTH_REDACTION["redact_auth"](original) == original
-                and _AUTH_REDACTION["legacy_redact_auth"](original) == span[0],
-                "journal_reply_trace",
-            )
             replacements.append((span.start(), span.end(), original))
         reconstructed = reply
         for start, end, original in reversed(replacements):
@@ -716,17 +729,39 @@ def _journal_reply(call, decision, context, policy):
         _require(
             bool(replacements)
             and "[redacted]" not in reconstructed
-            and _AUTH_REDACTION["legacy_redact_auth"](reconstructed) == reply
+            and any(
+                _AUTH_REDACTION[transform](reconstructed) == reply
+                for transform in ("redact_auth", "legacy_redact_auth")
+            )
             and hashes == [sha(reconstructed.encode())],
             "journal_reply_trace",
         )
         rebuilt = decision_from_reply(
             reconstructed, decision["card_id"], context, policy_sha256=policy
         )
-        _require(canonical(rebuilt) == canonical(decision), "journal_reply_trace")
+        _require(
+            canonical(rebuilt) == canonical(decision)
+            and all(_paper_quote_safe(c, context) for c in rebuilt["citations"])
+            and all(
+                _AUTH_REDACTION["redact_auth"](value) == value
+                for value in rebuilt.values()
+                if isinstance(value, str)
+            ),
+            "journal_reply_trace",
+        )
         return reconstructed
     except (ValueError, TypeError, KeyError, IndexError):
         raise ValueError("paper_selection_journal_reply_trace") from None
+
+
+def _unique_attempts(journals, seen=None):
+    # Old journals have no attempt ID. Their immutable paths are checked separately.
+    if seen is None:
+        seen = set()
+    for journal in journals:
+        if "attempt_id" in journal:
+            _require(journal["attempt_id"] not in seen, "duplicate_usage_journal")
+            seen.add(journal["attempt_id"])
 
 
 def _validate_journal(reference, fingerprint, base, bound=None, *, candidate=None):
@@ -771,6 +806,56 @@ def _validate_journal(reference, fingerprint, base, bound=None, *, candidate=Non
         calls.append(expected)
     _require(journal["usage"] == _usage_sum(calls), "journal_usage")
     _require(journal["billing"] == billing_sum(billing), "journal_billing")
+    if "attempt_id" in journal:
+        _require(
+            isinstance(journal["attempt_id"], str)
+            and re.fullmatch("[0-9a-f]{32}", journal["attempt_id"]),
+            "journal_attempt_id",
+        )
+    historical_ref = reference.get("candidate_inputs_ref")
+    if historical_ref is not None:
+        _, historical_raw = _read_ref(historical_ref, base, bound=bound)
+        historical = json.loads(historical_raw)
+        cid = journal["decision"]["card_id"]
+        candidate = historical["candidates"][cid]
+    if any(c.get("error_code") == "paper_selection_reply_redacted" for c in journal["calls"]):
+        # A rejection is a terminal usage receipt, never a model decision or reply.
+        _require(
+            "attempt_id" in journal
+            and journal.get("policy_sha256") == POLICY_SHA256
+            and journal["decision"] == pending_decision(journal["decision"]["card_id"])
+            and (
+                historical_ref is None
+                or (
+                    reference.get("candidate_policy_sha256", POLICY_SHA256) == POLICY_SHA256
+                    and candidate_fingerprint(
+                        cid,
+                        candidate,
+                        historical["history_sha256"],
+                        historical["model_fingerprint"],
+                    )
+                    == journal["fingerprint"]
+                )
+            )
+            and "reply_context" not in journal
+            and all(
+                set(c) == {"attempt", "trace", "usage", "billing", "error_code", "reply"}
+                and c["attempt"] == n
+                and c["reply"] is None
+                and c["error_code"] == "paper_selection_reply_redacted"
+                and all(
+                    (
+                        isinstance(r.get("reply_sha256"), str)
+                        and _DIGEST.fullmatch(r["reply_sha256"])
+                    )
+                    or ("reply_sha256" not in r and r.get("status") != "ok")
+                    for r in c["trace"]
+                )
+                for n, c in enumerate(journal["calls"], 1)
+            ),
+            "journal_rejection",
+        )
+        return journal
     _require(
         journal["decision"]["status"] == "pending"
         or journal["usage"]["requests"] > 0
@@ -783,12 +868,6 @@ def _validate_journal(reference, fingerprint, base, bound=None, *, candidate=Non
         == journal["decision"],
         "journal_reply_decision" if "reply_context" not in journal else "judgment_never_ran",
     )
-    historical_ref = reference.get("candidate_inputs_ref")
-    if historical_ref is not None:
-        _, historical_raw = _read_ref(historical_ref, base, bound=bound)
-        historical = json.loads(historical_raw)
-        cid = journal["decision"]["card_id"]
-        candidate = historical["candidates"][cid]
     context_types = {
         "sources": dict,
         "source_order": list,
@@ -1935,6 +2014,7 @@ def validate_selection(
     _require(isinstance(rows, list) and len(rows) == len(eligible), "decision_coverage")
     by_id = {row.get("card_id"): row for row in rows if isinstance(row, dict)}
     _require(len(by_id) == len(rows) and set(by_id) == set(eligible), "decision_coverage")
+    seen_attempts = set()
     for cid, row in by_id.items():
         decision_policy = row.get("decision_policy_sha256", POLICY_SHA256)
         _require(
@@ -1976,6 +2056,7 @@ def validate_selection(
             _validate_journal(ref, fingerprint, base, bound=bound, candidate=candidates[cid])
             for ref in attempt_refs
         ]
+        _unique_attempts([*old, *superseded, *current], seen_attempts)
         expected_usage = {
             "prior": _usage_sum([j["usage"] for j in [*old, *superseded]]),
             "attempt": _usage_sum([j["usage"] for j in current]),

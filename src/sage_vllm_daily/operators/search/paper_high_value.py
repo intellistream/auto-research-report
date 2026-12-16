@@ -20,7 +20,9 @@ from sage_vllm_daily.contracts.paper_screening import (
     POLICY_SHA256,
     POLICY_VERSION,
     SCHEMA_VERSION,
+    _journal_reply,
     _read_ref,
+    _unique_attempts,
     billing_from_trace,
     billing_sum,
     candidate_fingerprint,
@@ -390,33 +392,49 @@ def _judge(
                 parsed_reply = json.loads(raw) if raw is not None else None
             except ValueError:
                 parsed_reply = None
-            if client.trace.contains_secret(candidate) or (
-                raw is not None
-                and (
-                    record["reply"] != raw
-                    or reply_hashes
-                    and reply_hashes != [sha(raw.encode())]
-                    or latest is not None
-                    and client.trace.clean(latest) != latest
-                    or client.trace.contains_secret(parsed_reply)
-                    or client.trace.clean(parsed_reply) != parsed_reply
-                )
-            ):
-                # Never seal a reusable journal whose reply contradicts its trace,
-                # or leak a credential through the parsed decision/JSON escapes.
-                # Keep paid usage in a separate non-cache rejection receipt, with
-                # neither the raw reply nor the decision; leave trace hashes intact.
-                write(
-                    Path(directory) / f"reply-redaction-rejected-{uuid4().hex}.json",
-                    {
-                        "error_code": "paper_selection_reply_redacted",
-                        "calls": [
-                            {key: call[key] for key in ("trace", "usage", "billing")}
-                            for call in [*calls, record]
+            unsafe = (
+                client.trace.contains_secret(candidate)
+                or client.trace.contains_secret(parsed_reply)
+                or isinstance(raw, str)
+                and "[redacted]" in raw
+            )
+            if raw is not None and not unsafe:
+                unsafe = bool(reply_hashes and reply_hashes != [sha(raw.encode())])
+                if record["reply"] != raw:
+                    # Only the portable verifier may authorize masked source quotes.
+                    try:
+                        unsafe = (
+                            unsafe
+                            or latest is None
+                            or _journal_reply(record, latest, candidate, POLICY_SHA256) != raw
+                        )
+                    except ValueError:
+                        unsafe = True
+                    if not unsafe:
+                        # Check decoded JSON too, including escapes outside quote spans.
+                        for citation in parsed_reply["citations"]:
+                            citation["quote"] = ""
+                if latest is not None:
+                    # Source IDs are also part of the decision, but not of the model JSON.
+                    metadata = {
+                        **latest,
+                        "citations": [
+                            {**citation, "quote": ""} for citation in latest["citations"]
                         ],
-                    },
-                )
-                raise HarnessError("paper_selection_reply_redacted")
+                    }
+                    unsafe = unsafe or client.trace.clean(metadata) != metadata
+                unsafe = unsafe or client.trace.clean(parsed_reply) != parsed_reply
+            if unsafe:
+                # Use the ordinary immutable attempt and index. Preserve every paid
+                # trace, but discard all model text, retry details and source copies.
+                return pending_decision(cid), [
+                    {
+                        **{key: call[key] for key in ("attempt", "trace", "usage", "billing")},
+                        "error_code": "paper_selection_reply_redacted",
+                        "reply": None,
+                    }
+                    for call in [*calls, record]
+                ]
             calls.append(record)
         if latest is not None:
             break
@@ -459,6 +477,7 @@ def screen_one_candidate(
         raise ValueError("paper_selection_duplicate_usage_journal")
     prior = [_validate_journal(ref, fingerprint, None, candidate=candidate) for ref in prior_refs]
     prior += [_validate_journal(ref, None, None) for ref in superseded_refs]
+    _unique_attempts(prior)
     final_path = directory / "final.json"
     current_path = directory / f"attempt-{len(prior_refs) + 1:04}.json"
     cached = final_path.exists() and not recover
@@ -482,6 +501,9 @@ def screen_one_candidate(
         ):
             raise ValueError("paper_screen_recovery_index_path")
         journal = _validate_journal(current_ref, fingerprint, None, candidate=candidate)
+        _unique_attempts([*prior, journal])
+        if journal["decision"]["card_id"] != cid:
+            raise ValueError("paper_screen_recovery_card_id")
         row = validate_decision(journal["decision"], candidate)
         calls = journal["calls"]
     elif cached:
@@ -515,28 +537,29 @@ def screen_one_candidate(
                 previous_error=previous_error,
                 previous_reply=previous_reply,
             )
-        current_ref = write(
-            current_path,
-            {
-                "fingerprint": fingerprint,
-                "policy_sha256": POLICY_SHA256,
-                "reply_context": {
-                    key: candidate[key]
-                    for key in (
-                        "title",
-                        "sources",
-                        "source_order",
-                        "source_kinds",
-                        "substantive_sources",
-                        "omitted_source_ids",
-                    )
-                },
-                "decision": row,
-                "calls": calls,
-                "usage": _usage_sum([call["usage"] for call in calls]),
-                "billing": billing_sum([call["billing"] for call in calls]),
+        journal = {
+            "attempt_id": uuid4().hex,
+            "fingerprint": fingerprint,
+            "policy_sha256": POLICY_SHA256,
+            "reply_context": {
+                key: candidate[key]
+                for key in (
+                    "title",
+                    "sources",
+                    "source_order",
+                    "source_kinds",
+                    "substantive_sources",
+                    "omitted_source_ids",
+                )
             },
-        )
+            "decision": row,
+            "calls": calls,
+            "usage": _usage_sum([call["usage"] for call in calls]),
+            "billing": billing_sum([call["billing"] for call in calls]),
+        }
+        if calls and calls[-1]["error_code"] == "paper_selection_reply_redacted":
+            del journal["reply_context"]
+        current_ref = write(current_path, journal)
         write(index_path, current_ref)
     if row["status"] != "pending":
         final_ref = (
@@ -567,6 +590,19 @@ def screen_one_candidate(
         "cache_lineage": prior_refs,
         "superseded_usage_refs": superseded_refs,
     }
+
+
+def _attempt_reference(path, raw):
+    previous = json.loads(raw)
+    ref = {"path": str(path), "sha256": sha(raw)}
+    if any(
+        call.get("error_code") == "paper_selection_reply_redacted" for call in previous["calls"]
+    ):
+        # Do not re-seal modified rejection costs as fresh history on a normal retry.
+        index = path.parent.parent / "journal-index" / (digest(str(path.resolve())) + ".json")
+        if not index.is_file() or json.loads(index.read_bytes()) != ref:
+            raise ValueError("paper_screen_rejection_index")
+    return ref
 
 
 def _screen(
@@ -668,9 +704,10 @@ def _screen(
         superseded = []
         for path in sorted(state.glob("*/attempt-*.json")):
             if path.parent != directory:
-                previous = json.loads(path.read_bytes())
+                raw = path.read_bytes()
+                previous = json.loads(raw)
                 if previous["decision"]["card_id"] == cid:
-                    reference = {"path": str(path), "sha256": sha(path.read_bytes())}
+                    reference = _attempt_reference(path, raw)
                     # v1 journals did not seal reply_context. Bind one to these
                     # inputs only when its complete historical fingerprint matches;
                     # it remains prior usage, never a current-policy judgment.
@@ -696,7 +733,7 @@ def _screen(
             config=config,
             history=prior,
             decision_policy=decision_policy,
-            prior_refs=[{"path": str(path), "sha256": sha(path.read_bytes())} for path in old],
+            prior_refs=[_attempt_reference(path, path.read_bytes()) for path in old],
             superseded_refs=superseded,
         )
         journal_refs.extend(row["attempt_journal_refs"] or [row["final_ref"]])

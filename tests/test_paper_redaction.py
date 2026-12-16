@@ -8,7 +8,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from sage_vllm_daily.agents.harness import HarnessError, LLMClient, Trace
+from sage_vllm_daily.agents.harness import LLMClient, Trace
 from sage_vllm_daily.config import ModelConfig
 from sage_vllm_daily.contracts import paper_screening as contract
 from sage_vllm_daily.contracts._auth_redaction import legacy_redact_auth
@@ -185,6 +185,8 @@ def test_legacy_redaction_replays_only_in_memory_with_original_hash(tmp_path, mo
     [
         "one-byte",
         "trace-hash",
+        "missing-hash",
+        "masked-hash",
         "multiple-hashes",
         "source-text",
         "source-ref",
@@ -204,6 +206,10 @@ def test_legacy_redaction_rejects_every_unproved_reconstruction(tmp_path, change
     call = journal["calls"][0]
     if change == "one-byte":
         call["reply"] += " "
+    elif change == "missing-hash":
+        del call["trace"][0]["reply_sha256"]
+    elif change == "masked-hash":
+        call["trace"][0]["reply_sha256"] = contract.sha(call["reply"].encode())
     elif change == "trace-hash":
         call["trace"][0]["reply_sha256"] = "0" * 64
     elif change == "multiple-hashes":
@@ -314,10 +320,9 @@ def test_new_reply_hash_mismatch_is_rejected_before_cache_seal(tmp_path, monkeyp
         return result
 
     monkeypatch.setattr(LLMClient, "complete", mismatched)
-    with pytest.raises(HarnessError, match="^paper_selection_reply_redacted$"):
-        screen(tmp_path, candidate())
-    assert not list(tmp_path.glob("attempt-*.json"))
-    receipt = json.loads(next(tmp_path.glob("reply-redaction-rejected-*.json")).read_bytes())
+    row = screen(tmp_path, candidate())
+    assert row["status"] == "pending" and row["final_ref"] is None
+    receipt = contract._validate_journal(row["attempt_journal_refs"][0], None, None)
     assert receipt["calls"][0]["trace"][0]["reply_sha256"] == "0" * 64
 
 
@@ -381,14 +386,13 @@ def test_new_auth_cannot_seal_dead_journal_or_leak_decision(tmp_path, monkeypatc
         assert journal["usage"]["tokens"] == 30
         assert all(text not in path.read_text(encoding="utf-8") for path in tmp_path.glob("*.json"))
         return
-    with pytest.raises(HarnessError, match="^paper_selection_reply_redacted$"):
-        screen(tmp_path, candidate(quote))
-    assert not list(tmp_path.glob("attempt-*.json"))
-    assert not (tmp_path / "final.json").exists()
-    receipts = list(tmp_path.glob("reply-redaction-rejected-*.json"))
-    assert len(receipts) == 1
-    receipt = json.loads(receipts[0].read_bytes())
-    assert set(receipt["calls"][0]) == {"trace", "usage", "billing"}
+    row = screen(tmp_path, candidate(quote))
+    assert row["status"] == "pending" and not (tmp_path / "final.json").exists()
+    ref = row["attempt_journal_refs"][0]
+    receipt = contract._validate_journal(ref, row["input_fingerprint"], None)
+    assert receipt["calls"][0]["reply"] is None
+    assert receipt["calls"][0]["error_code"] == "paper_selection_reply_redacted"
+    assert "reply_context" not in receipt
     if KEY in text:
         # A source containing a registered secret is rejected before model I/O.
         assert receipt["calls"][0]["usage"]["tokens"] == 0
@@ -396,4 +400,50 @@ def test_new_auth_cannot_seal_dead_journal_or_leak_decision(tmp_path, monkeypatc
         assert receipt["calls"][0]["trace"][0]["reply_sha256"] == contract.sha(raw.encode())
         assert receipt["calls"][0]["usage"]["tokens"] == 30
         assert receipt["calls"][0]["usage"]["requests"] == 1
-    assert text not in receipts[0].read_text(encoding="utf-8")
+    assert text not in Path(ref["path"]).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "Basic attention",
+        "basic self-attention",
+        "basic KV-cache",
+        "Basic attention and basic concepts",
+    ],
+)
+def test_bound_technical_terms_replay_both_masks(tmp_path, monkeypatch, phrase):
+    quote = phrase + " improves performance."
+    context, old, _, ref = legacy(tmp_path, quote=quote)
+    before = Path(ref["path"]).read_bytes()
+    assert contract._validate_journal(ref, None, None, candidate=context) == old
+    assert Path(ref["path"]).read_bytes() == before
+    raw = json.dumps(answer(quote), ensure_ascii=False)
+    assert Trace().clean(raw) != raw
+    mock_model(monkeypatch, raw)
+    row = screen(tmp_path / "new", context)
+    assert row["status"] == "exclude"
+    journal = contract._validate_journal(
+        row["attempt_journal_refs"][0], None, None, candidate=context
+    )
+    assert journal["calls"][0]["reply"] == Trace().clean(raw)
+    assert journal["calls"][0]["trace"][0]["reply_sha256"] == contract.sha(raw.encode())
+
+
+def test_unbound_technical_quote_is_only_pending(tmp_path, monkeypatch):
+    raw = json.dumps(answer("Basic attention invented by the model."))
+    mock_model(monkeypatch, raw)
+    row = screen(tmp_path, candidate())
+    assert row["status"] == "pending"
+    journal = contract._validate_journal(row["attempt_journal_refs"][0], None, None)
+    assert journal["usage"]["tokens"] == 30 and journal["calls"][0]["reply"] is None
+
+
+def test_quote_cannot_strip_header_prefix(tmp_path, monkeypatch):
+    quote = "Basic attention"
+    context = candidate("Authorization: " + quote)
+    mock_model(monkeypatch, json.dumps(answer(quote)))
+    row = screen(tmp_path, context)
+    assert row["status"] == "pending"
+    receipt = contract._validate_journal(row["attempt_journal_refs"][0], None, None)
+    assert receipt["calls"][0]["reply"] is None and receipt["usage"]["requests"] == 1

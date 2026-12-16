@@ -646,6 +646,8 @@ def model(monkeypatch, replies=None):
                 }
             ],
         }
+        if kind == "redacted":
+            answer["reason"] = "Bearer synthetic-rejected-value"
         return httpx.Response(
             200,
             json={
@@ -1975,3 +1977,112 @@ def test_archived_pdf_tampering_is_rejected_without_http(tmp_path, monkeypatch):
             reference, candidate, None, source_snapshot_replay=sources.make_source_snapshot_replay()
         )
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize("output", ["resolved", "new-output"])
+@pytest.mark.parametrize("damage", [None, "missing", "changed"])
+def test_interrupted_rejection_is_indexed_and_never_resent(tmp_path, monkeypatch, output, damage):
+    path = original(tmp_path, monkeypatch, count=2, pending={0: "quote", 1: "quote"})
+    calls = model(monkeypatch, lambda wire: "redacted" if "00001@" in wire["paper_id"] else "keep")
+    actual = recovery.screen_one_candidate
+
+    def interrupt(*args, **kwargs):
+        row = actual(*args, **kwargs)
+        assert row["status"] == "pending"
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(recovery, "screen_one_candidate", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        resolve(path, tmp_path)
+    monkeypatch.setattr(recovery, "screen_one_candidate", actual)
+    journal = next((tmp_path / "paper-screen-resolve").rglob("attempt-*.json"))
+    assert "synthetic-rejected-value" not in journal.read_text(encoding="utf-8")
+    if damage:
+        if damage == "missing":
+            journal.unlink()
+        else:
+            journal.write_bytes(journal.read_bytes() + b" ")
+        with pytest.raises(ValueError, match="index_incomplete|reference_changed"):
+            resolve(path, tmp_path, output=output)
+        assert len(calls) == 1
+        return
+    result = resolve(path, tmp_path, output=output)
+    audit, _ = validate(result)
+    assert (
+        len(calls) == 2 and len(audit["pending_card_ids"]) == len(audit["selected_card_ids"]) == 1
+    )
+    assert audit["usage"]["attempt"]["requests"] == 2
+    assert audit["billing"]["attempt"]["reported_go_allowance_usd"] == 0.002
+
+
+@pytest.mark.parametrize("changed", [False, True])
+@pytest.mark.parametrize("prefix", [[], ["quote"]])
+def test_paid_rejection_survives_retry_and_cache_hit(tmp_path, monkeypatch, changed, prefix):
+    path = original(tmp_path, monkeypatch)
+    _, inputs = validate(path)
+    sequence = iter([*prefix, "redacted", "keep"])
+    calls = model(monkeypatch, lambda wire: next(sequence))
+
+    def run(name, history):
+        result = operator._screen(
+            inputs["parent_cards_ref"]["path"],
+            day="2026-12-07",
+            collection_path=tmp_path / "collection",
+            reader_checkpoint=None,
+            state_dir=tmp_path / "state",
+            output_dir=tmp_path / name,
+            config=CONFIG,
+            history=history,
+        )
+        return validate(result)[0]
+
+    refused = run("refused", {})
+    assert refused["status"] == "pending"
+    assert refused["usage"]["attempt"]["requests"] == 1 + len(prefix)
+    for name in ("retry", "cached"):
+        audit = run(name, {"changed": True} if changed else {})
+        assert audit["status"] == "complete"
+        assert audit["decisions"][0]["cache_hit"] == (name == "cached")
+        count = 4 + len(prefix)
+        assert audit["usage"]["cumulative"]["requests"] == count
+        assert audit["usage"]["cumulative"]["tokens"] == 30 * count
+        assert audit["billing"]["cumulative"]["reported_go_allowance_usd"] == 0.001 * count
+        assert len(calls) == 2 + len(prefix)
+
+
+@pytest.mark.parametrize(
+    "damage", ["duplicate", "tokens", "requests", "billing", "reply", "hash", "decision"]
+)
+def test_rejection_ledger_rejects_forgery_even_with_updated_file_digest(
+    tmp_path, monkeypatch, damage
+):
+    path = original(tmp_path, monkeypatch, pending={0: "redacted"})
+    audit, _ = validate(path)
+    row = audit["decisions"][0]
+    ref = row["attempt_journal_refs"][0]
+    journal_path = Path(ref["path"])
+    journal = json.loads(journal_path.read_bytes())
+    call = journal["calls"][0]
+    if damage == "duplicate":
+        copied = tmp_path / "duplicate.json"
+        copied.write_bytes(journal_path.read_bytes())
+        audit["files_sha256"][str(copied)] = ref["sha256"]
+        row["cache_lineage"].append(dict(ref, path=str(copied)))
+    elif damage in {"requests", "tokens"}:
+        call["usage"][damage] = 0
+    elif damage == "billing":
+        call["billing"]["reported_go_allowance_usd"] = 0
+    elif damage == "reply":
+        call["reply"] = "{}"
+    elif damage == "hash":
+        del call["trace"][0]["reply_sha256"]
+    else:
+        journal["decision"]["reason"] += "tampered"
+    if damage != "duplicate":
+        journal_path.write_bytes(canonical(journal))
+        ref["sha256"] = audit["files_sha256"][str(journal_path)] = sha(journal_path.read_bytes())
+    path.write_bytes(canonical(audit))
+    with pytest.raises(
+        ValueError, match="duplicate_usage_journal|call_usage|call_billing|journal_rejection"
+    ):
+        validate(path)
