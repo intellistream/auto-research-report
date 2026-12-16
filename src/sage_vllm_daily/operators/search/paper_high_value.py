@@ -6,6 +6,7 @@ import time
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Literal
+from uuid import uuid4
 
 from pydantic import Field, StrictBool, ValidationError
 from sage.foundation import MapFunction
@@ -384,6 +385,38 @@ def _judge(
                 record["validation_details"] = feedback
             if client.trace.contains_secret(record):
                 record["reply"] = None
+            reply_hashes = [row["reply_sha256"] for row in record["trace"] if "reply_sha256" in row]
+            try:
+                parsed_reply = json.loads(raw) if raw is not None else None
+            except ValueError:
+                parsed_reply = None
+            if client.trace.contains_secret(candidate) or (
+                raw is not None
+                and (
+                    record["reply"] != raw
+                    or reply_hashes
+                    and reply_hashes != [sha(raw.encode())]
+                    or latest is not None
+                    and client.trace.clean(latest) != latest
+                    or client.trace.contains_secret(parsed_reply)
+                    or client.trace.clean(parsed_reply) != parsed_reply
+                )
+            ):
+                # Never seal a reusable journal whose reply contradicts its trace,
+                # or leak a credential through the parsed decision/JSON escapes.
+                # Keep paid usage in a separate non-cache rejection receipt, with
+                # neither the raw reply nor the decision; leave trace hashes intact.
+                write(
+                    Path(directory) / f"reply-redaction-rejected-{uuid4().hex}.json",
+                    {
+                        "error_code": "paper_selection_reply_redacted",
+                        "calls": [
+                            {key: call[key] for key in ("trace", "usage", "billing")}
+                            for call in [*calls, record]
+                        ],
+                    },
+                )
+                raise HarnessError("paper_selection_reply_redacted")
             calls.append(record)
         if latest is not None:
             break

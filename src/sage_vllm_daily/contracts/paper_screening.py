@@ -24,6 +24,9 @@ PRE_CONFLICT_POLICY_SHA256 = "b734ff97e8c5441f3c275089f998e7cac5e2deac423c0fdd81
 LEGACY_KEEP_POLICY_SHA256 = "4c30dc8a21867a3d37dc0ca4ce13527977557ca9d24891dc70a594c1747bdb0a"
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 _PAPER = re.compile(r"arxiv:(?P<id>\d{4}\.\d{4,5}|[a-z][a-z.-]*/\d{7})@(?P<version>v[1-9]\d*)\Z")
+# Keep the controller's isolated stdlib runpy entry point independent of imports
+# from the installed generator package (which may be a different release).
+_AUTH_REDACTION = runpy.run_path(str(Path(__file__).with_name("_auth_redaction.py")))
 
 POLICY = """Gate 0：首先必答domain_relevant（布尔值）与domain_reason（中文理由），领域不相关直接exclude，优先于价值与全文完整性。
 收录目标仅限大语言模型LLM与视觉语言模型VLM/MLLM的推理系统、在线服务、推理算子与部署加速；必须核对核心贡献的模型对象和实际执行改变。
@@ -655,6 +658,77 @@ _LEGACY_PENDING_REASONS = frozenset(
 )
 
 
+def _journal_reply(call, decision, context, policy):
+    """Verify the original digest; only bound citation slices can repair old masking.
+
+    Return an ephemeral reply for replay, never mutate the journal or its ledger.
+    A successful reconstruction is proved by both the exact old transform and the
+    original SHA-256, then by the complete decision/source contract once again.
+    """
+    reply = call.get("reply")
+    hashes = [record["reply_sha256"] for record in call["trace"] if "reply_sha256" in record]
+    if not hashes:
+        return reply
+    if isinstance(reply, str) and hashes == [sha(reply.encode())]:
+        return reply
+    try:
+        _require(
+            isinstance(reply, str) and "[redacted]" in reply and len(hashes) == 1,
+            "journal_reply_trace",
+        )
+        validate_decision(decision, context, policy_sha256=policy)
+        answer = json.loads(reply)
+        citations = answer["citations"]
+        _require(
+            isinstance(citations, list) and len(citations) == len(decision["citations"]),
+            "journal_reply_trace",
+        )
+        # JSON string token spans preserve every byte outside a replaced value,
+        # including whitespace/key order; do not reserialize the whole reply.
+        tokens = list(re.finditer(r'"(?:[^"\\]|\\.)*"', reply))
+        spans = [
+            token
+            for previous, token in zip(tokens, tokens[1:])
+            if json.loads(previous[0]) == "quote"
+            and reply[previous.end() : token.start()].strip() == ":"
+        ]
+        _require(len(spans) == len(citations), "journal_reply_trace")
+        replacements = []
+        for citation, bound_citation, span in zip(citations, decision["citations"], spans):
+            if "[redacted]" not in span[0]:
+                continue
+            sid = bound_citation["source_id"]
+            _require(
+                citation["source_ref"] == f"s{context['source_order'].index(sid) + 1}",
+                "journal_reply_trace",
+            )
+            quote = context["sources"][sid][bound_citation["start"] : bound_citation["end"]]
+            original = json.dumps(quote, ensure_ascii=False)
+            _require(
+                _AUTH_REDACTION["redact_auth"](original) == original
+                and _AUTH_REDACTION["legacy_redact_auth"](original) == span[0],
+                "journal_reply_trace",
+            )
+            replacements.append((span.start(), span.end(), original))
+        reconstructed = reply
+        for start, end, original in reversed(replacements):
+            reconstructed = reconstructed[:start] + original + reconstructed[end:]
+        _require(
+            bool(replacements)
+            and "[redacted]" not in reconstructed
+            and _AUTH_REDACTION["legacy_redact_auth"](reconstructed) == reply
+            and hashes == [sha(reconstructed.encode())],
+            "journal_reply_trace",
+        )
+        rebuilt = decision_from_reply(
+            reconstructed, decision["card_id"], context, policy_sha256=policy
+        )
+        _require(canonical(rebuilt) == canonical(decision), "journal_reply_trace")
+        return reconstructed
+    except (ValueError, TypeError, KeyError, IndexError):
+        raise ValueError("paper_selection_journal_reply_trace") from None
+
+
 def _validate_journal(reference, fingerprint, base, bound=None, *, candidate=None):
     _, raw = _read_ref(reference, base, bound=bound)
     journal = json.loads(raw)
@@ -667,13 +741,6 @@ def _validate_journal(reference, fingerprint, base, bound=None, *, candidate=Non
     calls, billing = [], []
     for call in journal["calls"]:
         records = call["trace"]
-        reply_hashes = [r["reply_sha256"] for r in records if "reply_sha256" in r]
-        if reply_hashes:
-            _require(
-                isinstance(call.get("reply"), str)
-                and reply_hashes == [sha(call["reply"].encode())],
-                "journal_reply_trace",
-            )
         _require(
             all(
                 type(record.get("tokens", 0)) is int
@@ -795,6 +862,7 @@ def _validate_journal(reference, fingerprint, base, bound=None, *, candidate=Non
         }
     rebuilt_from_reply = False
     for call in journal["calls"]:
+        reply = _journal_reply(call, journal["decision"], context, journal_policy)
         if call.get("error_code") == "paper_selection_exclude_uncertain":
             # 0c15 sealed no reply hashes or reply_context; only the exact legacy
             # fingerprint verified above can use that format's full reply replay.
@@ -814,7 +882,7 @@ def _validate_journal(reference, fingerprint, base, bound=None, *, candidate=Non
             )
         try:
             rebuilt = decision_from_reply(
-                call["reply"], journal["decision"]["card_id"], context, policy_sha256=journal_policy
+                reply, journal["decision"]["card_id"], context, policy_sha256=journal_policy
             )
         except (ValueError, TypeError, KeyError) as error:
             code = call.get("error_code")

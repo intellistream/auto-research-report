@@ -26,6 +26,7 @@ from pydantic import BaseModel, ValidationError
 
 from sage_vllm_daily.agents.tools import ToolError, ToolRegistry, untrusted_source
 from sage_vllm_daily.config import ModelConfig, ResearchStagePolicy, personal_api_key
+from sage_vllm_daily.contracts._auth_redaction import redact_auth
 from sage_vllm_daily.http_deadline import stream_before
 from sage_vllm_daily.schemas import LoopGuardConfig
 
@@ -278,8 +279,7 @@ class Trace:
         if isinstance(value, str):
             for secret in sorted(self._secrets, key=len, reverse=True):
                 value = value.replace(secret, "[redacted]")
-            value = re.sub(r"(?i)\b(?:proxy-)?authorization\s*[:=][^\r\n]+", "[redacted]", value)
-            return re.sub(r"(?i)\b(?:Bearer|Basic)\s+[^\s\"'<>]+", "[redacted]", value)
+            return redact_auth(value)
         return value
 
     @property
