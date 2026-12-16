@@ -379,7 +379,7 @@ def test_new_auth_cannot_seal_dead_journal_or_leak_decision(tmp_path, monkeypatc
         assert journal["calls"][0]["reply"] is None
         assert journal["calls"][0]["error_code"] == "HarnessError"
         assert journal["usage"]["tokens"] == 30
-        assert all(text not in path.read_text() for path in tmp_path.glob("*.json"))
+        assert all(text not in path.read_text(encoding="utf-8") for path in tmp_path.glob("*.json"))
         return
     with pytest.raises(HarnessError, match="^paper_selection_reply_redacted$"):
         screen(tmp_path, candidate(quote))
@@ -396,4 +396,4 @@ def test_new_auth_cannot_seal_dead_journal_or_leak_decision(tmp_path, monkeypatc
         assert receipt["calls"][0]["trace"][0]["reply_sha256"] == contract.sha(raw.encode())
         assert receipt["calls"][0]["usage"]["tokens"] == 30
         assert receipt["calls"][0]["usage"]["requests"] == 1
-    assert text not in receipts[0].read_text()
+    assert text not in receipts[0].read_text(encoding="utf-8")

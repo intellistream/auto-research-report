@@ -293,6 +293,9 @@ def test_hard_timeout_kills_reaps_once_and_runs_next_job(store, stub, processes,
 
     def record_failure(*args, **kwargs):
         calls.append((args, kwargs))
+        # Only the hanging child needs the short deadline. Restore the helper's
+        # normal budget for the next child's Windows startup and durable I/O.
+        executor.max_seconds = 5
         return fail(*args, **kwargs)
 
     monkeypatch.setattr(store, "fail_job", record_failure)
@@ -307,7 +310,8 @@ def test_hard_timeout_kills_reaps_once_and_runs_next_job(store, stub, processes,
             True,
         )
         assert failed["modelAttemptsUsed"] == 1
-        assert terminal(store, following)["status"] == "complete"
+        completed = terminal(store, following)
+        assert completed["status"] == "complete", completed
         assert len(spawned) == 2
         assert spawned[0].poll() is not None
         assert spawned[0].events[:2] == ["terminate", "kill"]
