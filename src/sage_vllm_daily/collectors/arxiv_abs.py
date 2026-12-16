@@ -1,6 +1,7 @@
 """Parse a fixed official abstract page; never synthesize an Atom document."""
 
 import re
+import unicodedata
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 
@@ -11,13 +12,70 @@ def normalized(text):
     return " ".join(text.split())
 
 
+_TEX_ACCENTS = {
+    "'": "\u0301",
+    "`": "\u0300",
+    "^": "\u0302",
+    '"': "\u0308",
+    "~": "\u0303",
+    "=": "\u0304",
+    ".": "\u0307",
+    "u": "\u0306",
+    "v": "\u030c",
+    "H": "\u030b",
+    "c": "\u0327",
+    "k": "\u0328",
+    "r": "\u030a",
+}
+# Only a single Latin letter (possibly already accented), not arbitrary TeX.
+# Control words need a boundary: e.g. \v{c} / \v c, never \vector.
+_TEX_LETTER = r"(?:[A-Za-zıȷ]|\\[ij](?![A-Za-z]))[\u0300-\u036f]*"
+_TEX_ACCENT = re.compile(
+    r"(?P<group>\{)?\\(?P<accent>['`^\"~=.]|[uvHckr](?![A-Za-z]))\s*"
+    rf"(?:\{{(?P<braced>{_TEX_LETTER})\}}|(?P<bare>{_TEX_LETTER}))"
+    r"(?(group)\})"
+)
+
+
+def _accent_display(match):
+    letter = match["braced"] or match["bare"]
+    # TeX uses dotless i/j under an accent; the Unicode base is ordinary i/j.
+    letter = letter.replace(r"\i", "i").replace(r"\j", "j").replace("ı", "i").replace("ȷ", "j")
+    return letter + _TEX_ACCENTS[match["accent"]]
+
+
+def _display_tex_span(text):
+    text = re.sub(r"\\mu(?![A-Za-z])", "μ", text)
+    text = re.sub(r"\{\\AA\}|\\AA(?![A-Za-z])", "Å", text)
+    # Reduce inner accents first, so stacked accents also use combining marks.
+    # Only braces belonging to a recognized accent/letter command are removed.
+    while True:
+        accented = _TEX_ACCENT.sub(_accent_display, text)
+        if accented == text:
+            break
+        text = accented
+    text = re.sub(
+        r"\{\\([ij])\}|\\([ij])(?![A-Za-z])",
+        lambda match: {"i": "ı", "j": "ȷ"}[match[1] or match[2]],
+        text,
+    )
+    return text
+
+
 def display_text(text):
     # The official page renders these author TeX spellings as Unicode, while
     # citation metadata keeps the TeX. Compare only these exact presentation
     # equivalents; retain every other character and the original metadata.
-    text = re.sub(r"\\mu(?![A-Za-z])", "μ", text)
-    text = re.sub(r"\{\\AA\}|\\AA(?![A-Za-z])", "Å", text)
-    return text.replace(r"\"{o}", "ö").replace("Å", "Å")
+    parts = []
+    start = 0
+    # Consume literal control symbols left to right before expanding commands.
+    # Neither their second backslash nor their braces can start/end a match.
+    for literal in re.finditer(r"\\[\\{}]", text):
+        parts.append(_display_tex_span(text[start : literal.start()]))
+        parts.append(literal[0])
+        start = literal.end()
+    parts.append(_display_tex_span(text[start:]))
+    return unicodedata.normalize("NFC", "".join(parts))
 
 
 class AbstractPage(HTMLParser):
