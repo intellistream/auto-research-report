@@ -44,10 +44,7 @@ def _accent_display(match):
     return letter + _TEX_ACCENTS[match["accent"]]
 
 
-def display_text(text):
-    # The official page renders these author TeX spellings as Unicode, while
-    # citation metadata keeps the TeX. Compare only these exact presentation
-    # equivalents; retain every other character and the original metadata.
+def _display_tex_span(text):
     text = re.sub(r"\\mu(?![A-Za-z])", "μ", text)
     text = re.sub(r"\{\\AA\}|\\AA(?![A-Za-z])", "Å", text)
     # Reduce inner accents first, so stacked accents also use combining marks.
@@ -62,7 +59,23 @@ def display_text(text):
         lambda match: {"i": "ı", "j": "ȷ"}[match[1] or match[2]],
         text,
     )
-    return unicodedata.normalize("NFC", text)
+    return text
+
+
+def display_text(text):
+    # The official page renders these author TeX spellings as Unicode, while
+    # citation metadata keeps the TeX. Compare only these exact presentation
+    # equivalents; retain every other character and the original metadata.
+    parts = []
+    start = 0
+    # Consume literal control symbols left to right before expanding commands.
+    # Neither their second backslash nor their braces can start/end a match.
+    for literal in re.finditer(r"\\[\\{}]", text):
+        parts.append(_display_tex_span(text[start : literal.start()]))
+        parts.append(literal[0])
+        start = literal.end()
+    parts.append(_display_tex_span(text[start:]))
+    return unicodedata.normalize("NFC", "".join(parts))
 
 
 class AbstractPage(HTMLParser):

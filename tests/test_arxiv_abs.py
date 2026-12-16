@@ -5,7 +5,7 @@ from html import escape
 
 import pytest
 
-from sage_vllm_daily.collectors.arxiv_abs import parse_arxiv_abs
+from sage_vllm_daily.collectors.arxiv_abs import display_text, parse_arxiv_abs
 
 IDENTIFIER = "2612.02898"
 CRYSTAL_TITLE = (
@@ -197,6 +197,113 @@ def test_dotless_stacked_and_canonical_accents_preserve_original_text(tex, shown
         page(abstract=tex, shown=shown), IDENTIFIER, "v1", html_parser_version=2
     )
     assert result.abstract == tex
+
+
+@pytest.mark.parametrize("field", ["title", "abstract"])
+@pytest.mark.parametrize(
+    ("tex", "shown"),
+    [
+        (r"\\'e", r"\\'e"),
+        (r"\\\\'e", r"\\\\'e"),
+        (r"\\c{c}", r"\\c{c}"),
+        (r"\\i", r"\\i"),
+        (r"\\j", r"\\j"),
+        (r"\{\'e}", r"\{é}"),
+        (r"{\'e\}", r"{é\}"),
+        (r"\{\'e\}", r"\{é\}"),
+        (r"{\'{e\}}", r"{\'{e\}}"),
+        (r"\{\i}", r"\{ı}"),
+        (r"{\j\}", r"{ȷ\}"),
+        (r"\\\'e", r"\\é"),
+        (r"\\\\\'e", r"\\\\é"),
+        (r"\\\c{c}", r"\\ç"),
+        (r"\\\\\c{c}", r"\\\\ç"),
+        (r"\\\i", r"\\ı"),
+        (r"\\\\\i", r"\\\\ı"),
+        (r"\\\j", r"\\ȷ"),
+        (r"\\\\\j", r"\\\\ȷ"),
+        (r"\\{\'e}", r"\\é"),
+        (r"\\\'{\^o}", r"\\ố"),
+    ],
+)
+def test_tex_escape_boundaries_preserve_display_and_metadata(tex, shown, field):
+    assert display_text(tex) == shown
+    fields = {field: tex, "heading" if field == "title" else "shown": shown}
+    result = parse_arxiv_abs(page(**fields), IDENTIFIER, "v1", html_parser_version=2)
+    assert getattr(result, field) == tex
+
+
+@pytest.mark.parametrize("field", ["title", "abstract"])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    ("tex", "different"),
+    [
+        (r"\\'e", r"\é"),
+        (r"\\'e", r"\\é"),
+        (r"\\c{c}", r"\ç"),
+        (r"\\c{c}", r"\\ç"),
+        (r"\\i", r"\ı"),
+        (r"\\i", r"\\ı"),
+        (r"\\j", r"\ȷ"),
+        (r"\\j", r"\\ȷ"),
+        (r"\\\\'e", r"\\\é"),
+        (r"\\\\'e", r"\\\\é"),
+        (r"\{\'e}", r"\é"),
+        (r"\{\'e}", "é"),
+        (r"{\'e\}", "é"),
+        (r"{\'e\}", r"{é}"),
+        (r"{\'{e\}}", "é"),
+        (r"\{\i}", "ı"),
+        (r"{\j\}", "ȷ"),
+        (r"\\\'e", r"\é"),
+        (r"\\\\\'e", r"\\é"),
+        (r"\\\c{c}", r"\ç"),
+        (r"\\\i", r"\ı"),
+        (r"\\\j", r"\ȷ"),
+    ],
+)
+def test_tex_escape_boundaries_do_not_hide_different_text(tex, different, reverse, field):
+    metadata, visible = (different, tex) if reverse else (tex, different)
+    fields = {field: metadata, "heading" if field == "title" else "shown": visible}
+    with pytest.raises(ValueError, match="visible text and metadata disagree"):
+        parse_arxiv_abs(page(**fields), IDENTIFIER, "v1", html_parser_version=2)
+
+
+@pytest.mark.parametrize("field", ["title", "abstract"])
+@pytest.mark.parametrize("argument", ["", "{e}", " e"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cite",
+        "code",
+        "ref",
+        "textbf",
+        "vec",
+        "vector",
+        "kappa",
+        "rho",
+        "hat",
+        "tilde",
+        "bar",
+        "dot",
+        "in",
+        "int",
+        "cdot",
+        "input",
+        "jmath",
+        "Hbar",
+        "ufoo",
+        "vfoo",
+        "cfoo",
+        "rfoo",
+    ],
+)
+def test_non_accent_control_words_stay_literal(command, argument, field):
+    tex = "\\" + command + argument
+    assert display_text(tex) == tex
+    fields = {field: tex, "heading" if field == "title" else "shown": tex[1:]}
+    with pytest.raises(ValueError, match="visible text and metadata disagree"):
+        parse_arxiv_abs(page(**fields), IDENTIFIER, "v1", html_parser_version=2)
 
 
 @pytest.mark.parametrize(
