@@ -89,13 +89,15 @@ def test_legacy_parser_rejects_crystal_angstrom_display_difference(crystal_page)
         parse_arxiv_abs(crystal_page, "2612.11138", "v1", html_parser_version=1)
 
 
-def page(*, title="Serving study", heading=None, abstract="Study.", shown=None):
+def page(
+    *, title="Serving study", heading=None, abstract="Study.", shown=None, identifier=IDENTIFIER
+):
     heading = title if heading is None else heading
     shown = abstract if shown is None else shown
     return (
-        f"<html><title>[{IDENTIFIER}v1] {escape(heading)}</title>"
-        f'<meta property="og:url" content="https://arxiv.org/abs/{IDENTIFIER}v1">'
-        f'<meta name="citation_arxiv_id" content="{IDENTIFIER}">'
+        f"<html><title>[{identifier}v1] {escape(heading)}</title>"
+        f'<meta property="og:url" content="https://arxiv.org/abs/{identifier}v1">'
+        f'<meta name="citation_arxiv_id" content="{identifier}">'
         f'<meta name="citation_title" content="{escape(title, quote=True)}">'
         f'<meta name="citation_abstract" content="{escape(abstract, quote=True)}">'
         '<meta name="citation_author" content="Example Author">'
@@ -103,8 +105,136 @@ def page(*, title="Serving study", heading=None, abstract="Study.", shown=None):
         f'<blockquote class="abstract">Abstract: {escape(shown)}</blockquote>'
         '<td class="subjects"><span class="primary-subject">Computing (cs.DC)</span></td>'
         '<div class="submission-history">[v1] Tue, 1 Dec 2026 23:37:33 UTC</div>'
-        f'<a href="/pdf/{IDENTIFIER}v1">PDF</a></html>'
+        f'<a href="/pdf/{identifier}v1">PDF</a></html>'
     ).encode()
+
+
+# Minimal offline excerpt reproducing all three name differences diagnosed on
+# 2612.19070v1; surrounding prose/history are synthetic, not a full page copy.
+ACCENT_ABSTRACT = r"Results by P\'erez, Barcel\'o and Marinkovi\'c."
+ACCENT_SHOWN = "Results by Pérez, Barceló and Marinković."
+ACCENT_TITLE = "Computable Functions not Realized by Transformers without CoT"
+
+
+@pytest.fixture
+def accent_page():
+    return page(
+        identifier="2612.19070",
+        title=ACCENT_TITLE,
+        abstract=ACCENT_ABSTRACT,
+        shown=ACCENT_SHOWN,
+    )
+
+
+def test_2612_19070_accent_display_preserves_official_metadata(accent_page):
+    result = parse_arxiv_abs(accent_page, "2612.19070", "v1", html_parser_version=2)
+    assert result.title == ACCENT_TITLE
+    assert result.abstract == ACCENT_ABSTRACT
+    # Equal to the legacy output when both fields use the original TeX spelling.
+    assert result == parse_arxiv_abs(
+        page(identifier="2612.19070", title=ACCENT_TITLE, abstract=ACCENT_ABSTRACT),
+        "2612.19070",
+        "v1",
+    )
+
+
+def test_legacy_parser_rejects_tex_accent_display_difference(accent_page):
+    with pytest.raises(ValueError, match="visible text and metadata disagree"):
+        parse_arxiv_abs(accent_page, "2612.19070", "v1", html_parser_version=1)
+
+
+@pytest.mark.parametrize("field", ["title", "abstract"])
+@pytest.mark.parametrize("style", ["bare", "argument-braces", "command-braces", "both-braces"])
+@pytest.mark.parametrize(
+    ("accent", "letter", "shown"),
+    [
+        ("'", "e", "é"),
+        ("`", "a", "à"),
+        ("^", "o", "ô"),
+        ('"', "u", "ü"),
+        ("~", "n", "ñ"),
+        ("=", "a", "ā"),
+        (".", "z", "ż"),
+        ("u", "a", "ă"),
+        ("v", "C", "Č"),
+        ("H", "o", "ő"),
+        ("c", "C", "Ç"),
+        ("k", "a", "ą"),
+        ("r", "A", "Å"),
+    ],
+)
+def test_common_tex_accents_compare_without_changing_metadata(accent, letter, shown, style, field):
+    argument = "{" + letter + "}" if style in {"argument-braces", "both-braces"} else letter
+    # Alphabetic TeX commands need a delimiter before an unbraced letter.
+    tex = "\\" + accent + (" " if accent.isalpha() else "") + argument
+    if style in {"command-braces", "both-braces"}:
+        tex = "{" + tex + "}"
+    fields = {field: tex, "heading" if field == "title" else "shown": shown}
+    result = parse_arxiv_abs(page(**fields), IDENTIFIER, "v1", html_parser_version=2)
+    assert getattr(result, field) == tex
+
+
+@pytest.mark.parametrize(
+    ("tex", "shown"),
+    [
+        (r"\v{c}", "č"),
+        (r"{\v{c}}", "č"),
+        (r"\'\i", "í"),
+        (r"\'{\i}", "í"),
+        (r"{\'{\i}}", "í"),
+        (r"\"{\i}", "ï"),
+        (r"\'{\j}", "j\u0301"),
+        (r"\i / {\j}", "ı / ȷ"),
+        (r"\'{\^o}", "ố"),
+        (r"\'{\^{o}}", "o\u0302\u0301"),
+        (r"P\'erez, {Barcel\'o}, Marinkovi\'c", "Pérez, {Barceló}, Marinković"),
+        (r"\'{e}", "e\u0301"),
+        ("e\u0301", "é"),
+    ],
+)
+def test_dotless_stacked_and_canonical_accents_preserve_original_text(tex, shown):
+    result = parse_arxiv_abs(
+        page(abstract=tex, shown=shown), IDENTIFIER, "v1", html_parser_version=2
+    )
+    assert result.abstract == tex
+
+
+@pytest.mark.parametrize(
+    "shown",
+    [
+        "Pérez reports 3 ms. Barceló confirms the result.",
+        "Pérez reports 2 ms. Barceló disputes the result.",
+        "Pérez reports 2 ms.",
+        "Perez reports 2 ms. Barceló confirms the result.",
+    ],
+    ids=["changed-number", "changed-word", "deleted-sentence", "missing-accent"],
+)
+def test_tex_accents_do_not_hide_rewritten_abstracts(shown):
+    body = page(abstract=r"P\'erez reports 2 ms. Barcel\'o confirms the result.", shown=shown)
+    with pytest.raises(ValueError, match="visible text and metadata disagree"):
+        parse_arxiv_abs(body, IDENTIFIER, "v1", html_parser_version=2)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"title": r"P\'erez study", "heading": "Pérez survey"},
+        {"abstract": r"\vector", "shown": "věctor"},
+        {"abstract": r"\unknown", "shown": "ŭnknown"},
+        {"abstract": r"\Hbar", "shown": "b\u030bar"},
+        {"abstract": r"\input", "shown": "ınput"},
+        {"abstract": r"\jmath", "shown": "ȷmath"},
+        {"abstract": r"\'{ab}", "shown": "áb"},
+        {"abstract": r"\'1", "shown": "1\u0301"},
+        {"abstract": r"\d{a}", "shown": "ạ"},
+        {"abstract": r"{{\'e}}", "shown": "é"},
+        {"abstract": r"{P\'erez}", "shown": "Pérez"},
+        {"abstract": r"P\'erez study", "shown": "Pérezstudy"},
+    ],
+)
+def test_accent_equivalence_keeps_words_braces_and_unsupported_tex_strict(fields):
+    with pytest.raises(ValueError, match="visible text and metadata disagree"):
+        parse_arxiv_abs(page(**fields), IDENTIFIER, "v1", html_parser_version=2)
 
 
 @pytest.mark.parametrize(

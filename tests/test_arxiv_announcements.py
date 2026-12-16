@@ -3,6 +3,7 @@
 import json
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
+from hashlib import sha256
 from html import escape
 
 import httpx
@@ -17,6 +18,7 @@ from sage_vllm_daily.retrieval.cli import arxiv_source_from_options
 from sage_vllm_daily.retrieval.contracts import ArxivSource, Budget, RetrievalRequest, Window
 from sage_vllm_daily.retrieval.dispatch import collect_sources
 from sage_vllm_daily.retrieval.projection import project_events
+from sage_vllm_daily.retrieval.raw_store import read_blob
 from sage_vllm_daily.retrieval.replay_arxiv import replay_arxiv
 from sage_vllm_daily.retrieval.storage import replay_collection, save_collection
 
@@ -166,6 +168,40 @@ def test_new_and_cross_are_collected_but_matching_replacement_is_not_fetched(tmp
     assert all("day precision" in e.date_note for e in bundle.events)
     assert all(e.date_note for e in project_events(bundle).events)
     assert replay_arxiv(bundle, tmp_path).records == bundle.records
+
+
+def test_tex_accents_preserve_archived_bytes_abstract_and_material_fingerprint(tmp_path):
+    day = date(2026, 12, 15)
+    row = item("2612.19070")
+    row["abstract"] = r"LLM results by P\'erez, Barcel\'o and Marinkovi\'c."
+    shown = "LLM results by Pérez, Barceló and Marinković."
+    body = abstract(row).replace(
+        f'<blockquote class="abstract">Abstract: {escape(row["abstract"])}'.encode(),
+        f'<blockquote class="abstract">Abstract: {escape(shown)}'.encode(),
+    )
+
+    def handler(req):
+        if req.url.path == f"/catchup/cs.DC/{day}":
+            return httpx.Response(200, content=listing([row], day=day))
+        assert req.url.path == "/abs/2612.19070v1"
+        return httpx.Response(200, content=body)
+
+    staging = tmp_path / "staging"
+    bundle = collect(staging, handler, day=day, now=datetime(2026, 12, 16, tzinfo=timezone.utc))
+    assert bundle.status == "complete" and not bundle.failures
+    record, material = bundle.records[0], bundle.materials[0]
+    assert record.content == material.content == row["abstract"]
+    digest = sha256(row["abstract"].encode()).hexdigest()
+    assert material.sha256 == digest
+    assert material.material_id == f"arxiv:2612.19070:abstract:v1:{digest}"
+    raw = next(raw for raw in bundle.raw_responses if str(raw.url).endswith("/abs/2612.19070v1"))
+    assert raw.body_sha256 == sha256(body).hexdigest()
+    assert read_blob(staging, raw) == body
+    archived = save_collection(bundle, staging, tmp_path / "archive")
+    replayed = replay_collection(archived)
+    assert replayed.records == bundle.records
+    assert replayed.materials == bundle.materials
+    assert read_blob(archived, raw) == body
 
 
 @pytest.mark.parametrize("day", [date(2026, 11, 27), date(2026, 11, 28), date(2026, 11, 29)])
