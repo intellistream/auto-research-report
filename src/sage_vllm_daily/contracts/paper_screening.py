@@ -591,9 +591,7 @@ def decision_from_reply(raw, cid, candidate, *, policy_sha256=POLICY_SHA256):
     return validate_decision(row, candidate, policy_sha256=policy_sha256)
 
 
-def _bind_reply(raw, cid, candidate):
-    """Bind literal citations before evaluating the business verdict."""
-
+def _reply_object(raw):
     def unique_object(pairs):
         result = {}
         for key, value in pairs:
@@ -601,7 +599,57 @@ def _bind_reply(raw, cid, candidate):
             result[key] = value
         return result
 
-    answer = json.loads(raw, object_pairs_hook=unique_object)
+    return json.loads(raw, object_pairs_hook=unique_object)
+
+
+def _judgment_valid(answer, policy):
+    """Stdlib mirror of Judgment, before business rules or source lookup."""
+
+    def text(value, minimum=1, maximum=600):
+        return (
+            isinstance(value, str)
+            and minimum <= len(value) <= maximum
+            and (not minimum or bool(value.strip()))
+        )
+
+    fields = {"status", "impact", "support", "novelty", "reason", "mechanism", "boundary"}
+    if policy in _DOMAIN_POLICIES:
+        fields.update({"domain_relevant", "domain_reason"})
+    if not isinstance(answer, dict) or not fields <= answer.keys() <= fields | {"citations"}:
+        return False
+    citations = answer.get("citations", [])
+    return (
+        (
+            policy not in _DOMAIN_POLICIES
+            or (type(answer["domain_relevant"]) is bool and text(answer["domain_reason"]))
+        )
+        and answer["status"] in ("keep", "exclude", "pending")
+        and answer["impact"] in ("material", "local", "unclear")
+        and answer["support"]
+        in (
+            ("direct", "partial")
+            if policy == LEGACY_KEEP_POLICY_SHA256
+            else ("direct", "partial", "insufficient")
+        )
+        and answer["novelty"] in ("independent", "repeated", "unclear")
+        and text(answer["reason"])
+        and text(answer["mechanism"])
+        and text(answer["boundary"], 0)
+        and isinstance(citations, list)
+        and len(citations) <= 3
+        and all(
+            isinstance(c, dict)
+            and c.keys() == {"source_ref", "quote"}
+            and text(c["source_ref"], 1, 16)
+            and text(c["quote"], 8, 1200)
+            for c in citations
+        )
+    )
+
+
+def _bind_reply(raw, cid, candidate):
+    """Bind literal citations before evaluating the business verdict."""
+    answer = _reply_object(raw)
     fields = {"status", "impact", "support", "novelty", "reason", "mechanism", "boundary"}
     domain_fields = (
         {"domain_relevant", "domain_reason", "domain_category"} & set(answer)
@@ -615,8 +663,15 @@ def _bind_reply(raw, cid, candidate):
     )
     citations = answer.get("citations", [])
     _require(isinstance(citations, list) and len(citations) <= 3, "reply_schema")
+    return {key: answer[key] for key in fields | domain_fields} | {
+        "card_id": cid,
+        "citations": _bind_citations(citations, candidate),
+    }
+
+
+def _bind_citations(citations, candidate):
     refs = {f"s{i}": sid for i, sid in enumerate(candidate["source_order"], 1)}
-    row = {key: answer[key] for key in fields | domain_fields} | {"card_id": cid, "citations": []}
+    bound = []
     for citation in citations:
         _require(
             isinstance(citation, dict) and set(citation) == {"source_ref", "quote"}, "reply_schema"
@@ -630,7 +685,7 @@ def _bind_reply(raw, cid, candidate):
         sid = refs[alias]
         start = candidate["sources"][sid].find(quote)
         _require(start >= 0, "citation_literal")
-        row["citations"].append(
+        bound.append(
             {
                 "source_id": sid,
                 "quote": quote,
@@ -639,7 +694,7 @@ def _bind_reply(raw, cid, candidate):
                 "sha256": sha(quote.encode()),
             }
         )
-    return row
+    return bound
 
 
 def pending_decision(cid, *, no_material=False):
@@ -741,7 +796,32 @@ def _paper_reply_safe(decision, context):
     )
 
 
+def _unquoted_safe(value):
+    if isinstance(value, dict):
+        return all(not _needs_source_proof(k) and _unquoted_safe(v) for k, v in value.items())
+    if isinstance(value, list):
+        return all(_unquoted_safe(v) for v in value)
+    return not isinstance(value, str) or not _needs_source_proof(value)
+
+
 def _prove_bound_reply(raw, decision, context, policy, error_code):
+    if error_code == "ValidationError":
+        answer = _reply_object(raw)
+        _require(not _judgment_valid(answer, policy), "journal_reply_trace")
+        # A failed schema carries usage only. Check even extra fields, and
+        # never borrow the next attempt's citations to justify this reply.
+        citations = answer.get("citations") if isinstance(answer, dict) else None
+        pairs = []
+        if isinstance(citations, list):
+            for item in citations:
+                if isinstance(item, dict) and "quote" in item:
+                    pairs.append({"source_ref": item.pop("source_ref"), "quote": item.pop("quote")})
+        _require(
+            all(_paper_quote_safe(c, context) for c in _bind_citations(pairs, context))
+            and _unquoted_safe(answer),
+            "journal_reply_trace",
+        )
+        return raw
     row = _bind_reply(raw, decision["card_id"], context)
     _require(
         all(isinstance(v, str) for k, v in row.items() if k not in {"citations", "domain_relevant"})
@@ -765,7 +845,12 @@ def _mask_fragments(token, source):
     """Align literal masks to source words without re-encoding adjacent JSON."""
     marker = "[redacted]"
     parts = token[1:-1].split(marker)
-    literals = [json.loads('"' + part + '"') for part in parts]
+    # Legacy cleaning saw JSON escapes (notably backslash-n) as non-space.
+    # Normalize only for alignment. The caller splices into the untouched wire.
+    source = json.dumps(source, ensure_ascii=False)[1:-1]
+    literals = [
+        json.dumps(json.loads('"' + part + '"'), ensure_ascii=False)[1:-1] for part in parts
+    ]
     candidates = set()
     # A literal marker can itself be public anonymized text.
     for first in re.finditer(r"(?i)\[redacted\]|\b(?:Basic|Bearer)\s+", source):
@@ -784,7 +869,7 @@ def _mask_fragments(token, source):
             pos += len(fragment)
             if not source.startswith(literal, pos):
                 break
-            fragments.append(fragment)
+            fragments.append(json.loads('"' + fragment + '"'))
             pos += len(literal)
         else:
             candidates.add(tuple(fragments))
@@ -812,10 +897,14 @@ def _journal_reply(call, decision, context, policy, *, new=False):
         if exact or not hashes:
             # Also scan decoded string tokens (including duplicate keys and
             # failed replies). Ordinary malformed replies remain retryable.
-            if not _needs_source_proof(reply) and not any(
-                _needs_source_proof(json.loads(token[0]))
-                for token in re.finditer(r'"(?:[^"\\]|\\.)*"', reply)
-                if "\\" in token[0]
+            if (
+                error_code != "ValidationError"
+                and not _needs_source_proof(reply)
+                and not any(
+                    _needs_source_proof(json.loads(token[0]))
+                    for token in re.finditer(r'"(?:[^"\\]|\\.)*"', reply)
+                    if "\\" in token[0]
+                )
             ):
                 if call.get("error_code") is None:
                     _require(_paper_reply_safe(decision, context), "journal_reply_trace")
@@ -1065,6 +1154,9 @@ def _validate_journal(reference, fingerprint, base, bound=None, *, candidate=Non
     rebuilt_from_reply = False
     for call in journal["calls"]:
         reply = _journal_reply(call, journal["decision"], context, journal_policy)
+        if call.get("error_code") == "ValidationError":
+            _require(isinstance(reply, str), "journal_reply_invalid")
+            continue
         if call.get("error_code") == "paper_selection_exclude_uncertain":
             # 0c15 sealed no reply hashes or reply_context; only the exact legacy
             # fingerprint verified above can use that format's full reply replay.
@@ -1081,6 +1173,11 @@ def _validate_journal(reference, fingerprint, base, bound=None, *, candidate=Non
                     )
                 ),
                 "journal_reply_trace",
+            )
+        if call.get("error_code") is None and journal_policy in _DOMAIN_POLICIES:
+            _require(
+                isinstance(reply, str) and _judgment_valid(_reply_object(reply), journal_policy),
+                "journal_reply_invalid",
             )
         try:
             rebuilt = decision_from_reply(

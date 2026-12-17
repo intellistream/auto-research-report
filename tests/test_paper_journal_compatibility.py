@@ -218,6 +218,10 @@ def escaped(answer):
             f"Time-per-output-token: 15 {unit}."
             for unit in ("us", "μs", "s", "tok/s", "%", "x", "KB", "MB", "GB")
         ],
+        "Baseline | Basic attention\nOurs | Flash attention",
+        "Basic attention.\nWe report results.",
+        "μs query/key [redacted] Basic attention\nOurs | Flash attention",
+        "Basic attention.\nWe report 5 μs for query/key [redacted].",
         "Basic attention uses [redacted] as the placeholder.",
         "Basic attention replaces [redacted] with [redacted] before encoding.",
         "Basic attention takes 5 μs per step.",
@@ -292,6 +296,8 @@ def test_source_proof_agrees_on_write_replay_and_recovery(tmp_path, monkeypatch,
         "Proxy-Authorization: Basic dXNlcjpwYXNz",
         "Authorization: Basic dXNlcjpwYXNz",
         "Bearer synthetic",
+        "forged Basic attention\nOurs | Flash attention",
+        "Basic attention.\nAuthorization: Bearer synthetic",
         "forged [redacted]",
         "unbound first token: 42 ms",
     ],
@@ -439,3 +445,140 @@ def test_failed_business_check_cannot_retry_credentials(tmp_path, monkeypatch, f
     assert "reply_context" not in receipt
     assert receipt["calls"][0]["reply"] is None
     assert receipt["calls"][0]["error_code"] == "paper_selection_reply_redacted"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [resolver.TEXT, "Time to first token: 42 ms.", "Names become [redacted] before encoding."],
+)
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("domain_reason", None),
+        ("domain_relevant", None),
+        ("domain_category", "LLM"),
+        ("impact", "high"),
+        ("reason", "中" * 601),
+        ("mechanism", None),
+        ("domain_relevant", 1),
+        ("domain_reason", "   "),
+    ],
+)
+def test_schema_failure_is_usage_only_on_write_and_legacy_resume(
+    tmp_path, monkeypatch, text, field, value
+):
+    monkeypatch.setattr(resolver, "TEXT", text)
+    replies = []
+
+    def encode(answer):
+        if not replies:
+            if value is None:
+                del answer[field]
+            else:
+                answer[field] = value
+        replies.append(escaped(answer))
+        return replies[-1]
+
+    path = resolver.original(tmp_path, monkeypatch, count=2, pending={1: "quote"}, encode=encode)
+    audit, inputs = resolver.validate(path)
+    row = audit["decisions"][0]
+    assert row["status"] == "keep" and audit["usage"]["cumulative"]["requests"] == 4
+    ref = row["attempt_journal_refs"][0]
+    journal = contract._validate_journal(ref, None, None)
+    failed, success = journal["calls"]
+    assert [failed["error_code"], success["error_code"]] == ["ValidationError", None]
+    assert [failed["reply"], success["reply"]] == replies[:2]
+    del journal["attempt_id"]
+    attempt = Path(ref["path"])
+    index = attempt.parent.parent / "journal-index" / (contract.digest(str(attempt)) + ".json")
+    before = contract.canonical(journal)
+    attempt.write_bytes(before)
+    index.write_bytes(contract.canonical(dict(ref, sha256=contract.sha(before))))
+    calls = resolver.model(monkeypatch, encode=escaped)
+    resumed, _ = resolver.validate(retry(tmp_path, audit, inputs))
+    assert resumed["decisions"][0]["cache_hit"] and len(calls) == 1
+    assert resumed["usage"]["cumulative"]["tokens"] == 150
+    assert attempt.read_bytes() == before
+    for forged in (dict(success, error_code="ValidationError"), dict(failed, trace=[])):
+        with pytest.raises(ValueError, match="journal_reply_trace"):
+            contract._journal_reply(
+                forged, journal["decision"], journal["reply_context"], contract.POLICY_SHA256
+            )
+
+
+def test_repeated_missing_field_stays_pending_on_recovery(tmp_path, monkeypatch):
+    monkeypatch.setattr(resolver, "TEXT", "Time to first token: 42 ms.")
+
+    def missing(answer):
+        del answer["domain_reason"]
+        return escaped(answer)
+
+    path = resolver.original(tmp_path, monkeypatch, pending={}, encode=missing)
+    audit, _ = resolver.validate(path)
+    assert audit["status"] == "pending" and audit["usage"]["cumulative"]["requests"] == 2
+    calls = resolver.model(monkeypatch, encode=missing)
+    pending = resolver.resolve(path, tmp_path)
+    again, _ = resolver.validate(pending)
+    assert len(calls) == 1 and again["status"] == "pending"
+    assert again["usage"]["cumulative"]["requests"] == 3
+
+
+@pytest.mark.parametrize("damage", ["hash", "source", "credential"])
+def test_cross_line_legacy_mask_needs_safe_source_and_digest(tmp_path, monkeypatch, damage):
+    text = "Basic attention\nOurs | Flash attention"
+    if damage == "credential":
+        text = "Basic dXNlcjpwYXNz\nOurs | Flash attention"
+    monkeypatch.setattr(resolver, "TEXT", text)
+    replies = []
+
+    def encode(answer):
+        replies.append(escaped(answer))
+        return replies[-1]
+
+    audit, inputs = resolver.validate(
+        resolver.original(tmp_path, monkeypatch, pending={}, encode=encode)
+    )
+    cid = audit["decisions"][0]["card_id"]
+    context = inputs["candidates"][cid]
+    raw = replies[0]
+    decision = contract.decision_from_reply(raw, cid, context)
+    stored = contract._AUTH_REDACTION["legacy_redact_auth"](raw)
+    assert "[redacted] | Flash attention" in stored
+    if damage == "source":
+        context["sources"][decision["citations"][0]["source_id"]] = text.replace("Ours", "Other")
+    digest = "0" * 64 if damage == "hash" else contract.sha(raw.encode())
+    with pytest.raises(ValueError, match="journal_reply_trace"):
+        contract._journal_reply(
+            {"reply": stored, "trace": [{"reply_sha256": digest}]},
+            decision,
+            context,
+            contract.POLICY_SHA256,
+        )
+
+
+def test_pre_domain_schema_does_not_require_domain_fields(tmp_path, monkeypatch):
+    path = resolver.original(tmp_path, monkeypatch, pending={})
+    audit, _ = resolver.validate(path)
+    ref = audit["decisions"][0]["attempt_journal_refs"][0]
+    journal = contract._validate_journal(ref, None, None)
+    call = journal["calls"][0]
+    answer = json.loads(call["reply"])
+    for key in ("domain_reason", "domain_relevant"):
+        del answer[key], journal["decision"][key]
+    call["reply"] = escaped(answer)
+    for record in call["trace"]:
+        if "reply_sha256" in record:
+            record["reply_sha256"] = contract.sha(call["reply"].encode())
+    attempt = Path(ref["path"])
+
+    def replay():
+        attempt.write_bytes(contract.canonical(journal))
+        contract._validate_journal(dict(ref, sha256=contract.sha(attempt.read_bytes())), None, None)
+
+    with pytest.raises(ValueError, match="journal_reply_invalid"):
+        replay()
+    journal["policy_sha256"] = contract.PRE_DOMAIN_POLICY_SHA256
+    replay()
+    call["error_code"] = "ValidationError"
+    with pytest.raises(ValueError, match="journal_reply_trace"):
+        replay()
