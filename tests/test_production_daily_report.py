@@ -752,6 +752,17 @@ def test_single_production_graph_to_word(
         writing_client=writing_client,
     )
     assert (out / "cards.jsonl").is_file()
+    result = json.loads((out / "daily-report-result.json").read_bytes())
+    assert (
+        result["parent_manifest"]["sha256"]
+        == hashlib.sha256((out / "manifest.json").read_bytes()).hexdigest()
+    )
+    assert (
+        result["report_manifest"]["sha256"]
+        == hashlib.sha256((out / "daily-report/manifest.json").read_bytes()).hexdigest()
+    )
+    assert result["publication_ready"] is False
+    assert "daily_report_status" not in json.loads((out / "manifest.json").read_bytes())
     from sage_vllm_daily.operators.report.write_content import valid_writing_receipt
     from sage_vllm_daily.schemas import EvidenceCard
 
