@@ -245,6 +245,27 @@ def test_v2_audit_reuses_real_historical_call_without_editing_final_journal_or_c
     )
 
 
+def test_digest_free_keep_requires_verified_legacy_inputs(legacy_cache):
+    _, _, _, audit, inputs, _ = legacy_cache
+    row = audit["decisions"][0]
+    ref = row["cache_lineage"][0]
+    path = Path(ref["path"])
+    journal = json.loads(path.read_bytes())
+    for call in journal["calls"]:
+        for record in call["trace"]:
+            record.pop("reply_sha256", None)
+    raw = contract.canonical(journal)
+    path.write_bytes(raw)
+    ref["sha256"] = audit["files_sha256"][str(path)] = contract.sha(raw)
+    assert validate(legacy_cache)["decisions"][0]["cache_hit"]
+    assert path.read_bytes() == raw
+    # Supplying a fingerprint alone does not prove which policy produced it.
+    with pytest.raises(ValueError, match="journal_reply_trace"):
+        contract._validate_journal(
+            ref, journal["fingerprint"], None, candidate=inputs["candidates"][row["card_id"]]
+        )
+
+
 @pytest.mark.parametrize(
     "fault",
     [
