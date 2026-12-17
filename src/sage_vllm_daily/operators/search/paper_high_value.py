@@ -15,14 +15,12 @@ from sage_vllm_daily.agents.harness import Budget, HarnessError, LLMClient, Role
 from sage_vllm_daily.agents.tools import untrusted_source
 from sage_vllm_daily.contracts.base import Contract, NonEmptyText
 from sage_vllm_daily.contracts.paper_screening import (
-    _CREDENTIAL,
     LEGACY_KEEP_POLICY_SHA256,
     POLICY,
     POLICY_SHA256,
     POLICY_VERSION,
     SCHEMA_VERSION,
     _journal_reply,
-    _paper_reply_safe,
     _read_ref,
     _unique_attempts,
     billing_from_trace,
@@ -387,40 +385,27 @@ def _judge(
             }
             if feedback:
                 record["validation_details"] = feedback
-            if client.trace.contains_secret(record):
-                record["reply"] = None
-            reply_hashes = [row["reply_sha256"] for row in record["trace"] if "reply_sha256" in row]
-            try:
-                parsed_reply = json.loads(raw) if raw is not None else None
-            except ValueError:
-                parsed_reply = None
-            decoded = json.dumps(parsed_reply, ensure_ascii=False)
-            unsafe = (
-                client.trace.contains_secret(candidate)
-                or client.trace.contains_secret(parsed_reply)
-                or (latest is not None and not _paper_reply_safe(latest, candidate))
-                or bool(_CREDENTIAL.search(decoded))
-                or bool(raw and _CREDENTIAL.search(raw))
-                or ("[redacted]" in decoded and "[redacted]" not in raw)
-            )
-            if raw is not None and not unsafe:
-                unsafe = bool(reply_hashes and reply_hashes != [sha(raw.encode())])
-                if record["reply"] != raw or "[redacted]" in raw:
-                    # Only the portable verifier may authorize masked source quotes.
-                    try:
-                        unsafe = (
-                            unsafe
-                            or latest is None
-                            or _journal_reply(record, latest, candidate, POLICY_SHA256) != raw
+            unsafe = client.trace.contains_secret(candidate) or client.trace.contains_secret(record)
+            if raw is not None:
+                try:
+                    parsed = json.loads(raw)
+                except ValueError:
+                    parsed = None
+                unsafe = unsafe or client.trace.contains_secret(parsed)
+                try:
+                    unsafe = (
+                        unsafe
+                        or _journal_reply(
+                            record, latest or pending_decision(cid), candidate, POLICY_SHA256
                         )
-                    except ValueError:
-                        unsafe = True
-                    if not unsafe:
-                        # Check decoded JSON too, including escapes outside quote spans.
-                        for citation in parsed_reply["citations"]:
-                            citation["quote"] = ""
+                        != raw
+                    )
+                except ValueError:
+                    unsafe = True
                 if latest is not None:
-                    # Source IDs are also part of the decision, but not of the model JSON.
+                    # Only proven quote values may differ under shared log cleaning.
+                    for citation in parsed.get("citations", []):
+                        citation["quote"] = ""
                     metadata = {
                         **latest,
                         "citations": [
@@ -428,7 +413,7 @@ def _judge(
                         ],
                     }
                     unsafe = unsafe or client.trace.clean(metadata) != metadata
-                unsafe = unsafe or client.trace.clean(parsed_reply) != parsed_reply
+                unsafe = unsafe or client.trace.clean(parsed) != parsed
             if unsafe:
                 # Use the ordinary immutable attempt and index. Preserve every paid
                 # trace, but discard all model text, retry details and source copies.
@@ -451,6 +436,30 @@ def _cache_location(state, cid, candidate, history_sha256, model_fingerprint):
     fingerprint = candidate_fingerprint(cid, candidate, history_sha256, model_fingerprint)
     directory = state / fingerprint
     return fingerprint, directory, POLICY_SHA256
+
+
+def _replay_prior(cid, candidate, fingerprint, prior_refs, superseded_refs):
+    from sage_vllm_daily.contracts.paper_screening import _validate_journal
+
+    paths = [ref["path"] for ref in [*prior_refs, *superseded_refs]]
+    if len(paths) != len(set(paths)):
+        raise ValueError("paper_selection_duplicate_usage_journal")
+    prior = [_validate_journal(ref, fingerprint, None, candidate=candidate) for ref in prior_refs]
+    prior += [_validate_journal(ref, None, None) for ref in superseded_refs]
+    _unique_attempts(prior)
+    if any(j["decision"]["card_id"] != cid for j in prior):
+        raise ValueError("paper_screen_cache_card_id")
+    return prior
+
+
+def _cached_decision(path, fingerprint, candidate, current):
+    saved = json.loads(path.read_bytes())
+    if saved["fingerprint"] != fingerprint:
+        raise ValueError("paper_screen_cache_fingerprint")
+    row = validate_decision(saved["decision"], candidate)
+    if not current or row["status"] == "pending" or current[-1]["decision"] != row:
+        raise ValueError("paper_selection_cache_journal_decision")
+    return row
 
 
 def screen_one_candidate(
@@ -477,12 +486,7 @@ def screen_one_candidate(
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     prior_refs, superseded_refs = list(prior_refs), list(superseded_refs)
-    paths = [ref["path"] for ref in [*prior_refs, *superseded_refs]]
-    if len(paths) != len(set(paths)):
-        raise ValueError("paper_selection_duplicate_usage_journal")
-    prior = [_validate_journal(ref, fingerprint, None, candidate=candidate) for ref in prior_refs]
-    prior += [_validate_journal(ref, None, None) for ref in superseded_refs]
-    _unique_attempts(prior)
+    prior = _replay_prior(cid, candidate, fingerprint, prior_refs, superseded_refs)
     final_path = directory / "final.json"
     current_path = directory / f"attempt-{len(prior_refs) + 1:04}.json"
     cached = final_path.exists() and not recover
@@ -512,10 +516,8 @@ def screen_one_candidate(
         row = validate_decision(journal["decision"], candidate)
         calls = journal["calls"]
     elif cached:
-        saved = json.loads(final_path.read_bytes())
-        if saved["fingerprint"] != fingerprint:
-            raise ValueError("paper_screen_cache_fingerprint")
-        row, calls = validate_decision(saved["decision"], candidate), []
+        row = _cached_decision(final_path, fingerprint, candidate, prior[: len(prior_refs)])
+        calls = []
     else:
         write(started_path, {"path": str(current_path.resolve()), "fingerprint": fingerprint})
         excluded = domain_exclusion(cid, candidate)
@@ -606,12 +608,16 @@ def _day_attempts(state):
     for directory in sorted(state.iterdir()):
         if not directory.is_dir() or directory == indexes:
             continue
+        owner = None
         for number, path in enumerate(sorted(directory.glob("attempt-*.json")), 1):
             if path.name != f"attempt-{number:04}.json" or path.resolve() != path:
                 raise ValueError("paper_screen_attempt_sequence")
             raw = path.read_bytes()
             journal = json.loads(raw)
             fingerprint = directory.name
+            if owner is not None and owner != journal["decision"]["card_id"]:
+                raise ValueError("paper_screen_cache_card_id")
+            owner = journal["decision"]["card_id"]
             if journal["fingerprint"] != fingerprint:
                 raise ValueError("paper_screen_cache_fingerprint")
             ref = {"path": str(path), "sha256": sha(raw)}
@@ -622,8 +628,7 @@ def _day_attempts(state):
             if (
                 index.exists()
                 or started.exists()
-                or "attempt_id" in journal
-                and "reply_context" in journal
+                or "reply_context" in journal
                 or any(
                     call.get("error_code") == "paper_selection_reply_redacted"
                     for call in journal["calls"]
@@ -638,7 +643,7 @@ def _day_attempts(state):
                 ):
                     raise ValueError("paper_screen_rejection_index")
                 expected.update((index, started))
-            elif "attempt_id" in journal:
+            else:
                 contextless.add((journal["decision"]["card_id"], fingerprint))
             attempts.setdefault(journal["decision"]["card_id"], []).append(
                 (ref, fingerprint, "reply_context" in journal)
@@ -745,12 +750,14 @@ def _screen(
         "model_fingerprint": model_fp,
     }
     input_ref = write(output / "inputs.json", inputs)
-    decisions, journal_refs = [], []
+    plans, seen = [], set()
+    owners = {fp: cid for cid, refs in attempts.items() for _, fp, _ in refs}
     for cid, candidate in material.items():
         fingerprint, directory, decision_policy = _cache_location(
             state, cid, candidate, digest(prior), model_fp
         )
-        directory.mkdir(parents=True, exist_ok=True)
+        if owners.get(fingerprint, cid) != cid:
+            raise ValueError("paper_screen_cache_card_id")
         old, superseded = [], []
         for reference, previous_fp, has_context in attempts.get(cid, ()):
             if previous_fp == fingerprint:
@@ -765,6 +772,16 @@ def _screen(
                     candidate_policy_sha256=LEGACY_KEEP_POLICY_SHA256,
                 )
             superseded.append(reference)
+        journals = _replay_prior(cid, candidate, fingerprint, old, superseded)
+        _unique_attempts(journals, seen)
+        final = directory / "final.json"
+        if final.exists():
+            _cached_decision(final, fingerprint, candidate, journals[: len(old)])
+        plans.append((cid, candidate, fingerprint, directory, decision_policy, old, superseded))
+
+    # Re-read sealed references at use time as well, in case files changed.
+    decisions, journal_refs = [], []
+    for cid, candidate, fingerprint, directory, decision_policy, old, superseded in plans:
         row = screen_one_candidate(
             cid,
             candidate,

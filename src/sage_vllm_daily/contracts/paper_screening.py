@@ -661,9 +661,26 @@ _LEGACY_PENDING_REASONS = frozenset(
 
 _CREDENTIAL = re.compile(
     r"(?i)\b(?:proxy-)?authorization\s*[:=]|[a-z][a-z0-9+.-]*://[^\s/]+@"
-    r"|\b(?:api[_-]?key|(?:access[_-]?)?token|password|secret)\s*[:=]"
+    r"|\b(?:api[_-]?key|(?:(?:access|auth|api|refresh|session|bearer|secret|id|github|oauth)[_ -]?)?token|password|secret)\s*[:=]"
+    r"|\b(?-i:(?=[A-Za-z0-9]*[A-Z])(?=[A-Za-z0-9]*[a-z])(?=[A-Za-z0-9]*[0-9])[A-Za-z0-9]{32,})\b"
     r"|\beyJ[\w-]+\.[\w-]+\.[\w-]+|\b(?:sk-|gh[pousr]_)[\w-]{8,}"
 )
+
+
+# Only a complete measurement in a verified citation can exempt a bare token label.
+_TOKEN_MEASUREMENT = re.compile(
+    r"(?i)\b(?:per(?:\s+(?:input|output))?|first|input|output)\s+token\s*[:=]\s*"
+    r"(?:[$€£]\s*)?\d{1,12}(?:\.\d{1,12})?(?:\s*(?:[µμunm]?s|seconds?|milliseconds?|"
+    r"(?:[kmgt]i?)?bytes?|[kmgt]i?b|bits?|usd|%))?(?=$|\s|[,;:)]|\.(?!\w))"
+)
+
+
+def _needs_source_proof(text):
+    return (
+        "[redacted]" in text
+        or _CREDENTIAL.search(text)
+        or _AUTH_REDACTION["redact_auth"](text) != text
+    )
 
 
 def _paper_quote_safe(citation, context):
@@ -672,8 +689,16 @@ def _paper_quote_safe(citation, context):
     source = context["sources"][citation["source_id"]]
     start, end = citation["start"], citation["end"]
     prefix = source[source.rfind("\n", 0, start) + 1 : start]
-    if _CREDENTIAL.search(quote) or (
-        _AUTH_REDACTION["_SCHEME"].search(quote) and _CREDENTIAL.search(prefix)
+    measurements = list(_TOKEN_MEASUREMENT.finditer(quote))
+    if (
+        measurements
+        and measurements[-1].end() == len(quote)
+        and re.match(r"[\w+/=~-]", source[end : end + 1])
+    ):
+        return False
+    if _CREDENTIAL.search(_TOKEN_MEASUREMENT.sub(" ", quote)) or (
+        (measurements or _AUTH_REDACTION["_SCHEME"].search(quote))
+        and _CREDENTIAL.search(_TOKEN_MEASUREMENT.sub(" ", prefix))
     ):
         return False
     for match in _AUTH_REDACTION["_SCHEME"].finditer(quote):
@@ -704,12 +729,17 @@ def _paper_quote_safe(citation, context):
 def _paper_reply_safe(decision, context):
     """Check decoded fields too, including JSON escapes and unmasked source text."""
     return all(_paper_quote_safe(c, context) for c in decision["citations"]) and all(
-        "[redacted]" not in value
-        and not _CREDENTIAL.search(value)
-        and _AUTH_REDACTION["redact_auth"](value) == value
-        for value in decision.values()
-        if isinstance(value, str)
+        not _needs_source_proof(value) for value in decision.values() if isinstance(value, str)
     )
+
+
+def _prove_bound_reply(raw, decision, context, policy):
+    rebuilt = decision_from_reply(raw, decision["card_id"], context, policy_sha256=policy)
+    _require(
+        canonical(rebuilt) == canonical(decision) and _paper_reply_safe(rebuilt, context),
+        "journal_reply_trace",
+    )
+    return raw
 
 
 def _journal_reply(call, decision, context, policy):
@@ -722,19 +752,24 @@ def _journal_reply(call, decision, context, policy):
     reply = call.get("reply")
     hashes = [record["reply_sha256"] for record in call["trace"] if "reply_sha256" in record]
     exact = isinstance(reply, str) and hashes == [sha(reply.encode())]
-    if not isinstance(reply, str) or "[redacted]" not in reply:
-        _require(not hashes or exact, "journal_reply_trace")
-        if isinstance(reply, str):
-            _require(
-                not _CREDENTIAL.search(reply) and _AUTH_REDACTION["redact_auth"](reply) == reply,
-                "journal_reply_trace",
-            )
+    if not isinstance(reply, str):
+        _require(not hashes, "journal_reply_trace")
         return reply
     try:
-        _require(
-            isinstance(reply, str) and "[redacted]" in reply and len(hashes) == 1,
-            "journal_reply_trace",
-        )
+        if exact or not hashes:
+            # Also scan decoded string tokens (including duplicate keys and
+            # failed replies). Ordinary malformed replies remain retryable.
+            if not _needs_source_proof(reply) and not any(
+                _needs_source_proof(json.loads(token[0]))
+                for token in re.finditer(r'"(?:[^"\\]|\\.)*"', reply)
+                if "\\" in token[0]
+            ):
+                if call.get("error_code") is None:
+                    _require(_paper_reply_safe(decision, context), "journal_reply_trace")
+                return reply
+            _require(exact, "journal_reply_trace")
+            return _prove_bound_reply(reply, decision, context, policy)
+        _require("[redacted]" in reply and len(hashes) == 1, "journal_reply_trace")
         validate_decision(decision, context, policy_sha256=policy)
         answer = json.loads(reply)
         citations = answer["citations"]
@@ -774,24 +809,14 @@ def _journal_reply(call, decision, context, policy):
         _require(
             bool(replacements)
             and reply.count("[redacted]") == sum(span[0].count("[redacted]") for span in spans)
-            and (
-                exact
-                or any(
-                    _AUTH_REDACTION[transform](reconstructed) == reply
-                    for transform in ("redact_auth", "legacy_redact_auth")
-                )
+            and any(
+                _AUTH_REDACTION[transform](reconstructed) == reply
+                for transform in ("redact_auth", "legacy_redact_auth")
             )
             and hashes == [sha(reconstructed.encode())],
             "journal_reply_trace",
         )
-        rebuilt = decision_from_reply(
-            reconstructed, decision["card_id"], context, policy_sha256=policy
-        )
-        _require(
-            canonical(rebuilt) == canonical(decision) and _paper_reply_safe(rebuilt, context),
-            "journal_reply_trace",
-        )
-        return reconstructed
+        return _prove_bound_reply(reconstructed, decision, context, policy)
     except (ValueError, TypeError, KeyError, IndexError):
         raise ValueError("paper_selection_journal_reply_trace") from None
 

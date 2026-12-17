@@ -601,7 +601,7 @@ def offline_only(monkeypatch):
     monkeypatch.setattr(sources, "_lookup", lambda *args: ([], {"http_requests": 0}))
 
 
-def model(monkeypatch, replies=None):
+def model(monkeypatch, replies=None, *, encode=json.dumps):
     calls = []
 
     def network(request):
@@ -654,9 +654,7 @@ def model(monkeypatch, replies=None):
                 "choices": [
                     {
                         "finish_reason": "stop",
-                        "message": {
-                            "content": "{invalid" if kind == "json" else json.dumps(answer)
-                        },
+                        "message": {"content": "{invalid" if kind == "json" else encode(answer)},
                     }
                 ],
                 "usage": {
@@ -679,7 +677,16 @@ def model(monkeypatch, replies=None):
 
 
 def original(
-    tmp_path, monkeypatch, *, count=1, prs=0, pending=None, omitted=(), missing=(), day="2026-12-07"
+    tmp_path,
+    monkeypatch,
+    *,
+    count=1,
+    prs=0,
+    pending=None,
+    omitted=(),
+    missing=(),
+    day="2026-12-07",
+    encode=json.dumps,
 ):
     pending = {0: "quote"} if pending is None else pending
     rows, records, materials = [], [], []
@@ -733,7 +740,7 @@ def original(
         index = int(wire["paper_id"].split(".")[1].split("@")[0]) - 1
         return pending.get(index, "keep" if index < 28 else "exclude")
 
-    model(monkeypatch, reply)
+    model(monkeypatch, reply, encode=encode)
     path = operator._screen(
         rows,
         day=day,
