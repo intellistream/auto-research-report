@@ -381,7 +381,7 @@ def _judge(
                 "usage": _usage(client.trace.records),
                 "billing": billing_from_trace(client.trace.records),
                 "error_code": last_error,
-                "reply": client.trace.clean(raw) if raw is not None else None,
+                "reply": raw,
             }
             if feedback:
                 record["validation_details"] = feedback
@@ -396,16 +396,27 @@ def _judge(
                     unsafe = (
                         unsafe
                         or _journal_reply(
-                            record, latest or pending_decision(cid), candidate, POLICY_SHA256
+                            record,
+                            latest or pending_decision(cid),
+                            candidate,
+                            POLICY_SHA256,
+                            new=True,
                         )
                         != raw
                     )
                 except ValueError:
                     unsafe = True
+                # The contract checked raw quotes before exempting them from
+                # log cleaning, including on retryable business errors.
+                if (
+                    not unsafe
+                    and isinstance(parsed, dict)
+                    and isinstance(parsed.get("citations"), list)
+                ):
+                    for citation in parsed["citations"]:
+                        if isinstance(citation, dict) and isinstance(citation.get("quote"), str):
+                            citation["quote"] = ""
                 if latest is not None:
-                    # Only proven quote values may differ under shared log cleaning.
-                    for citation in parsed.get("citations", []):
-                        citation["quote"] = ""
                     metadata = {
                         **latest,
                         "citations": [

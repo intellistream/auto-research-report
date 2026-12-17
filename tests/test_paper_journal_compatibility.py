@@ -212,6 +212,18 @@ def escaped(answer):
     "text",
     [
         "Time to first token: 42 ms.",
+        "Time-to-first-token: 42 ms.",
+        "Time-per-output-token: 15 ms.",
+        *[
+            f"Time-per-output-token: 15 {unit}."
+            for unit in ("us", "μs", "s", "tok/s", "%", "x", "KB", "MB", "GB")
+        ],
+        "Basic attention uses [redacted] as the placeholder.",
+        "Basic attention replaces [redacted] with [redacted] before encoding.",
+        "Basic attention takes 5 μs per step.",
+        "Basic attention。 It takes 5 μs per step.",
+        "Basic attention uses query/key pairs.",
+        "Basic attention uses query/key in 5 μs with [redacted] identifiers.",
         "Latency per output token: 12 ms, measured on one accelerator.",
         "Mean latency per token = 25 ms.",
         "KV cache per token: 128 KiB. Cost per token = $0.0001.",
@@ -234,6 +246,17 @@ def test_source_proof_agrees_on_write_replay_and_recovery(tmp_path, monkeypatch,
         journal = contract._validate_journal(ref, None, None)
         call = journal["calls"][0]
         assert call["reply"] == escaped(json.loads(call["reply"]))
+        stored = contract._AUTH_REDACTION["legacy_redact_auth"](call["reply"])
+        if "Basic attention" in text:
+            assert stored != call["reply"]
+        legacy = {**call, "reply": stored}
+        assert (
+            contract._journal_reply(
+                legacy, journal["decision"], journal["reply_context"], contract.POLICY_SHA256
+            )
+            == call["reply"]
+        )
+        assert legacy["reply"] == stored
         assert [r["reply_sha256"] for r in call["trace"] if "reply_sha256" in r] == [
             contract.sha(call["reply"].encode())
         ]
@@ -242,6 +265,12 @@ def test_source_proof_agrees_on_write_replay_and_recovery(tmp_path, monkeypatch,
 @pytest.mark.parametrize(
     "bad",
     [
+        "Time-to-first-token: 42 ms. Authorization: Bearer synthetic",
+        "Time-per-output-token: 15 ms. access_token: synthetic",
+        "Time-to-first-token: 42 ms. api_token=synthetic",
+        "Time-to-first-token: 42 ms. A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6",
+        "Time-to-first-token: 42 msXYZ",
+        "Time-per-output-token: 15",
         "access_token: synthetic",
         "api_token=synthetic",
         *[
@@ -302,3 +331,111 @@ def test_unproved_replies_rejected_on_write_replay_and_recovery(tmp_path, monkey
             context,
             contract.POLICY_SHA256,
         )
+
+
+@pytest.mark.parametrize("day", ["2026-12-15", "2026-12-16"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Time to first token: 42 ms.",
+        "The prompt replaces each personal name with [redacted] before encoding.",
+        "Basic attention uses query/key in 5 μs with [redacted] identifiers.",
+    ],
+)
+def test_failed_business_check_has_its_own_quote_proof(tmp_path, monkeypatch, day, text):
+    monkeypatch.setattr(resolver, "TEXT", text)
+    raw = []
+
+    def encode(answer):
+        if not raw:
+            answer["impact"] = "local"
+        raw.append(escaped(answer))
+        return raw[-1]
+
+    path = resolver.original(
+        tmp_path, monkeypatch, day=day, count=2, pending={1: "quote"}, encode=encode
+    )
+    audit, inputs = resolver.validate(path)
+    row = audit["decisions"][0]
+    assert row["status"] == "keep"
+    assert audit["usage"]["cumulative"]["requests"] == 4
+    ref = row["attempt_journal_refs"][0]
+    journal = contract._validate_journal(ref, None, None)
+    failed, success = journal["calls"]
+    assert [failed["error_code"], success["error_code"]] == ["paper_selection_keep_axes", None]
+    assert [failed["reply"], success["reply"]] == raw[:2]
+    calls = resolver.model(monkeypatch, encode=escaped)
+    recovered, _ = resolver.validate(resolver.resolve(path, tmp_path))
+    assert len(calls) == 1 and recovered["usage"]["cumulative"]["requests"] == 5
+    assert recovered["usage"]["cumulative"]["tokens"] == 150
+    assert recovered["billing"]["cumulative"]["reported_go_allowance_usd"] == pytest.approx(0.005)
+    # Re-seal a pre-fix receipt without an attempt ID and with historical masks.
+    del journal["attempt_id"]
+    for call in journal["calls"]:
+        call["reply"] = contract._AUTH_REDACTION["legacy_redact_auth"](call["reply"])
+    old = tmp_path / "old.json"
+
+    def validate_old():
+        before = contract.canonical(journal)
+        old.write_bytes(before)
+        contract._validate_journal(
+            {"path": str(old), "sha256": contract.sha(before)},
+            None,
+            None,
+            candidate=inputs["candidates"][row["card_id"]],
+        )
+        assert old.read_bytes() == before
+
+    validate_old()
+    attempt = Path(ref["path"])
+    index = attempt.parent.parent / "journal-index" / (contract.digest(str(attempt)) + ".json")
+    attempt.write_bytes(old.read_bytes())
+    index.write_bytes(contract.canonical(dict(ref, sha256=contract.sha(old.read_bytes()))))
+    calls = resolver.model(monkeypatch, encode=escaped)
+    resumed, _ = resolver.validate(retry(tmp_path, audit, inputs))
+    assert resumed["decisions"][0]["cache_hit"] and len(calls) == 1
+    assert resumed["usage"]["cumulative"]["requests"] == 5
+    assert attempt.read_bytes() == old.read_bytes()
+    failed["error_code"] = "paper_selection_exclude_axes"
+    with pytest.raises(ValueError, match="journal_reply_trace"):
+        validate_old()
+    failed["error_code"] = "paper_selection_keep_axes"
+    for replacement in (
+        raw[1],
+        raw[0]
+        .replace("before encoding", "after encoding")
+        .replace("42 ms", "43 ms")
+        .replace("5 ", "6 "),
+        raw[0].replace('"local"', '"api_token=synthetic"'),
+    ):
+        assert replacement != raw[0]
+        failed["reply"] = contract._AUTH_REDACTION["legacy_redact_auth"](replacement)
+        for record in failed["trace"]:
+            if "reply_sha256" in record:
+                record["reply_sha256"] = contract.sha(replacement.encode())
+        with pytest.raises(ValueError, match="journal_reply_trace"):
+            validate_old()
+
+
+@pytest.mark.parametrize("field", ["quote", "reason"])
+def test_failed_business_check_cannot_retry_credentials(tmp_path, monkeypatch, field):
+    text = "Time-to-first-token: 42 ms."
+    unsafe = " Authorization: Bearer synthetic"
+    monkeypatch.setattr(resolver, "TEXT", text + unsafe if field == "quote" else text)
+    replies = []
+
+    def encode(answer):
+        answer["impact"] = "local"
+        if field == "reason":
+            answer["reason"] += unsafe
+        replies.append(escaped(answer))
+        return replies[-1]
+
+    path = resolver.original(tmp_path, monkeypatch, pending={}, encode=encode)
+    audit, _ = resolver.validate(path)
+    row = audit["decisions"][0]
+    assert len(replies) == 1 and row["status"] == "pending" and row["final_ref"] is None
+    receipt = contract._validate_journal(row["attempt_journal_refs"][0], None, None)
+    assert "reply_context" not in receipt
+    assert receipt["calls"][0]["reply"] is None
+    assert receipt["calls"][0]["error_code"] == "paper_selection_reply_redacted"

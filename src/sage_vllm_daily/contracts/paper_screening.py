@@ -587,6 +587,13 @@ def billing_sum(rows):
 def decision_from_reply(raw, cid, candidate, *, policy_sha256=POLICY_SHA256):
     """Replay the strict /1 output schema and the original, literal source mapping."""
 
+    row = _bind_reply(raw, cid, candidate)
+    return validate_decision(row, candidate, policy_sha256=policy_sha256)
+
+
+def _bind_reply(raw, cid, candidate):
+    """Bind literal citations before evaluating the business verdict."""
+
     def unique_object(pairs):
         result = {}
         for key, value in pairs:
@@ -632,7 +639,7 @@ def decision_from_reply(raw, cid, candidate, *, policy_sha256=POLICY_SHA256):
                 "sha256": sha(quote.encode()),
             }
         )
-    return validate_decision(row, candidate, policy_sha256=policy_sha256)
+    return row
 
 
 def pending_decision(cid, *, no_material=False):
@@ -668,10 +675,11 @@ _CREDENTIAL = re.compile(
 
 
 # Only a complete measurement in a verified citation can exempt a bare token label.
+_MEASURE_NUMBER = r"\d{1,12}(?:\.\d{1,12})?"
 _TOKEN_MEASUREMENT = re.compile(
-    r"(?i)\b(?:per(?:\s+(?:input|output))?|first|input|output)\s+token\s*[:=]\s*"
-    r"(?:[$€£]\s*)?\d{1,12}(?:\.\d{1,12})?(?:\s*(?:[µμunm]?s|seconds?|milliseconds?|"
-    r"(?:[kmgt]i?)?bytes?|[kmgt]i?b|bits?|usd|%))?(?=$|\s|[,;:)]|\.(?!\w))"
+    r"(?i)\b(?:per(?:[\s-]+(?:input|output))?|first|input|output)[\s-]+token\s*[:=]\s*"
+    rf"(?:[$€£]\s*{_MEASURE_NUMBER}|{_MEASURE_NUMBER}\s*(?:[µμunm]?s|seconds?|milliseconds?|"
+    r"(?:[kmgt]i?)?bytes?|[kmgt]i?b|bits?|usd|tok/s|%|x))(?=$|\s|[,;:)!?。，；：！？）]|\.(?!\w))"
 )
 
 
@@ -733,16 +741,59 @@ def _paper_reply_safe(decision, context):
     )
 
 
-def _prove_bound_reply(raw, decision, context, policy):
-    rebuilt = decision_from_reply(raw, decision["card_id"], context, policy_sha256=policy)
+def _prove_bound_reply(raw, decision, context, policy, error_code):
+    row = _bind_reply(raw, decision["card_id"], context)
     _require(
-        canonical(rebuilt) == canonical(decision) and _paper_reply_safe(rebuilt, context),
+        all(isinstance(v, str) for k, v in row.items() if k not in {"citations", "domain_relevant"})
+        and type(row.get("domain_relevant", True)) is bool
+        and _paper_reply_safe(row, context),
         "journal_reply_trace",
     )
+    try:
+        rebuilt = validate_decision(row, context, policy_sha256=policy)
+    except ValueError as error:
+        # A failed business check proves only its own recorded error.
+        _require(error_code == str(error), "journal_reply_trace")
+    else:
+        _require(
+            error_code is None and canonical(rebuilt) == canonical(decision), "journal_reply_trace"
+        )
     return raw
 
 
-def _journal_reply(call, decision, context, policy):
+def _mask_fragments(token, source):
+    """Align literal masks to source words without re-encoding adjacent JSON."""
+    marker = "[redacted]"
+    parts = token[1:-1].split(marker)
+    literals = [json.loads('"' + part + '"') for part in parts]
+    candidates = set()
+    # A literal marker can itself be public anonymized text.
+    for first in re.finditer(r"(?i)\[redacted\]|\b(?:Basic|Bearer)\s+", source):
+        pos = first.start()
+        if pos < len(literals[0]) or not source.startswith(literals[0], pos - len(literals[0])):
+            continue
+        fragments = []
+        for literal in literals[1:]:
+            match = _AUTH_REDACTION["_SCHEME"].match(source, pos)
+            if source.startswith(marker, pos):
+                fragment = marker
+            elif match:
+                fragment = match[0]
+            else:
+                break
+            pos += len(fragment)
+            if not source.startswith(literal, pos):
+                break
+            fragments.append(fragment)
+            pos += len(literal)
+        else:
+            candidates.add(tuple(fragments))
+            _require(len(candidates) == 1, "journal_reply_trace")
+    _require(len(candidates) == 1, "journal_reply_trace")
+    return candidates.pop()
+
+
+def _journal_reply(call, decision, context, policy, *, new=False):
     """Verify the original digest; only bound citation slices can repair old masking.
 
     Return an ephemeral reply for replay, never mutate the journal or its ledger.
@@ -755,6 +806,8 @@ def _journal_reply(call, decision, context, policy):
     if not isinstance(reply, str):
         _require(not hashes, "journal_reply_trace")
         return reply
+    error_code = call.get("error_code")
+    _require(not new or exact, "journal_reply_trace")
     try:
         if exact or not hashes:
             # Also scan decoded string tokens (including duplicate keys and
@@ -768,15 +821,10 @@ def _journal_reply(call, decision, context, policy):
                     _require(_paper_reply_safe(decision, context), "journal_reply_trace")
                 return reply
             _require(exact, "journal_reply_trace")
-            return _prove_bound_reply(reply, decision, context, policy)
+            return _prove_bound_reply(reply, decision, context, policy, error_code)
         _require("[redacted]" in reply and len(hashes) == 1, "journal_reply_trace")
-        validate_decision(decision, context, policy_sha256=policy)
-        answer = json.loads(reply)
-        citations = answer["citations"]
-        _require(
-            isinstance(citations, list) and len(citations) == len(decision["citations"]),
-            "journal_reply_trace",
-        )
+        citations = json.loads(reply)["citations"]
+        _require(isinstance(citations, list) and len(citations) <= 3, "journal_reply_trace")
         # JSON string token spans preserve every byte outside a replaced value,
         # including whitespace/key order; do not reserialize the whole reply.
         tokens = list(re.finditer(r'"(?:[^"\\]|\\.)*"', reply))
@@ -788,35 +836,43 @@ def _journal_reply(call, decision, context, policy):
         ]
         _require(len(spans) == len(citations), "journal_reply_trace")
         replacements = []
-        for citation, bound_citation, span in zip(citations, decision["citations"], spans):
+        refs = {f"s{i}": sid for i, sid in enumerate(context["source_order"], 1)}
+        for index, (citation, span) in enumerate(zip(citations, spans)):
             if "[redacted]" not in span[0]:
                 continue
-            sid = bound_citation["source_id"]
-            _require(
-                citation["source_ref"] == f"s{context['source_order'].index(sid) + 1}",
-                "journal_reply_trace",
-            )
-            quote = context["sources"][sid][bound_citation["start"] : bound_citation["end"]]
-            # Preserve all original escapes for a literal marker, including
-            # when another citation in the same reply needs reconstruction.
-            original = (
-                span[0] if citation["quote"] == quote else json.dumps(quote, ensure_ascii=False)
-            )
-            replacements.append((span.start(), span.end(), original))
-        reconstructed = reply
-        for start, end, original in reversed(replacements):
-            reconstructed = reconstructed[:start] + original + reconstructed[end:]
+            sid = refs[citation["source_ref"]]
+            source = context["sources"][sid]
+            if error_code is None:
+                # The sealed success pins the exact slice even with repeated prose.
+                bound = decision["citations"][index]
+                _require(bound["source_id"] == sid, "journal_reply_trace")
+                source = source[bound["start"] : bound["end"]]
+            fragments = _mask_fragments(span[0], source)
+            for mask, fragment in zip(
+                re.finditer(r"\[redacted\]", span[0]), fragments, strict=True
+            ):
+                replacements.append(
+                    (span.start() + mask.start(), span.start() + mask.end(), fragment)
+                )
+        _require(len(replacements) == reply.count("[redacted]"), "journal_reply_trace")
+        # Only the masked fragment may have lost its Unicode escape spelling.
+        # The original digest selects the spelling, never a semantic JSON match.
+        for ascii_only in (False, True):
+            reconstructed = reply
+            for start, end, fragment in reversed(replacements):
+                encoded = json.dumps(fragment, ensure_ascii=ascii_only)[1:-1]
+                reconstructed = reconstructed[:start] + encoded + reconstructed[end:]
+            if hashes == [sha(reconstructed.encode())]:
+                break
         _require(
-            bool(replacements)
-            and reply.count("[redacted]") == sum(span[0].count("[redacted]") for span in spans)
+            hashes == [sha(reconstructed.encode())]
             and any(
                 _AUTH_REDACTION[transform](reconstructed) == reply
                 for transform in ("redact_auth", "legacy_redact_auth")
-            )
-            and hashes == [sha(reconstructed.encode())],
+            ),
             "journal_reply_trace",
         )
-        return _prove_bound_reply(reconstructed, decision, context, policy)
+        return _prove_bound_reply(reconstructed, decision, context, policy, error_code)
     except (ValueError, TypeError, KeyError, IndexError):
         raise ValueError("paper_selection_journal_reply_trace") from None
 
@@ -1039,7 +1095,7 @@ def _validate_journal(reference, fingerprint, base, bound=None, *, candidate=Non
                     journal_policy == LEGACY_KEEP_POLICY_SHA256 and code == str(error),
                     "journal_reply_invalid",
                 )
-            elif code is None:
+            elif code is None or (str(code).startswith("paper_selection_") and code != str(error)):
                 raise ValueError("paper_selection_journal_reply_invalid") from None
         else:
             _require(_paper_reply_safe(rebuilt, context), "journal_reply_trace")
@@ -1063,6 +1119,7 @@ def _validate_journal(reference, fingerprint, base, bound=None, *, candidate=Non
                     "journal_reply_invalid",
                 )
                 continue
+            _require(call.get("error_code") is None, "journal_reply_invalid")
             expected_decision = rebuilt
             rebuilt_from_reply = True
     recorded = journal["decision"]

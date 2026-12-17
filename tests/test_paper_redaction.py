@@ -432,7 +432,7 @@ def test_bound_technical_terms_replay_both_masks(tmp_path, monkeypatch, phrase):
     journal = contract._validate_journal(
         row["attempt_journal_refs"][0], None, None, candidate=context
     )
-    assert journal["calls"][0]["reply"] == Trace().clean(raw)
+    assert journal["calls"][0]["reply"] == raw
     assert journal["calls"][0]["trace"][0]["reply_sha256"] == contract.sha(raw.encode())
 
 
