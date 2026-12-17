@@ -602,6 +602,7 @@ def _day_attempts(state):
     indexes = state / "journal-index"
     expected = set()
     attempts = {}
+    contextless = set()
     for directory in sorted(state.iterdir()):
         if not directory.is_dir() or directory == indexes:
             continue
@@ -616,12 +617,13 @@ def _day_attempts(state):
             ref = {"path": str(path), "sha256": sha(raw)}
             index = indexes / (digest(str(path)) + ".json")
             started = index.with_suffix(".started.json")
-            # Older journals can predate both sidecars. New attempts and
-            # rejected replies always require a complete immutable pair.
+            # Contextless v1 journals can have an attempt ID but predate both
+            # sidecars. Defer only those to exact legacy-input binding below.
             if (
                 index.exists()
                 or started.exists()
                 or "attempt_id" in journal
+                and "reply_context" in journal
                 or any(
                     call.get("error_code") == "paper_selection_reply_redacted"
                     for call in journal["calls"]
@@ -636,12 +638,14 @@ def _day_attempts(state):
                 ):
                     raise ValueError("paper_screen_rejection_index")
                 expected.update((index, started))
+            elif "attempt_id" in journal:
+                contextless.add((journal["decision"]["card_id"], fingerprint))
             attempts.setdefault(journal["decision"]["card_id"], []).append(
                 (ref, fingerprint, "reply_context" in journal)
             )
     if set(indexes.glob("*.json")) != expected:
         raise ValueError("paper_screen_attempt_index_incomplete")
-    return attempts
+    return attempts, contextless
 
 
 def _screen(
@@ -671,7 +675,7 @@ def _screen(
         / str(day)
     )
     state.mkdir(parents=True, exist_ok=True)
-    attempts = _day_attempts(state)
+    attempts, contextless = _day_attempts(state)
     prior = (
         json.loads(Path(history).read_bytes())
         if isinstance(history, (str, Path))
@@ -694,6 +698,13 @@ def _screen(
         source_supplement_reader=source_supplement_reader,
         title_normalizer=title_normalizer,
     )
+    # Check the whole batch before judging any paper: deleting a modern
+    # journal's context and sidecars must not turn it into a legacy receipt.
+    for cid, previous_fp in contextless:
+        if cid not in material or previous_fp != candidate_fingerprint(
+            cid, material[cid], digest(prior), model_fp, policy_sha256=LEGACY_KEEP_POLICY_SHA256
+        ):
+            raise ValueError("paper_screen_rejection_index")
     parent = output / "parent-cards.jsonl"
     parent_raw = (
         Path(items).read_bytes()
