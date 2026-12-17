@@ -799,19 +799,10 @@ def _paper_quote_safe(citation, context):
     return True
 
 
-def _paper_reply_safe(decision, context):
-    """Check decoded fields too, including JSON escapes and unmasked source text."""
-    return all(_paper_quote_safe(c, context) for c in decision["citations"]) and all(
-        not _needs_source_proof(value) for value in decision.values() if isinstance(value, str)
-    )
-
-
 def _unquoted_safe(value):
     if isinstance(value, dict):
         return all(
-            not _needs_source_proof(k)
-            and not (_sensitive_key(k) and v not in (None, "", [], {}))
-            and _unquoted_safe(v)
+            not _needs_source_proof(k) and not _sensitive_key(k) and _unquoted_safe(v)
             for k, v in value.items()
         )
     if isinstance(value, list):
@@ -829,51 +820,117 @@ def _has_unbound_quote(value):
     return isinstance(value, list) and any(_has_unbound_quote(item) for item in value)
 
 
-def _prove_bound_reply(raw, decision, context, policy, error_code):
-    if error_code in ("ValidationError", "paper_selection_reply_schema"):
-        answer = _reply_object(raw)
-        citations = answer.get("citations") if isinstance(answer, dict) else None
-        if error_code == "ValidationError":
-            _require(not _judgment_valid(answer, policy), "journal_reply_trace")
-        else:
-            # A short literal alone passes Judgment but fails the decision schema.
-            _require(
-                _judgment_valid(answer, policy)
-                and any(len(c["quote"]) < 8 for c in citations or []),
-                "journal_reply_trace",
-            )
-        # A schema failure carries usage only. Remove only strings proven
-        # against this call's own sources. Recursively scan all other values,
-        # including malformed lists/objects, as untrusted metadata.
-        if isinstance(citations, list):
-            refs = {f"s{i}": sid for i, sid in enumerate(context["source_order"], 1)}
-            for item in citations:
-                quote = item.get("quote") if isinstance(item, dict) else None
-                if isinstance(quote, str) and quote.strip():
-                    bound = _literal_citation(refs, context, item.get("source_ref"), quote)
-                    _require(_paper_quote_safe(bound, context), "journal_reply_trace")
-                    del item["quote"]
-        _require(
-            not _has_unbound_quote(citations) and _unquoted_safe(answer), "journal_reply_trace"
-        )
-        return raw
-    row = _bind_reply(raw, decision["card_id"], context)
-    _require(
-        all(isinstance(v, str) for k, v in row.items() if k not in {"citations", "domain_relevant"})
-        and type(row.get("domain_relevant", True)) is bool
-        and _paper_reply_safe(row, context),
-        "journal_reply_trace",
-    )
+_NO_REPLY_ERRORS = (
+    "HarnessError",
+    "ValueError",
+    "JSONDecodeError",
+    "_InvalidFinalJSON",
+    "_OutputTruncated",
+    "ModelRateLimited",
+    "ModelTransportError",
+    "BudgetExceeded",
+    "_ToolsUnsupported",
+)
+
+
+def _check_reply_fields(answer, context, *, source_failure):
+    """Exempt only direct, independently verified quotations from the recursive scan."""
+    citations = answer.get("citations")
+    if isinstance(citations, list):
+        refs = {f"s{i}": sid for i, sid in enumerate(context["source_order"], 1)}
+        for item in citations:
+            quote = item.get("quote") if isinstance(item, dict) else None
+            if not isinstance(quote, str) or not quote.strip():
+                continue
+            try:
+                bound = _literal_citation(refs, context, item.get("source_ref"), quote)
+            except ValueError:
+                # Ordinary mismatches are retryable only after Judgment succeeded.
+                # They still have to pass the same scan as all other metadata.
+                _require(source_failure and not _needs_source_proof(quote), "journal_reply_trace")
+            else:
+                _require(_paper_quote_safe(bound, context), "journal_reply_trace")
+            del item["quote"]
+    _require(not _has_unbound_quote(answer) and _unquoted_safe(answer), "journal_reply_trace")
+
+
+def _replay_reply(raw, decision, context, policy, call, *, new):
+    """Reproduce the writer's result before comparing the recorded error."""
+    code = call.get("error_code")
     try:
-        rebuilt = validate_decision(row, context, policy_sha256=policy)
-    except ValueError as error:
-        # A failed business check proves only its own recorded error.
-        _require(error_code == str(error), "journal_reply_trace")
-    else:
+        answer = _reply_object(raw)
+    except json.JSONDecodeError:
         _require(
-            error_code is None and canonical(rebuilt) == canonical(decision), "journal_reply_trace"
+            code in _NO_REPLY_ERRORS
+            and not _needs_source_proof(raw)
+            and all(
+                not _needs_source_proof(json.loads(m[0]))
+                and not (
+                    raw[m.end() :].lstrip().startswith(":") and _sensitive_key(json.loads(m[0]))
+                )
+                for m in re.finditer(r'"(?:[^"\\]|\\.)*"', raw)
+            ),
+            "journal_reply_trace",
         )
-    return raw
+        return None
+    if not isinstance(answer, dict):
+        # The harness also returns valid JSON arrays/scalars to Judgment.
+        _require(
+            code == "ValidationError" and _unquoted_safe(answer) and not _has_unbound_quote(answer),
+            "journal_reply_trace",
+        )
+        return None
+
+    rebuilt = None
+    actual = "ValidationError"
+    # Migrated v1 receipts can contain later domain replies. Require corroboration
+    # from the sealed decision or the writer's literal-mismatch feedback. A v1
+    # reply with unexpected domain fields alone still fails its original schema.
+    schema = (
+        POLICY_SHA256
+        if policy == LEGACY_KEEP_POLICY_SHA256
+        and {"domain_relevant", "domain_reason"} <= answer.keys()
+        and (
+            "domain_relevant" in decision
+            or any(
+                isinstance(detail, dict)
+                and detail.get("type") == "citation_literal_source_mismatch"
+                for detail in call.get("validation_details", [])
+            )
+        )
+        else policy
+    )
+    if _judgment_valid(answer, schema):
+        try:
+            rebuilt = decision_from_reply(raw, decision["card_id"], context, policy_sha256=policy)
+        except ValueError as error:
+            actual = str(error)
+        else:
+            actual = None
+            # An older release applied the material gate even to off-topic papers.
+            if (
+                not new
+                and code == "paper_selection_insufficient_material"
+                and rebuilt.get("domain_relevant") is False
+                and rebuilt["support"] == "insufficient"
+                and (
+                    not context["substantive_sources"]
+                    or not any(
+                        context["source_kinds"][c["source_id"]] in {"section", "table"}
+                        for c in rebuilt["citations"]
+                    )
+                )
+            ):
+                actual = "paper_selection_insufficient_material"
+                rebuilt = None
+    _check_reply_fields(
+        answer,
+        context,
+        source_failure=actual
+        in ("paper_selection_citation_source", "paper_selection_citation_literal"),
+    )
+    _require(code == actual, "journal_reply_invalid" if code is None else "journal_reply_trace")
+    return rebuilt
 
 
 def _mask_fragments(token, source):
@@ -914,6 +971,35 @@ def _mask_fragments(token, source):
 
 
 def _journal_reply(call, decision, context, policy, *, new=False, legacy_hashless=False):
+    raw, _ = _replay_call(call, decision, context, policy, new=new, legacy_hashless=legacy_hashless)
+    return raw
+
+
+def _replay_call(call, decision, context, policy, *, new=False, legacy_hashless=False):
+    code = call.get("error_code")
+    raw = _verified_reply(call, decision, context, policy, new=new, legacy_hashless=legacy_hashless)
+    if raw is None or not raw.strip():
+        _require(code in _NO_REPLY_ERRORS, "journal_reply_trace")
+        return raw, None
+    try:
+        rebuilt = _replay_reply(raw, decision, context, policy, call, new=new)
+    except (ValueError, TypeError, KeyError, IndexError) as error:
+        if (
+            code == "paper_selection_exclude_uncertain"
+            or policy == LEGACY_KEEP_POLICY_SHA256
+            or str(error) == "paper_selection_journal_reply_invalid"
+        ):
+            raise ValueError("paper_selection_journal_reply_invalid") from None
+        raise ValueError("paper_selection_journal_reply_trace") from None
+    if rebuilt is not None:
+        _require(
+            canonical(rebuilt) == canonical(decision),
+            "journal_reply_trace" if raw != call["reply"] else "journal_reply_decision",
+        )
+    return raw, rebuilt
+
+
+def _verified_reply(call, decision, context, policy, *, new, legacy_hashless):
     """Verify the original digest; only bound citation slices can repair old masking.
 
     Return an ephemeral reply for replay, never mutate the journal or its ledger.
@@ -923,38 +1009,18 @@ def _journal_reply(call, decision, context, policy, *, new=False, legacy_hashles
     reply = call.get("reply")
     hashes = [record["reply_sha256"] for record in call["trace"] if "reply_sha256" in record]
     exact = isinstance(reply, str) and hashes == [sha(reply.encode())]
-    if not isinstance(reply, str):
-        _require(not hashes, "journal_reply_trace")
+    if reply is None or reply == "":
+        _require(not hashes or exact, "journal_reply_trace")
         return reply
+    _require(isinstance(reply, str), "journal_reply_trace")
     error_code = call.get("error_code")
     _require(not new or exact, "journal_reply_trace")
     _require(
         hashes or (legacy_hashless and policy == LEGACY_KEEP_POLICY_SHA256), "journal_reply_trace"
     )
+    if exact or not hashes:
+        return reply
     try:
-        if exact or not hashes:
-            if policy in _DOMAIN_POLICIES and error_code in (
-                "paper_selection_citation_source",
-                "paper_selection_citation_literal",
-            ):
-                # A malformed reply never reached the writer's source checks.
-                _require(_judgment_valid(_reply_object(reply), policy), "journal_reply_trace")
-            # Also scan decoded string tokens (including duplicate keys and
-            # failed replies). Ordinary malformed replies remain retryable.
-            if (
-                error_code not in ("ValidationError", "paper_selection_reply_schema")
-                and not _needs_source_proof(reply)
-                and not any(
-                    _needs_source_proof(json.loads(token[0]))
-                    for token in re.finditer(r'"(?:[^"\\]|\\.)*"', reply)
-                    if "\\" in token[0]
-                )
-            ):
-                if call.get("error_code") is None:
-                    _require(_paper_reply_safe(decision, context), "journal_reply_trace")
-                return reply
-            _require(exact, "journal_reply_trace")
-            return _prove_bound_reply(reply, decision, context, policy, error_code)
         _require("[redacted]" in reply and len(hashes) == 1, "journal_reply_trace")
         citations = json.loads(reply)["citations"]
         if error_code == "ValidationError" and isinstance(citations, list):
@@ -1010,7 +1076,7 @@ def _journal_reply(call, decision, context, policy, *, new=False, legacy_hashles
             ),
             "journal_reply_trace",
         )
-        return _prove_bound_reply(reconstructed, decision, context, policy, error_code)
+        return reconstructed
     except (ValueError, TypeError, KeyError, IndexError):
         raise ValueError("paper_selection_journal_reply_trace") from None
 
@@ -1207,79 +1273,18 @@ def _validate_journal(reference, fingerprint, base, bound=None, *, candidate=Non
         and "reply_context" not in journal
         and "attempt_id" not in journal
         and "policy_sha256" not in journal
+        and all("reply_sha256" not in r for c in journal["calls"] for r in c["trace"])
     )
     rebuilt_from_reply = False
     for call in journal["calls"]:
-        reply = _journal_reply(
+        _, rebuilt = _replay_call(
             call,
             journal["decision"],
             context,
             journal_policy,
             legacy_hashless=legacy_hashless and call["usage"]["requests"] > 0,
         )
-        if call.get("error_code") == "ValidationError":
-            _require(isinstance(reply, str), "journal_reply_invalid")
-            continue
-        if call.get("error_code") == "paper_selection_exclude_uncertain":
-            # 0c15 sealed no reply hashes or reply_context; only the exact legacy
-            # fingerprint verified above can use that format's full reply replay.
-            _require(
-                isinstance(call.get("reply"), str)
-                and bool(call["reply"].strip())
-                and (
-                    any("reply_sha256" in record for record in call["trace"])
-                    or (
-                        journal_policy == LEGACY_KEEP_POLICY_SHA256
-                        and "reply_context" not in journal
-                        and bool(call["trace"])
-                        and call["usage"]["requests"] > 0
-                    )
-                ),
-                "journal_reply_trace",
-            )
-        if call.get("error_code") is None and journal_policy in _DOMAIN_POLICIES:
-            _require(
-                isinstance(reply, str) and _judgment_valid(_reply_object(reply), journal_policy),
-                "journal_reply_invalid",
-            )
-        try:
-            rebuilt = decision_from_reply(
-                reply, journal["decision"]["card_id"], context, policy_sha256=journal_policy
-            )
-        except (ValueError, TypeError, KeyError) as error:
-            code = call.get("error_code")
-            if "paper_selection_exclude_uncertain" in (code, str(error)):
-                # This historical failure is valid only after full reply/source replay
-                # and a matching, sealed legacy candidate fingerprint above.
-                _require(
-                    journal_policy == LEGACY_KEEP_POLICY_SHA256 and code == str(error),
-                    "journal_reply_invalid",
-                )
-            elif code is None or (str(code).startswith("paper_selection_") and code != str(error)):
-                raise ValueError("paper_selection_journal_reply_invalid") from None
-        else:
-            _require(_paper_reply_safe(rebuilt, context), "journal_reply_trace")
-            _require(
-                call.get("error_code") != "paper_selection_exclude_uncertain",
-                "journal_reply_invalid",
-            )
-            if (
-                call.get("error_code") == "paper_selection_insufficient_material"
-                and rebuilt.get("domain_relevant") is False
-                and rebuilt["support"] == "insufficient"
-            ):
-                # Preserve the sealed failure from the old unconditional body gate.
-                # Replaying history must not silently promote a pending decision.
-                _require(
-                    not context.get("substantive_sources")
-                    or not any(
-                        context["source_kinds"][citation["source_id"]] in {"section", "table"}
-                        for citation in rebuilt["citations"]
-                    ),
-                    "journal_reply_invalid",
-                )
-                continue
-            _require(call.get("error_code") is None, "journal_reply_invalid")
+        if rebuilt is not None:
             expected_decision = rebuilt
             rebuilt_from_reply = True
     recorded = journal["decision"]

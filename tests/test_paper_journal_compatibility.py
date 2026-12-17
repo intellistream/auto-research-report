@@ -99,14 +99,14 @@ def test_contextless_legacy_shape_still_requires_intact_binding(tmp_path, monkey
     assert {p: p.read_bytes() for p in state.rglob("*") if p.is_file()} == before
 
 
-def retry(tmp_path, audit, inputs, **kwargs):
+def retry(tmp_path, audit, inputs, *, output="retry", **kwargs):
     return operator._screen(
         inputs["parent_cards_ref"]["path"],
         day=audit["day"],
         collection_path=inputs["collection"]["path"],
         reader_checkpoint=None,
         state_dir=tmp_path / "state",
-        output_dir=tmp_path / "retry",
+        output_dir=tmp_path / output,
         config=resolver.CONFIG,
         **kwargs,
     )
@@ -963,3 +963,258 @@ def test_modern_success_requires_one_wire_digest(tmp_path, monkeypatch, damage):
     else:
         trace.append({"reply_sha256": trace[0]["reply_sha256"]})
     _reject_copy(tmp_path, journal)
+
+
+@pytest.mark.parametrize(
+    "text", ["Time to first token: 42 ms.", "Names become [redacted] before encoding."]
+)
+@pytest.mark.parametrize("index", [0, 1])
+@pytest.mark.parametrize("alias", ["s2", "s9"])
+def test_mixed_citations_retry_and_replay(tmp_path, monkeypatch, text, index, alias):
+    monkeypatch.setattr(resolver, "TEXT", text)
+    replies = []
+
+    def encode(answer):
+        if not replies:
+            answer["citations"].insert(index, {"source_ref": alias, "quote": "missing"})
+        replies.append(escaped(answer))
+        return replies[-1]
+
+    path = resolver.original(tmp_path, monkeypatch, count=2, pending={1: "quote"}, encode=encode)
+    audit, inputs = resolver.validate(path)
+    first = audit["decisions"][0]
+    assert first["status"] == "keep" and len(replies) == 4
+    ref = first["attempt_journal_refs"][0]
+    before = Path(ref["path"]).read_bytes()
+    failed, success = json.loads(before)["calls"]
+    expected = "literal" if alias == "s2" else "source"
+    assert failed["error_code"] == "paper_selection_citation_" + expected
+    assert success["error_code"] is None and failed["reply"] == replies[0]
+    replies.clear()
+    calls = resolver.model(monkeypatch, encode=encode)
+    pending, _ = resolver.validate(resolver.resolve(path, tmp_path))
+    assert len(calls) == 1 and pending["decisions"][1]["status"] == "pending"
+    assert pending["usage"]["cumulative"]["tokens"] == 150
+    resumed, _ = resolver.validate(retry(tmp_path, audit, inputs))
+    assert len(calls) == 2 and resumed["decisions"][0]["cache_hit"]
+    assert resumed["usage"]["cumulative"]["tokens"] == 150
+    assert Path(ref["path"]).read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "bad", ["Time to first token: 42 ms.", "[redacted]", "Bearer synthetic-review"]
+)
+@pytest.mark.parametrize("index", [0, 1])
+def test_bad_source_cannot_hide_other_unbound_text(tmp_path, monkeypatch, bad, index):
+    def encode(answer):
+        answer["citations"] = [{"source_ref": "s2", "quote": "missing"}]
+        answer["citations"].insert(index, {"source_ref": "s9", "quote": bad})
+        return escaped(answer)
+
+    _check_rejected(tmp_path, monkeypatch, encode)
+
+
+@pytest.mark.parametrize("value", ["", None, [], {}])
+def test_empty_sensitive_key_is_still_sensitive(tmp_path, monkeypatch, value):
+    from sage_vllm_daily.agents.harness import Trace
+
+    def encode(answer):
+        answer["citations"][0]["quote"] = {"api_token": value}
+        return json.dumps(answer)
+
+    assert Trace().clean({"api_token": value}) == {"api_token": "[redacted]"}
+    _check_rejected(tmp_path, monkeypatch, encode)
+
+
+@pytest.mark.parametrize("count", [1, 2])
+@pytest.mark.parametrize("shape", ["missing", "short", "secret", "object", "nested"])
+def test_error_code_alone_cannot_bypass_protocol(tmp_path, monkeypatch, count, shape):
+    replies = []
+
+    def encode(answer):
+        if not replies:
+            if shape == "missing":
+                del answer["mechanism"]
+            else:
+                answer["citations"][0]["quote"] = "missing"
+        replies.append(json.dumps(answer))
+        return replies[-1]
+
+    path = resolver.original(
+        tmp_path, monkeypatch, count=count, pending={1: "quote"}, encode=encode
+    )
+    audit, inputs = resolver.validate(path)
+    ref = audit["decisions"][0]["attempt_journal_refs"][0]
+    attempt = Path(ref["path"])
+    index = attempt.parent.parent / "journal-index" / (contract.digest(str(attempt)) + ".json")
+    journal = json.loads(attempt.read_bytes())
+    call = journal["calls"][0]
+    # Recreate the wire/trace pair of a pre-redaction writer once. From here
+    # on only the error code and outer file checksums may change.
+    if shape in {"secret", "object", "nested"}:
+        answer = json.loads(call["reply"])
+        citations = answer["citations"]
+        if shape == "secret":
+            citations[0]["quote"] = {"api_token": "synthetic-review"}
+        else:
+            answer["citations"] = citations[0] if shape == "object" else [citations]
+        call["reply"] = json.dumps(answer)
+        call["trace"][0]["reply_sha256"] = contract.sha(call["reply"].encode())
+        call["error_code"] = "ValidationError"
+    original_code = call["error_code"]
+    original_bytes = contract.canonical(journal)
+    calls = resolver.model(monkeypatch)
+    for code in (
+        "HarnessError",
+        "ValueError",
+        "Other",
+        "paper_selection_reply_schema",
+        "paper_selection_citation_source",
+        "ValidationError",
+        "",
+        None,
+    ):
+        if code == original_code and shape in {"missing", "short"}:
+            continue
+        call["error_code"] = code
+        raw = contract.canonical(journal)
+        call["error_code"] = original_code
+        assert contract.canonical(journal) == original_bytes
+        attempt.write_bytes(raw)
+        ref["sha256"] = audit["files_sha256"][str(attempt)] = contract.sha(raw)
+        for entry in audit["journal_refs"]:
+            if entry["path"] == str(attempt):
+                entry.update(ref)
+        index.write_bytes(contract.canonical(ref))
+        path.write_bytes(contract.canonical(audit))
+        with pytest.raises(ValueError, match="journal_reply"):
+            resolver.validate(path)
+        if count == 2:
+            with pytest.raises(ValueError, match="journal_reply"):
+                resolver.resolve(path, tmp_path, output=f"resolve-{code}")
+        with pytest.raises(ValueError, match="journal_reply"):
+            retry(tmp_path, audit, inputs, output=f"retry-{code}")
+        assert not calls
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_paid_v1_plaintext_replays_without_hash(tmp_path, monkeypatch, missing):
+    from test_cross_day_closeout import _historical_exclude_journal, _rewrite_journal
+
+    monkeypatch.setattr(resolver, "TEXT", "Time to first token: 42 ms.")
+    _, candidate, ref, journal = _historical_exclude_journal(tmp_path, reply_hash=False)
+    calls = journal["calls"]
+    answer = json.loads(calls[-1]["reply"])
+    answer["novelty"] = "independent"
+    calls[-1].update(reply=json.dumps(answer), error_code=None)
+    journal["decision"] = contract.decision_from_reply(
+        calls[-1]["reply"],
+        journal["decision"]["card_id"],
+        candidate,
+        policy_sha256=contract.LEGACY_KEEP_POLICY_SHA256,
+    )
+    if missing:
+        del answer["mechanism"]
+        calls[0].update(reply=json.dumps(answer), error_code="ValidationError")
+    else:
+        calls.pop(0)
+        calls[0]["attempt"] = 1
+        journal["usage"] = calls[0]["usage"]
+        journal["billing"] = contract.billing_sum([calls[0]["billing"]])
+    _rewrite_journal(ref, journal)
+    before = Path(ref["path"]).read_bytes()
+    assert contract._validate_journal(ref, None, None) == journal
+    assert Path(ref["path"]).read_bytes() == before
+    for key, value in (
+        ("attempt_id", "0" * 32),
+        ("policy_sha256", contract.LEGACY_KEEP_POLICY_SHA256),
+    ):
+        _rewrite_journal(ref, dict(journal, **{key: value}))
+        with pytest.raises(ValueError, match="journal_reply_trace"):
+            contract._validate_journal(ref, None, None)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "HarnessError",
+        "ValueError",
+        "_InvalidFinalJSON",
+        "BudgetExceeded",
+        "ModelRateLimited",
+        "ModelTransportError",
+        "_OutputTruncated",
+    ],
+)
+@pytest.mark.parametrize("raw", [None, "", "{invalid"])
+def test_only_no_reply_errors_without_an_object(code, raw):
+    trace = [{"reply_sha256": contract.sha(raw.encode())}] if raw else []
+    call = dict(reply=raw, trace=trace, error_code=code)
+
+    def replay():
+        return contract._journal_reply(call, {}, {}, contract.POLICY_SHA256)
+
+    assert replay() == raw
+    for invalid in (None, "Other", "ValidationError", "paper_selection_citation_literal"):
+        call["error_code"] = invalid
+        with pytest.raises(ValueError, match="journal_reply"):
+            replay()
+    if raw:
+        call["error_code"] = code
+        call["reply"] += " "
+        with pytest.raises(ValueError, match="journal_reply_trace"):
+            replay()
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '{"api_token":"synthetic-review",',
+        r'{"api\u005ftoken":null,',
+        r'"\u005bredacted\u005d" trailing',
+        "Bearer synthetic-review",
+    ],
+)
+def test_invalid_json_still_checks_raw_and_decoded_text(raw):
+    call = dict(
+        reply=raw,
+        trace=[{"reply_sha256": contract.sha(raw.encode())}],
+        error_code="_InvalidFinalJSON",
+    )
+    with pytest.raises(ValueError, match="journal_reply_trace"):
+        contract._journal_reply(call, {}, {}, contract.POLICY_SHA256)
+
+
+@pytest.mark.parametrize("index", [0, 1])
+def test_first_source_error_wins_when_both_fail(tmp_path, monkeypatch, index):
+    replies = []
+
+    def encode(answer):
+        if not replies:
+            answer["citations"] = [{"source_ref": "s2", "quote": "missing"}]
+            answer["citations"].insert(index, {"source_ref": "s9", "quote": "missing"})
+        replies.append(json.dumps(answer))
+        return replies[-1]
+
+    path = resolver.original(tmp_path, monkeypatch, pending={}, encode=encode)
+    audit, _ = resolver.validate(path)
+    ref = audit["decisions"][0]["attempt_journal_refs"][0]
+    journal = contract._validate_journal(ref, None, None)
+    codes = ["paper_selection_citation_source", "paper_selection_citation_literal"]
+    assert [c["error_code"] for c in journal["calls"]] == [codes[index], None]
+    journal["calls"][0]["error_code"] = codes[1 - index]
+    _reject_copy(tmp_path, journal)
+
+
+def test_hashless_failure_requires_its_own_paid_request(tmp_path):
+    from test_cross_day_closeout import _historical_exclude_journal, _rewrite_journal
+
+    _, _, ref, journal = _historical_exclude_journal(tmp_path, reply_hash=False)
+    first, second = journal["calls"]
+    first.update(trace=[], usage=contract._usage_sum([]), billing=contract.billing_from_trace([]))
+    journal.update(
+        usage=second["usage"], billing=contract.billing_sum([first["billing"], second["billing"]])
+    )
+    _rewrite_journal(ref, journal)
+    with pytest.raises(ValueError, match="journal_reply_trace"):
+        contract._validate_journal(ref, None, None)
