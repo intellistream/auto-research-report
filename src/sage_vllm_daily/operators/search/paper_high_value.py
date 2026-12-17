@@ -20,6 +20,7 @@ from sage_vllm_daily.contracts.paper_screening import (
     POLICY_SHA256,
     POLICY_VERSION,
     SCHEMA_VERSION,
+    CitationMismatch,
     _journal_reply,
     _read_ref,
     _unique_attempts,
@@ -350,17 +351,15 @@ def _judge(
                 )
                 raw = response.message["content"]
                 answer = Judgment.model_validate_json(raw)
-                for index, citation in enumerate(answer.citations):
-                    if citation.source_ref not in refs:
-                        raise ValueError("paper_selection_citation_source")
-                    sid = refs[citation.source_ref]
-                    start = candidate["sources"][sid].find(citation.quote)
-                    if start < 0:
-                        literal_feedback, literal_context = _citation_retry(
-                            index, citation.source_ref, citation.quote, candidate, client.trace
-                        )
-                        raise ValueError("paper_selection_citation_literal")
-                latest = decision_from_reply(raw, cid, candidate)
+                # decision_from_reply performs the same ordered binding used by replay.
+                try:
+                    latest = decision_from_reply(raw, cid, candidate)
+                except CitationMismatch as error:
+                    citation = answer.citations[error.index]
+                    literal_feedback, literal_context = _citation_retry(
+                        error.index, citation.source_ref, citation.quote, candidate, client.trace
+                    )
+                    raise
                 last_error = None
                 feedback = []
             except ValidationError as error:

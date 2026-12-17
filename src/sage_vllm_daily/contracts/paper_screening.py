@@ -671,28 +671,37 @@ def _bind_reply(raw, cid, candidate):
     }
 
 
+class CitationMismatch(ValueError):
+    """Carry only the failing index for the writer's bounded correction hint."""
+
+    def __init__(self, index):
+        super().__init__("paper_selection_citation_literal")
+        self.index = index
+
+
 def _bind_citations(citations, candidate):
+    """Preserve historical precedence: locate every citation before business length checks."""
     refs = {f"s{i}": sid for i, sid in enumerate(candidate["source_order"], 1)}
     bound = []
-    for citation in citations:
+    for index, citation in enumerate(citations):
         _require(
             isinstance(citation, dict) and set(citation) == {"source_ref", "quote"}, "reply_schema"
         )
         alias, quote = citation["source_ref"], citation["quote"]
         _require(isinstance(alias, str) and 1 <= len(alias) <= 16 and alias.strip(), "reply_schema")
-        _require(
-            isinstance(quote, str) and 8 <= len(quote) <= 1200 and quote.strip(), "reply_schema"
-        )
-        bound.append(_literal_citation(refs, candidate, alias, quote))
+        _require(isinstance(quote, str) and quote.strip(), "reply_schema")
+        bound.append(_literal_citation(refs, candidate, alias, quote, index=index))
+    _require(all(8 <= len(c["quote"]) <= 1200 for c in bound), "reply_schema")
     return bound
 
 
-def _literal_citation(refs, candidate, alias, quote):
+def _literal_citation(refs, candidate, alias, quote, *, index=None):
     """Locate the entire nonblank string without conferring decision eligibility."""
     _require(isinstance(alias, str) and alias in refs, "citation_source")
     sid = refs[alias]
     start = candidate["sources"][sid].find(quote)
-    _require(start >= 0, "citation_literal")
+    if start < 0:
+        raise CitationMismatch(index)
     return {
         "source_id": sid,
         "quote": quote,
@@ -726,12 +735,8 @@ _LEGACY_PENDING_REASONS = frozenset(
 )
 
 
-_CREDENTIAL = re.compile(
-    r"(?i)\b(?:proxy-)?authorization\s*[:=]|[a-z][a-z0-9+.-]*://[^\s/]+@"
-    r"|\b(?:api[_-]?key|(?:(?:access|auth|api|refresh|session|bearer|secret|id|github|oauth)[_ -]?)?token|password|secret)\s*[:=]"
-    r"|\b(?-i:(?=[A-Za-z0-9]*[A-Z])(?=[A-Za-z0-9]*[a-z])(?=[A-Za-z0-9]*[0-9])[A-Za-z0-9]{32,})\b"
-    r"|\beyJ[\w-]+\.[\w-]+\.[\w-]+|\b(?:sk-|gh[pousr]_)[\w-]{8,}"
-)
+_sensitive_text = _AUTH_REDACTION["sensitive_text"]
+_sensitive_key = _AUTH_REDACTION["sensitive_key"]
 
 
 # Only a complete measurement in a verified citation can exempt a bare token label.
@@ -746,7 +751,7 @@ _TOKEN_MEASUREMENT = re.compile(
 def _needs_source_proof(text):
     return (
         "[redacted]" in text
-        or _CREDENTIAL.search(text)
+        or _sensitive_text(text)
         or _AUTH_REDACTION["redact_auth"](text) != text
     )
 
@@ -764,9 +769,9 @@ def _paper_quote_safe(citation, context):
         and re.match(r"[\w+/=~-]", source[end : end + 1])
     ):
         return False
-    if _CREDENTIAL.search(_TOKEN_MEASUREMENT.sub(" ", quote)) or (
+    if _sensitive_text(_TOKEN_MEASUREMENT.sub(" ", quote)) or (
         (measurements or _AUTH_REDACTION["_SCHEME"].search(quote))
-        and _CREDENTIAL.search(_TOKEN_MEASUREMENT.sub(" ", prefix))
+        and _sensitive_text(_TOKEN_MEASUREMENT.sub(" ", prefix))
     ):
         return False
     for match in _AUTH_REDACTION["_SCHEME"].finditer(quote):
@@ -803,10 +808,25 @@ def _paper_reply_safe(decision, context):
 
 def _unquoted_safe(value):
     if isinstance(value, dict):
-        return all(not _needs_source_proof(k) and _unquoted_safe(v) for k, v in value.items())
+        return all(
+            not _needs_source_proof(k)
+            and not (_sensitive_key(k) and v not in (None, "", [], {}))
+            and _unquoted_safe(v)
+            for k, v in value.items()
+        )
     if isinstance(value, list):
         return all(_unquoted_safe(v) for v in value)
     return not isinstance(value, str) or not _needs_source_proof(value)
+
+
+def _has_unbound_quote(value):
+    """After removing proved direct quotes, no nested quote can borrow their proof."""
+    if isinstance(value, dict):
+        return any(
+            (key == "quote" and isinstance(item, str) and item.strip()) or _has_unbound_quote(item)
+            for key, item in value.items()
+        )
+    return isinstance(value, list) and any(_has_unbound_quote(item) for item in value)
 
 
 def _prove_bound_reply(raw, decision, context, policy, error_code):
@@ -833,7 +853,9 @@ def _prove_bound_reply(raw, decision, context, policy, error_code):
                     bound = _literal_citation(refs, context, item.get("source_ref"), quote)
                     _require(_paper_quote_safe(bound, context), "journal_reply_trace")
                     del item["quote"]
-        _require(_unquoted_safe(answer), "journal_reply_trace")
+        _require(
+            not _has_unbound_quote(citations) and _unquoted_safe(answer), "journal_reply_trace"
+        )
         return raw
     row = _bind_reply(raw, decision["card_id"], context)
     _require(
@@ -891,7 +913,7 @@ def _mask_fragments(token, source):
     return candidates.pop()
 
 
-def _journal_reply(call, decision, context, policy, *, new=False):
+def _journal_reply(call, decision, context, policy, *, new=False, legacy_hashless=False):
     """Verify the original digest; only bound citation slices can repair old masking.
 
     Return an ephemeral reply for replay, never mutate the journal or its ledger.
@@ -906,8 +928,17 @@ def _journal_reply(call, decision, context, policy, *, new=False):
         return reply
     error_code = call.get("error_code")
     _require(not new or exact, "journal_reply_trace")
+    _require(
+        hashes or (legacy_hashless and policy == LEGACY_KEEP_POLICY_SHA256), "journal_reply_trace"
+    )
     try:
         if exact or not hashes:
+            if policy in _DOMAIN_POLICIES and error_code in (
+                "paper_selection_citation_source",
+                "paper_selection_citation_literal",
+            ):
+                # A malformed reply never reached the writer's source checks.
+                _require(_judgment_valid(_reply_object(reply), policy), "journal_reply_trace")
             # Also scan decoded string tokens (including duplicate keys and
             # failed replies). Ordinary malformed replies remain retryable.
             if (
@@ -1169,9 +1200,23 @@ def _validate_journal(reference, fingerprint, base, bound=None, *, candidate=Non
             **domain_assessment(context, policy_sha256=journal_policy),
             "boundary": "仅据摘要或缺同版全文，保留待核；未核验全文机制与实验数值。",
         }
+    # Only a sealed candidate binding verified above proves the pre-digest protocol.
+    legacy_hashless = (
+        historical_ref is not None
+        and journal_policy == LEGACY_KEEP_POLICY_SHA256
+        and "reply_context" not in journal
+        and "attempt_id" not in journal
+        and "policy_sha256" not in journal
+    )
     rebuilt_from_reply = False
     for call in journal["calls"]:
-        reply = _journal_reply(call, journal["decision"], context, journal_policy)
+        reply = _journal_reply(
+            call,
+            journal["decision"],
+            context,
+            journal_policy,
+            legacy_hashless=legacy_hashless and call["usage"]["requests"] > 0,
+        )
         if call.get("error_code") == "ValidationError":
             _require(isinstance(reply, str), "journal_reply_invalid")
             continue
@@ -2280,6 +2325,20 @@ def validate_selection(
         superseded_refs = row.get("superseded_usage_refs", [])
         all_paths = [ref["path"] for ref in [*prior_refs, *superseded_refs, *attempt_refs]]
         _require(len(all_paths) == len(set(all_paths)), "duplicate_usage_journal")
+        # A v1 cache lineage predates per-attempt input references. Supply the
+        # sealed selection inputs for the same policy/fingerprint check used by
+        # superseded journals, without changing any stored reference.
+        if decision_policy == LEGACY_KEEP_POLICY_SHA256:
+            prior_refs = [
+                dict(
+                    ref,
+                    candidate_inputs_ref=audit["inputs_ref"],
+                    candidate_policy_sha256=decision_policy,
+                )
+                if "candidate_inputs_ref" not in ref
+                else ref
+                for ref in prior_refs
+            ]
         old = [
             _validate_journal(ref, fingerprint, base, bound=bound, candidate=candidates[cid])
             for ref in prior_refs
