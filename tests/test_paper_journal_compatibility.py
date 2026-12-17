@@ -582,3 +582,185 @@ def test_pre_domain_schema_does_not_require_domain_fields(tmp_path, monkeypatch)
     call["error_code"] = "ValidationError"
     with pytest.raises(ValueError, match="journal_reply_trace"):
         replay()
+
+
+_QUOTE_SOURCE = "Basic a " + (resolver.TEXT + " ") * 15
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [_QUOTE_SOURCE[:1200], _QUOTE_SOURCE[:1201], "", "   ", None, "Basic a", 42, [], {"bad": True}],
+    ids=["limit", "long", "empty", "spaces", "null", "short", "int", "list", "object"],
+)
+def test_quote_format_retry_and_legacy_replay(tmp_path, monkeypatch, quote):
+    monkeypatch.setattr(resolver, "TEXT", _QUOTE_SOURCE)
+    replies = []
+
+    def encode(answer):
+        if not replies:
+            answer["citations"][0]["quote"] = quote
+        replies.append(json.dumps(answer))
+        return replies[-1]
+
+    path = resolver.original(tmp_path, monkeypatch, count=2, pending={1: "quote"}, encode=encode)
+    audit, inputs = resolver.validate(path)
+    row = audit["decisions"][0]
+    first_pass = quote == _QUOTE_SOURCE[:1200]
+    count = 3 if first_pass else 4
+    assert row["status"] == "keep" and audit["usage"]["cumulative"]["requests"] == count
+    assert row["citations"][0]["quote"] == _QUOTE_SOURCE[: 1200 if first_pass else 300]
+    ref = row["attempt_journal_refs"][0]
+    journal = contract._validate_journal(ref, None, None)
+    error = "paper_selection_reply_schema" if quote == "Basic a" else "ValidationError"
+    assert [c["error_code"] for c in journal["calls"]] == ([None] if first_pass else [error, None])
+    assert [c["reply"] for c in journal["calls"]] == replies[: count - 2]
+    calls = resolver.model(monkeypatch)
+    recovered, _ = resolver.validate(resolver.resolve(path, tmp_path))
+    assert len(calls) == 1 and recovered["usage"]["cumulative"]["requests"] == count + 1
+
+    del journal["attempt_id"]
+    for call in journal["calls"]:
+        call["reply"] = contract._AUTH_REDACTION["legacy_redact_auth"](call["reply"])
+    attempt = Path(ref["path"])
+    index = attempt.parent.parent / "journal-index" / (contract.digest(str(attempt)) + ".json")
+    before = contract.canonical(journal)
+    attempt.write_bytes(before)
+    index.write_bytes(contract.canonical(dict(ref, sha256=contract.sha(before))))
+    calls = resolver.model(monkeypatch)
+    resumed, _ = resolver.validate(retry(tmp_path, audit, inputs))
+    assert resumed["decisions"][0]["cache_hit"] and len(calls) == 1
+    assert resumed["usage"]["cumulative"]["tokens"] == 30 * (count + 1)
+    assert attempt.read_bytes() == before
+
+
+@pytest.mark.parametrize("quote", ["", "   ", None, "Basic a", _QUOTE_SOURCE[:1201]])
+def test_invalid_quote_never_decides_or_loses_usage(tmp_path, monkeypatch, quote):
+    monkeypatch.setattr(resolver, "TEXT", _QUOTE_SOURCE)
+
+    def encode(answer):
+        del answer["domain_reason"]
+        item = answer["citations"][0]
+        item["quote"] = quote
+        if not quote or not quote.strip():
+            del item["source_ref"]
+        return json.dumps(answer)
+
+    path = resolver.original(tmp_path, monkeypatch, pending={}, encode=encode)
+    audit, _ = resolver.validate(path)
+    row = audit["decisions"][0]
+    assert row["status"] == "pending" and not row["citations"]
+    assert audit["usage"]["cumulative"]["tokens"] == 60
+    assert audit["billing"]["cumulative"]["reported_go_allowance_usd"] == pytest.approx(0.002)
+    receipt = contract._validate_journal(row["attempt_journal_refs"][0], None, None)
+    assert [c["error_code"] for c in receipt["calls"]] == ["ValidationError"] * 2
+    calls = resolver.model(monkeypatch, encode=encode)
+    pending = resolver.resolve(path, tmp_path)
+    again, _ = resolver.validate(pending)
+    assert len(calls) == 1 and again["status"] == "pending"
+    calls = resolver.model(monkeypatch)
+    fixed, _ = resolver.validate(resolver.resolve(pending, tmp_path, output="corrected"))
+    assert len(calls) == 1 and fixed["decisions"][0]["status"] == "keep"
+    assert fixed["usage"]["cumulative"]["tokens"] == 120
+
+
+def test_failed_quote_requires_own_source_digest_and_real_schema_error(tmp_path, monkeypatch):
+    monkeypatch.setattr(resolver, "TEXT", _QUOTE_SOURCE)
+    path = resolver.original(tmp_path, monkeypatch, pending={})
+    audit, _ = resolver.validate(path)
+    row = audit["decisions"][0]
+    journal = contract._validate_journal(row["attempt_journal_refs"][0], None, None)
+    success = journal["calls"][0]
+    context = journal["reply_context"]
+
+    def replay(answer, hashes=None, *, masked=False):
+        raw = json.dumps(answer)
+        if hashes is None:
+            hashes = [contract.sha(raw.encode())]
+        call = dict(
+            success,
+            error_code="ValidationError",
+            trace=[{"reply_sha256": h} for h in hashes],
+            reply=contract._AUTH_REDACTION["legacy_redact_auth"](raw) if masked else raw,
+        )
+        return contract._journal_reply(call, journal["decision"], context, contract.POLICY_SHA256)
+
+    valid = json.loads(success["reply"])
+    for quote in ["Basic a", _QUOTE_SOURCE[:1201]]:
+        item = {"source_ref": "s2", "quote": quote}
+        answer = dict(valid, citations=[item])
+        if quote == "Basic a":
+            operator.Judgment.model_validate(answer)
+            with pytest.raises(ValueError, match="journal_reply_trace"):
+                replay(answer)
+        del answer["domain_reason"]
+        assert replay(answer, masked=True) == json.dumps(answer)
+        digest = contract.sha(json.dumps(answer).encode())
+        for hashes in ([], ["0" * 64], [digest, digest]):
+            with pytest.raises(ValueError, match="journal_reply_trace"):
+                replay(answer, hashes)
+        for bad in [
+            {"quote": quote},
+            dict(item, quote=quote[:-1] + "!"),
+            *(dict(item, source_ref=ref) for ref in ("s1", "s99", "", None, 2, [])),
+        ]:
+            with pytest.raises(ValueError, match="journal_reply_trace"):
+                replay(dict(answer, citations=[bad]))
+        for other in ([], [None], [{}], [{"quote": None}, item], [item] * 4):
+            mixed = dict(answer, citations=other)
+            assert replay(mixed, masked=True) == json.dumps(mixed)
+    with pytest.raises(ValueError, match="journal_reply_trace"):
+        replay(valid)
+
+
+@pytest.mark.parametrize("quote", ["", "   ", None, "Basic a", _QUOTE_SOURCE[:1201]])
+@pytest.mark.parametrize("field", ["reason", "quote", "nested"])
+def test_failed_quote_credentials_are_redacted(tmp_path, monkeypatch, quote, field):
+    secret = "Bearer synthetic-test-value"
+    if field == "quote":
+        quote = (quote or "") + " " + secret
+    monkeypatch.setattr(resolver, "TEXT", (quote or "") + " " + _QUOTE_SOURCE)
+
+    def encode(answer):
+        del answer["domain_reason"]
+        answer["citations"][0]["quote"] = [{"value": secret}] if field == "nested" else quote
+        if field == "reason":
+            answer[field] = secret
+        return json.dumps(answer)
+
+    path = resolver.original(tmp_path, monkeypatch, pending={}, encode=encode)
+    audit, _ = resolver.validate(path)
+    row = audit["decisions"][0]
+    assert row["status"] == "pending" and row["final_ref"] is None
+    receipt = contract._validate_journal(row["attempt_journal_refs"][0], None, None)
+    assert "reply_context" not in receipt and secret not in json.dumps(receipt)
+    assert len(receipt["calls"]) == 1
+    assert receipt["calls"][0]["error_code"] == "paper_selection_reply_redacted"
+
+
+@pytest.mark.parametrize("quote", ["Basic a", _QUOTE_SOURCE[:1201]])
+@pytest.mark.parametrize("damage", ["last_char", "wrong_source", "missing_source", "out_of_range"])
+def test_failed_quote_cannot_borrow_a_later_reply(tmp_path, monkeypatch, quote, damage):
+    monkeypatch.setattr(resolver, "TEXT", _QUOTE_SOURCE)
+    replies = []
+
+    def encode(answer):
+        if not replies:
+            del answer["domain_reason"]
+            item = answer["citations"][0]
+            item["quote"] = quote
+            if damage == "last_char":
+                item["quote"] = quote[:-1] + "!"
+            elif damage == "missing_source":
+                del item["source_ref"]
+            else:
+                item["source_ref"] = "s1" if damage == "wrong_source" else "s99"
+        replies.append(json.dumps(answer))
+        return replies[-1]
+
+    path = resolver.original(tmp_path, monkeypatch, pending={}, encode=encode)
+    audit, _ = resolver.validate(path)
+    row = audit["decisions"][0]
+    assert len(replies) == 1 and row["status"] == "pending" and not row["citations"]
+    receipt = contract._validate_journal(row["attempt_journal_refs"][0], None, None)
+    assert receipt["calls"][0]["reply"] is None
+    assert receipt["calls"][0]["error_code"] == "paper_selection_reply_redacted"

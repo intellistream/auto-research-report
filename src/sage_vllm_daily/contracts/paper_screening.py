@@ -641,7 +641,9 @@ def _judgment_valid(answer, policy):
             isinstance(c, dict)
             and c.keys() == {"source_ref", "quote"}
             and text(c["source_ref"], 1, 16)
-            and text(c["quote"], 8, 1200)
+            # NonEmptyText sets the effective Judgment minimum to one.
+            # The eight-character minimum is enforced by _bind_citations.
+            and text(c["quote"], 1, 1200)
             for c in citations
         )
     )
@@ -681,20 +683,23 @@ def _bind_citations(citations, candidate):
         _require(
             isinstance(quote, str) and 8 <= len(quote) <= 1200 and quote.strip(), "reply_schema"
         )
-        _require(alias in refs, "citation_source")
-        sid = refs[alias]
-        start = candidate["sources"][sid].find(quote)
-        _require(start >= 0, "citation_literal")
-        bound.append(
-            {
-                "source_id": sid,
-                "quote": quote,
-                "start": start,
-                "end": start + len(quote),
-                "sha256": sha(quote.encode()),
-            }
-        )
+        bound.append(_literal_citation(refs, candidate, alias, quote))
     return bound
+
+
+def _literal_citation(refs, candidate, alias, quote):
+    """Locate the entire nonblank string without conferring decision eligibility."""
+    _require(isinstance(alias, str) and alias in refs, "citation_source")
+    sid = refs[alias]
+    start = candidate["sources"][sid].find(quote)
+    _require(start >= 0, "citation_literal")
+    return {
+        "source_id": sid,
+        "quote": quote,
+        "start": start,
+        "end": start + len(quote),
+        "sha256": sha(quote.encode()),
+    }
 
 
 def pending_decision(cid, *, no_material=False):
@@ -805,22 +810,30 @@ def _unquoted_safe(value):
 
 
 def _prove_bound_reply(raw, decision, context, policy, error_code):
-    if error_code == "ValidationError":
+    if error_code in ("ValidationError", "paper_selection_reply_schema"):
         answer = _reply_object(raw)
-        _require(not _judgment_valid(answer, policy), "journal_reply_trace")
-        # A failed schema carries usage only. Check even extra fields, and
-        # never borrow the next attempt's citations to justify this reply.
         citations = answer.get("citations") if isinstance(answer, dict) else None
-        pairs = []
+        if error_code == "ValidationError":
+            _require(not _judgment_valid(answer, policy), "journal_reply_trace")
+        else:
+            # A short literal alone passes Judgment but fails the decision schema.
+            _require(
+                _judgment_valid(answer, policy)
+                and any(len(c["quote"]) < 8 for c in citations or []),
+                "journal_reply_trace",
+            )
+        # A schema failure carries usage only. Remove only strings proven
+        # against this call's own sources. Recursively scan all other values,
+        # including malformed lists/objects, as untrusted metadata.
         if isinstance(citations, list):
+            refs = {f"s{i}": sid for i, sid in enumerate(context["source_order"], 1)}
             for item in citations:
-                if isinstance(item, dict) and "quote" in item:
-                    pairs.append({"source_ref": item.pop("source_ref"), "quote": item.pop("quote")})
-        _require(
-            all(_paper_quote_safe(c, context) for c in _bind_citations(pairs, context))
-            and _unquoted_safe(answer),
-            "journal_reply_trace",
-        )
+                quote = item.get("quote") if isinstance(item, dict) else None
+                if isinstance(quote, str) and quote.strip():
+                    bound = _literal_citation(refs, context, item.get("source_ref"), quote)
+                    _require(_paper_quote_safe(bound, context), "journal_reply_trace")
+                    del item["quote"]
+        _require(_unquoted_safe(answer), "journal_reply_trace")
         return raw
     row = _bind_reply(raw, decision["card_id"], context)
     _require(
@@ -898,7 +911,7 @@ def _journal_reply(call, decision, context, policy, *, new=False):
             # Also scan decoded string tokens (including duplicate keys and
             # failed replies). Ordinary malformed replies remain retryable.
             if (
-                error_code != "ValidationError"
+                error_code not in ("ValidationError", "paper_selection_reply_schema")
                 and not _needs_source_proof(reply)
                 and not any(
                     _needs_source_proof(json.loads(token[0]))
@@ -913,7 +926,12 @@ def _journal_reply(call, decision, context, policy, *, new=False):
             return _prove_bound_reply(reply, decision, context, policy, error_code)
         _require("[redacted]" in reply and len(hashes) == 1, "journal_reply_trace")
         citations = json.loads(reply)["citations"]
-        _require(isinstance(citations, list) and len(citations) <= 3, "journal_reply_trace")
+        if error_code == "ValidationError" and isinstance(citations, list):
+            citations = [
+                c for c in citations if isinstance(c, dict) and isinstance(c.get("quote"), str)
+            ]
+        else:
+            _require(isinstance(citations, list) and len(citations) <= 3, "journal_reply_trace")
         # JSON string token spans preserve every byte outside a replaced value,
         # including whitespace/key order; do not reserialize the whole reply.
         tokens = list(re.finditer(r'"(?:[^"\\]|\\.)*"', reply))
