@@ -43,6 +43,8 @@ flowchart TB
 
 2026-12-04 接线核对：启用 `--paper-high-value-screen` 时，论文在 `AnalyzeEvents` 前经独立高价值算子，PR 原样透传；未启用时沿原分析链。已有卡片的恢复沿同一算子生成独立选稿记录，不重跑采集、INITIAL 或来源审核。筛选只决定发表取材，不改变相关性或既有审核结论。
 
+2026-12-18 收尾产物核对：完整 `run --daily-report` 成功返回前另写 `daily-report-result.json`，绑定父、子清单的原始字节摘要并登记四项导出结果，成功路径不再回写父清单。这是既有组稿后的结果索引，不新增 SAGE 节点、连接或并行度，也不替代发布校验；两份算子图保持原接线。[契约与最小只读示例](contracts/report-and-artifacts.md#daily-report-result)。
+
 `SearchEvents.prepare_collection()` 在 GitHub 日报采集前生成取材计划。`run --collection` 从已有采集包开始；采集完成后的 `SearchEvents` 按 PR 聚合并确定合入版本，同时把有明确 `vN` 版本的 arXiv 首次提交投影为论文分析单元。卡片审查使用下文的 SAGE 反馈边。`--direct-reader-writing` 在 `SaveRun` 后从卡片和版本化归档起草三栏，并核对实际显示的文字，随后组装章节、首章和 Word。组稿的状态与发前复核方式见[启动与发布指南](daily-report-v2.0.md)。
 
 2026-12-07 对照 PR #118：Reader 内部诊断与入稿决定分离。不可变 `ReaderReceipt` 绑定来源、最终四字段、校验器及上游历史，`PublicationDecision` 给出 ready / retryable / expert_required / blocked；`reader-receipts.json`、`publication-decisions.json` 保存凭据和决定。`run_daily_report` 的 `isolate_reader_failures=False` 默认不变，显式为 true 且启用直接写作时，仅 ready 进入正文、概览、编号与图，其余保留缺项和 pending 台账。独立 `validate-reader-once` 仅对指定 PR 施加一次最小补丁并复审一次，输出新检查点及 `validate-reader-once.json`，不调用全套组稿。这些属于既有组稿阶段和图外工具，不新增 SAGE 节点/连接，不改类计数或[维护职责](contributing/ownership.md)。[精确合同](contracts/daily-report.md#reader-回执与独立发布决定) · [CLI/API 与离线示例](daily-report-assembly.md#单次-pr-reader-复审)
