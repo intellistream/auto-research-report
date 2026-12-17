@@ -2086,3 +2086,52 @@ def test_rejection_ledger_rejects_forgery_even_with_updated_file_digest(
         ValueError, match="duplicate_usage_journal|call_usage|call_billing|journal_rejection"
     ):
         validate(path)
+
+
+@pytest.mark.parametrize("changed", [False, True])
+@pytest.mark.parametrize(
+    "damage", ["missing", "only-started", "only-index", "gap", "fingerprint", "digest"]
+)
+def test_normal_attempt_preflight_before_any_request(tmp_path, monkeypatch, changed, damage):
+    path = original(tmp_path, monkeypatch, count=2, pending={0: "quote", 1: "redacted"})
+    audit, inputs = validate(path)
+    state = tmp_path / "state"
+    ref = audit["decisions"][1]["attempt_journal_refs"][0]
+    target = Path(ref["path"])
+    index = next(
+        p for p in state.rglob("journal-index/*.json") if json.loads(p.read_bytes()) == ref
+    )
+    started = index.with_suffix(".started.json")
+    if damage in {"missing", "only-started", "only-index"}:
+        target.unlink()
+        if damage == "only-started":
+            index.unlink()
+        if damage == "only-index":
+            started.unlink()
+    elif damage == "gap":
+        target.rename(target.with_name("attempt-0002.json"))
+        index.unlink()
+        started.unlink()
+    elif damage == "fingerprint":
+        started.write_bytes(canonical({"path": str(target), "fingerprint": "0" * 64}))
+    else:
+        index.write_bytes(canonical(dict(ref, sha256="0" * 64)))
+
+    def snapshot():
+        return {p: p.read_bytes() for p in state.rglob("*") if p.is_file()}
+
+    before = snapshot()
+    calls = model(monkeypatch)
+    with pytest.raises(ValueError, match="paper_screen_(attempt|rejection)"):
+        operator._screen(
+            inputs["parent_cards_ref"]["path"],
+            day="2026-12-07",
+            collection_path=tmp_path / "collection",
+            reader_checkpoint=None,
+            state_dir=state,
+            output_dir=tmp_path / "retry",
+            config=CONFIG,
+            history={"a": 1} if changed else {},
+        )
+    assert not calls and not (tmp_path / "retry/selection.json").exists()
+    assert snapshot() == before

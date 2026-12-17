@@ -15,12 +15,14 @@ from sage_vllm_daily.agents.harness import Budget, HarnessError, LLMClient, Role
 from sage_vllm_daily.agents.tools import untrusted_source
 from sage_vllm_daily.contracts.base import Contract, NonEmptyText
 from sage_vllm_daily.contracts.paper_screening import (
+    _CREDENTIAL,
     LEGACY_KEEP_POLICY_SHA256,
     POLICY,
     POLICY_SHA256,
     POLICY_VERSION,
     SCHEMA_VERSION,
     _journal_reply,
+    _paper_reply_safe,
     _read_ref,
     _unique_attempts,
     billing_from_trace,
@@ -392,15 +394,18 @@ def _judge(
                 parsed_reply = json.loads(raw) if raw is not None else None
             except ValueError:
                 parsed_reply = None
+            decoded = json.dumps(parsed_reply, ensure_ascii=False)
             unsafe = (
                 client.trace.contains_secret(candidate)
                 or client.trace.contains_secret(parsed_reply)
-                or isinstance(raw, str)
-                and "[redacted]" in raw
+                or (latest is not None and not _paper_reply_safe(latest, candidate))
+                or bool(_CREDENTIAL.search(decoded))
+                or bool(raw and _CREDENTIAL.search(raw))
+                or ("[redacted]" in decoded and "[redacted]" not in raw)
             )
             if raw is not None and not unsafe:
                 unsafe = bool(reply_hashes and reply_hashes != [sha(raw.encode())])
-                if record["reply"] != raw:
+                if record["reply"] != raw or "[redacted]" in raw:
                     # Only the portable verifier may authorize masked source quotes.
                     try:
                         unsafe = (
@@ -592,17 +597,51 @@ def screen_one_candidate(
     }
 
 
-def _attempt_reference(path, raw):
-    previous = json.loads(raw)
-    ref = {"path": str(path), "sha256": sha(raw)}
-    if any(
-        call.get("error_code") == "paper_selection_reply_redacted" for call in previous["calls"]
-    ):
-        # Do not re-seal modified rejection costs as fresh history on a normal retry.
-        index = path.parent.parent / "journal-index" / (digest(str(path.resolve())) + ".json")
-        if not index.is_file() or json.loads(index.read_bytes()) != ref:
-            raise ValueError("paper_screen_rejection_index")
-    return ref
+def _day_attempts(state):
+    """Check both directions before even the first paper can spend a request."""
+    indexes = state / "journal-index"
+    expected = set()
+    attempts = {}
+    for directory in sorted(state.iterdir()):
+        if not directory.is_dir() or directory == indexes:
+            continue
+        for number, path in enumerate(sorted(directory.glob("attempt-*.json")), 1):
+            if path.name != f"attempt-{number:04}.json" or path.resolve() != path:
+                raise ValueError("paper_screen_attempt_sequence")
+            raw = path.read_bytes()
+            journal = json.loads(raw)
+            fingerprint = directory.name
+            if journal["fingerprint"] != fingerprint:
+                raise ValueError("paper_screen_cache_fingerprint")
+            ref = {"path": str(path), "sha256": sha(raw)}
+            index = indexes / (digest(str(path)) + ".json")
+            started = index.with_suffix(".started.json")
+            # Older journals can predate both sidecars. New attempts and
+            # rejected replies always require a complete immutable pair.
+            if (
+                index.exists()
+                or started.exists()
+                or "attempt_id" in journal
+                or any(
+                    call.get("error_code") == "paper_selection_reply_redacted"
+                    for call in journal["calls"]
+                )
+            ):
+                if (
+                    not index.is_file()
+                    or not started.is_file()
+                    or json.loads(index.read_bytes()) != ref
+                    or json.loads(started.read_bytes())
+                    != {"path": str(path), "fingerprint": fingerprint}
+                ):
+                    raise ValueError("paper_screen_rejection_index")
+                expected.update((index, started))
+            attempts.setdefault(journal["decision"]["card_id"], []).append(
+                (ref, fingerprint, "reply_context" in journal)
+            )
+    if set(indexes.glob("*.json")) != expected:
+        raise ValueError("paper_screen_attempt_index_incomplete")
+    return attempts
 
 
 def _screen(
@@ -632,6 +671,7 @@ def _screen(
         / str(day)
     )
     state.mkdir(parents=True, exist_ok=True)
+    attempts = _day_attempts(state)
     prior = (
         json.loads(Path(history).read_bytes())
         if isinstance(history, (str, Path))
@@ -700,31 +740,20 @@ def _screen(
             state, cid, candidate, digest(prior), model_fp
         )
         directory.mkdir(parents=True, exist_ok=True)
-        old = sorted(directory.glob("attempt-*.json"))
-        superseded = []
-        for path in sorted(state.glob("*/attempt-*.json")):
-            if path.parent != directory:
-                raw = path.read_bytes()
-                previous = json.loads(raw)
-                if previous["decision"]["card_id"] == cid:
-                    reference = _attempt_reference(path, raw)
-                    # v1 journals did not seal reply_context. Bind one to these
-                    # inputs only when its complete historical fingerprint matches;
-                    # it remains prior usage, never a current-policy judgment.
-                    if "reply_context" not in previous and previous[
-                        "fingerprint"
-                    ] == candidate_fingerprint(
-                        cid,
-                        candidate,
-                        digest(prior),
-                        model_fp,
-                        policy_sha256=LEGACY_KEEP_POLICY_SHA256,
-                    ):
-                        reference.update(
-                            candidate_inputs_ref=input_ref,
-                            candidate_policy_sha256=LEGACY_KEEP_POLICY_SHA256,
-                        )
-                    superseded.append(reference)
+        old, superseded = [], []
+        for reference, previous_fp, has_context in attempts.get(cid, ()):
+            if previous_fp == fingerprint:
+                old.append(reference)
+                continue
+            # Bind pre-context journals only to identical historical inputs.
+            if not has_context and previous_fp == candidate_fingerprint(
+                cid, candidate, digest(prior), model_fp, policy_sha256=LEGACY_KEEP_POLICY_SHA256
+            ):
+                reference.update(
+                    candidate_inputs_ref=input_ref,
+                    candidate_policy_sha256=LEGACY_KEEP_POLICY_SHA256,
+                )
+            superseded.append(reference)
         row = screen_one_candidate(
             cid,
             candidate,
@@ -733,7 +762,7 @@ def _screen(
             config=config,
             history=prior,
             decision_policy=decision_policy,
-            prior_refs=[_attempt_reference(path, path.read_bytes()) for path in old],
+            prior_refs=old,
             superseded_refs=superseded,
         )
         journal_refs.extend(row["attempt_journal_refs"] or [row["final_ref"]])

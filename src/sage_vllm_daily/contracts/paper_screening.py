@@ -1,5 +1,6 @@
 """Portable paper-selection audit contract; safe to load with isolated stdlib runpy."""
 
+import base64
 import hashlib
 import json
 import math
@@ -658,23 +659,57 @@ _LEGACY_PENDING_REASONS = frozenset(
 )
 
 
+_CREDENTIAL = re.compile(
+    r"(?i)\b(?:proxy-)?authorization\s*[:=]|[a-z][a-z0-9+.-]*://[^\s/]+@"
+    r"|\b(?:api[_-]?key|(?:access[_-]?)?token|password|secret)\s*[:=]"
+    r"|\beyJ[\w-]+\.[\w-]+\.[\w-]+|\b(?:sk-|gh[pousr]_)[\w-]{8,}"
+)
+
+
 def _paper_quote_safe(citation, context):
-    """Only source-bound citations may use sentence case or technical compounds."""
+    """Classify source text, including omitted header prefixes and token suffixes."""
     quote = citation["quote"]
     source = context["sources"][citation["source_id"]]
-    # A quote can start just after an omitted Authorization header.
-    start = citation["start"]
-    line = source[source.rfind("\n", 0, start) + 1 : citation["end"]]
-    if re.search(r"(?i)\b(?:proxy-)?authorization\b", line):
+    start, end = citation["start"], citation["end"]
+    prefix = source[source.rfind("\n", 0, start) + 1 : start]
+    if _CREDENTIAL.search(quote) or (
+        _AUTH_REDACTION["_SCHEME"].search(quote) and _CREDENTIAL.search(prefix)
+    ):
         return False
-    # Normalize only for classification, never for reconstruction or hashing.
-    # Use the shared lowercase check (including its Basic credential check).
-    normalized = re.sub(
-        r"\b[Bb]asic (self-attention|KV-cache|[a-z]{1,23})(?=[.,;:!?)]*(?:\s|$))",
-        lambda m: "basic " + ("attention" if "-" in m[1] else m[1]),
-        quote,
+    for match in _AUTH_REDACTION["_SCHEME"].finditer(quote):
+        scheme, word = match.groups()
+        if match.end() == len(quote) and re.match(r"[\w+/=~-]", source[end : end + 1]):
+            return False
+        word = word.rstrip(".,;:!?)]}。，；：！？）】")
+        if scheme.lower() == "bearer":
+            # Only a grammatical preposition, never an arbitrary bearer value.
+            if word != "of" or not re.match(r"\s+[A-Za-z]", quote[match.end() :]):
+                return False
+            continue
+        # English words and hyphenated compounds (including acronym modifiers).
+        # Reject opaque mixed-case, encoded, padded or unusually long values.
+        if not re.fullmatch(r"(?:[A-Z]{2,6}|[a-z]{1,23})(?:-[a-z]{1,23})*", word):
+            return False
+        if word.isupper() or len(word) > 40:
+            return False
+        try:
+            decoded = base64.b64decode(word + "=" * (-len(word) % 4), altchars=b"-_", validate=True)
+        except ValueError:
+            decoded = b""
+        if b":" in decoded:
+            return False
+    return True
+
+
+def _paper_reply_safe(decision, context):
+    """Check decoded fields too, including JSON escapes and unmasked source text."""
+    return all(_paper_quote_safe(c, context) for c in decision["citations"]) and all(
+        "[redacted]" not in value
+        and not _CREDENTIAL.search(value)
+        and _AUTH_REDACTION["redact_auth"](value) == value
+        for value in decision.values()
+        if isinstance(value, str)
     )
-    return _AUTH_REDACTION["redact_auth"](normalized) == normalized
 
 
 def _journal_reply(call, decision, context, policy):
@@ -686,8 +721,14 @@ def _journal_reply(call, decision, context, policy):
     """
     reply = call.get("reply")
     hashes = [record["reply_sha256"] for record in call["trace"] if "reply_sha256" in record]
-    if not hashes or (isinstance(reply, str) and hashes == [sha(reply.encode())]):
-        _require(not isinstance(reply, str) or "[redacted]" not in reply, "journal_reply_trace")
+    exact = isinstance(reply, str) and hashes == [sha(reply.encode())]
+    if not isinstance(reply, str) or "[redacted]" not in reply:
+        _require(not hashes or exact, "journal_reply_trace")
+        if isinstance(reply, str):
+            _require(
+                not _CREDENTIAL.search(reply) and _AUTH_REDACTION["redact_auth"](reply) == reply,
+                "journal_reply_trace",
+            )
         return reply
     try:
         _require(
@@ -721,17 +762,24 @@ def _journal_reply(call, decision, context, policy):
                 "journal_reply_trace",
             )
             quote = context["sources"][sid][bound_citation["start"] : bound_citation["end"]]
-            original = json.dumps(quote, ensure_ascii=False)
+            # Preserve all original escapes for a literal marker, including
+            # when another citation in the same reply needs reconstruction.
+            original = (
+                span[0] if citation["quote"] == quote else json.dumps(quote, ensure_ascii=False)
+            )
             replacements.append((span.start(), span.end(), original))
         reconstructed = reply
         for start, end, original in reversed(replacements):
             reconstructed = reconstructed[:start] + original + reconstructed[end:]
         _require(
             bool(replacements)
-            and "[redacted]" not in reconstructed
-            and any(
-                _AUTH_REDACTION[transform](reconstructed) == reply
-                for transform in ("redact_auth", "legacy_redact_auth")
+            and reply.count("[redacted]") == sum(span[0].count("[redacted]") for span in spans)
+            and (
+                exact
+                or any(
+                    _AUTH_REDACTION[transform](reconstructed) == reply
+                    for transform in ("redact_auth", "legacy_redact_auth")
+                )
             )
             and hashes == [sha(reconstructed.encode())],
             "journal_reply_trace",
@@ -740,13 +788,7 @@ def _journal_reply(call, decision, context, policy):
             reconstructed, decision["card_id"], context, policy_sha256=policy
         )
         _require(
-            canonical(rebuilt) == canonical(decision)
-            and all(_paper_quote_safe(c, context) for c in rebuilt["citations"])
-            and all(
-                _AUTH_REDACTION["redact_auth"](value) == value
-                for value in rebuilt.values()
-                if isinstance(value, str)
-            ),
+            canonical(rebuilt) == canonical(decision) and _paper_reply_safe(rebuilt, context),
             "journal_reply_trace",
         )
         return reconstructed
@@ -975,6 +1017,7 @@ def _validate_journal(reference, fingerprint, base, bound=None, *, candidate=Non
             elif code is None:
                 raise ValueError("paper_selection_journal_reply_invalid") from None
         else:
+            _require(_paper_reply_safe(rebuilt, context), "journal_reply_trace")
             _require(
                 call.get("error_code") != "paper_selection_exclude_uncertain",
                 "journal_reply_invalid",

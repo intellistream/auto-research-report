@@ -410,6 +410,12 @@ def test_new_auth_cannot_seal_dead_journal_or_leak_decision(tmp_path, monkeypatc
         "basic self-attention",
         "basic KV-cache",
         "Basic attention and basic concepts",
+        "Bearer of evidence",
+        "Bearer of information",
+        "basic cross-attention",
+        "Basic multi-head attention",
+        "Basic multi-query decoding",
+        "Basic attention with [redacted] identifiers",
     ],
 )
 def test_bound_technical_terms_replay_both_masks(tmp_path, monkeypatch, phrase):
@@ -439,11 +445,63 @@ def test_unbound_technical_quote_is_only_pending(tmp_path, monkeypatch):
     assert journal["usage"]["tokens"] == 30 and journal["calls"][0]["reply"] is None
 
 
-def test_quote_cannot_strip_header_prefix(tmp_path, monkeypatch):
-    quote = "Basic attention"
+@pytest.mark.parametrize("quote", ["Basic attention", "basic transformer"])
+def test_quote_cannot_strip_header_prefix(tmp_path, monkeypatch, quote):
     context = candidate("Authorization: " + quote)
     mock_model(monkeypatch, json.dumps(answer(quote)))
     row = screen(tmp_path, context)
     assert row["status"] == "pending"
     receipt = contract._validate_journal(row["attempt_journal_refs"][0], None, None)
     assert receipt["calls"][0]["reply"] is None and receipt["usage"]["requests"] == 1
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        "The prompt replaces each personal name with [redacted] before encoding.",
+        "We specify a basic transformer in plain language.",
+        "We provide a basic understanding of pretraining.",
+    ],
+)
+def test_bound_plaintext_is_preserved(tmp_path, monkeypatch, quote):
+    context, journal, original, ref = legacy(tmp_path, quote=quote)
+    assert contract._validate_journal(ref, None, None) == journal
+    mock_model(monkeypatch, original)
+    row = screen(tmp_path / "new", context)
+    assert row["status"] == "exclude"
+    saved = contract._validate_journal(row["attempt_journal_refs"][0], None, None)
+    assert saved["calls"][0]["reply"] == original
+
+
+@pytest.mark.parametrize("field", ["quote", "reason"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "Authorization: Basic dXNlcjpwYXNz",
+        "Proxy-Authorization: Bearer synthetic",
+        "Bearer synthetic",
+        "Bearer eyJhbGciOiJIUzI1NiJ9.e30.signature",
+        "Basic ajpk",
+        "Basic aBcD12345xYz",
+        "https://example:synthetic@example.invalid",
+        "api_key=synthetic",
+        "sk-synthetic-example",
+        "[redacted]",
+    ],
+)
+def test_rejected_even_with_matching_digest(tmp_path, monkeypatch, field, value):
+    quote = "The paper illustrates " + value if field == "quote" else PROSE
+    reason = "合成样例：" + value if field == "reason" else "合成样例。"
+    context, journal, raw, ref = legacy(tmp_path, quote=quote, reason=reason)
+    if value == "[redacted]" and field == "quote":
+        context = candidate()
+        journal["reply_context"]["sources"] = context["sources"]
+        ref = seal(tmp_path, journal)
+    with pytest.raises(ValueError):
+        contract._validate_journal(ref, None, None, candidate=context)
+    mock_model(monkeypatch, raw)
+    row = screen(tmp_path / "new", context)
+    assert row["status"] == "pending" and row["final_ref"] is None
+    saved = contract._validate_journal(row["attempt_journal_refs"][0], None, None)
+    assert saved["usage"]["requests"] == 1
+    assert saved["calls"][0]["reply"] is None and "reply_context" not in saved
