@@ -867,7 +867,7 @@ def test_long_chinese_fulltexts_share_reading_pool_by_context_cost_instead_of_so
         records = reader.read_evidence(papers, prs, {}, client, Deadline(1800))
     assert len(records) == 12 and all(row["readStatus"] == "read" for row in records)
     assert sum(row["readDepth"] == "full_text_sections" for row in records) == 6
-    assert len(calls) == 8 and sum(len(batch["sources"]) for batch in calls) == 12
+    assert len(calls) == 12 and sum(len(batch["sources"]) for batch in calls) == 12
 
 
 def test_narrow_graph_first_academic_query_is_portable_and_offtopic_fallback_is_rejected():

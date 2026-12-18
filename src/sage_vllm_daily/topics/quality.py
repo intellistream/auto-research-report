@@ -302,7 +302,12 @@ def evaluate_research_quality(report: dict, *, requires_papers: bool = True) -> 
     if not direct:
         fail("direct_evidence", "related_only_pr" if related and prs else "no_direct_evidence")
     # A reference entry alone cannot make an unknown ID into retrieved evidence.
-    statements = [*sections, *report.get("taxonomy", []), *report.get("gaps", [])]
+    statements = [
+        *sections,
+        *report.get("taxonomy", []),
+        *report.get("gaps", []),
+        *(row for table in report.get("comparisonTables", []) for row in table.get("rows", [])),
+    ]
     if any(not _bound(row, allowed) for row in statements) or (
         report.get("abstractSourceIds") and not abstract_bound
     ):
@@ -421,7 +426,7 @@ def evaluate_research_quality(report: dict, *, requires_papers: bool = True) -> 
         fail("research_synthesis", "synthesis_skipped_no_verified_evidence")
     if source_limited:
         fail("complete_sources", "source_limited")
-    if report.get("needsReview"):
+    if report.get("needsReview") or report.get("withdrawnClaims"):
         fail("local_claim_review", "local_claims_need_review")
     if budget_exhausted:
         fail("research_budget", "budget_exhausted")

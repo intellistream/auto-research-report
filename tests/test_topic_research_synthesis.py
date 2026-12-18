@@ -754,10 +754,11 @@ def test_reading_selection_is_representative_and_bounded_in_small_batches():
         records = read_evidence(
             papers, prs, query_plan.build_query_plan(PUBLIC_QUERY).model_dump(), client, Deadline()
         )
-    assert len(records) == 12 and len(calls) == 4
+    assert len(records) == 12 and len(calls) == 8
     assert all(len(call["sources"]) <= 3 for call in calls)
     assert len({source["id"] for call in calls for source in call["sources"]}) == 12
-    assert {row.get("track") for row in calls[0]["sources"]} >= {"recent", "background"}
+    paper_call = next(call for call in calls if not call["sources"][0].get("repository"))
+    assert {row.get("track") for row in paper_call["sources"]} >= {"recent", "background"}
     assert sum(bool(row.get("repository")) for call in calls for row in call["sources"]) == 6
 
 

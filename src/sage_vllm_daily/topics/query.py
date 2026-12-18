@@ -46,7 +46,9 @@ from .query_plan import (
     github_core_term,
     has_inference_system_intent,
     matches_mechanism,
+    needs_method_comparison,
     paper_group_matches,
+    protected_background,
     relaxed_paper_match,
     safe_term,
     short_topic_term,
@@ -605,11 +607,16 @@ def _paper_relevance(row, plan):
 
 def _rank_papers(rows, plan):
     scored = [{**row, "relevanceScore": _paper_relevance(row, plan)} for row in rows]
-    return sorted(
+    ranked = sorted(
         (row for row in scored if row["relevanceScore"] > 0),
         key=lambda row: (row["relevanceScore"], row["publishedAt"]),
         reverse=True,
-    )[:PAPER_LIMIT]
+    )
+    baseline = protected_background(ranked, plan)[:2] if needs_method_comparison(plan) else []
+    ids = {row["id"] for row in baseline}
+    return [*(row for row in ranked if row["id"] not in ids)][
+        : PAPER_LIMIT - len(baseline)
+    ] + baseline
 
 
 def _safe_model_metadata(call):
@@ -944,7 +951,7 @@ def _search_failure(receipt, error):
     # ExecutionCancelled is deliberately not part of SOURCE_ERRORS.
 
 
-def _arxiv_page(client, expression, offset, deadline, budget, progress):
+def _arxiv_page(client, expression, offset, deadline, budget, progress, *, background=False):
     global _last_arxiv_request
     # Every page follows the same public endpoint, pacing and shared HTTP budget.
     while not ARXIV_LOCK.acquire(timeout=0.1):
@@ -969,7 +976,7 @@ def _arxiv_page(client, expression, offset, deadline, budget, progress):
                 "search_query": expression,
                 "start": offset,
                 "max_results": PAPER_PAGE_SIZE,
-                "sortBy": "submittedDate",
+                "sortBy": "relevance" if background else "submittedDate",
                 "sortOrder": "descending",
             },
             headers={"Accept": "application/atom+xml"},
@@ -1027,7 +1034,13 @@ def _search_papers(
                 for attempt in range(2):
                     try:
                         feed = _arxiv_page(
-                            client, expression, page * PAPER_PAGE_SIZE, deadline, budget, progress
+                            client,
+                            expression,
+                            page * PAPER_PAGE_SIZE,
+                            deadline,
+                            budget,
+                            progress,
+                            background=track == "background",
                         )
                         break
                     except (httpx.TimeoutException, httpx.NetworkError) as error:
@@ -2462,6 +2475,7 @@ class _ResearchWorkflow:
                 # An absent checklist in the new body clears the old version's
                 # checklist too; dict expansion alone would resurrect it.
                 published["needsReview"] = deepcopy(body.get("needsReview", []))
+                published["withdrawnClaims"] = deepcopy(body.get("withdrawnClaims", []))
                 # PR gaps have their own independent receipt and remain useful
                 # even when a later body/revision has no additional gaps.
                 published["gaps"] = [*deepcopy(pr_gaps), *published["gaps"]]
@@ -2488,6 +2502,12 @@ class _ResearchWorkflow:
                 used = set(body["abstractSourceIds"])
                 for key in ("sections", "taxonomy", "gaps"):
                     used.update(source_id for row in body[key] for source_id in row["sourceIds"])
+                used.update(
+                    source_id
+                    for table in body.get("comparisonTables", [])
+                    for row in table["rows"]
+                    for source_id in row["sourceIds"]
+                )
                 references = {
                     row["id"]: row
                     for row in published.get("references", [])

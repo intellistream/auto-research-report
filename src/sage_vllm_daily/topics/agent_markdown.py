@@ -15,6 +15,8 @@ from ipaddress import ip_address
 from typing import Any
 from urllib.parse import quote, urlsplit
 
+from .reports import COMPARISON_HEADERS, reader_comparison_tables
+
 AGENT_CONTRACT_VERSION = 1
 
 _STATUSES = {"sufficient", "limited", "insufficient", "unavailable"}
@@ -348,6 +350,20 @@ def render_agent_markdown(
         )
         lines.append("")
     section("Taxonomy", report.get("taxonomy", []))
+    if report.get("withdrawnClaims"):
+        section("Withdrawn Claims (revision history)", report["withdrawnClaims"])
+    for heading, rows in reader_comparison_tables(report):
+        lines.extend(
+            [
+                "",
+                "### " + _text(heading),
+                "",
+                "| " + " | ".join(COMPARISON_HEADERS) + " |",
+                "| " + " | ".join(["---"] * len(COMPARISON_HEADERS)) + " |",
+            ]
+        )
+        for cells, ids in rows:
+            lines.append("| " + " | ".join(_text(cell) for cell in [*cells, ", ".join(ids)]) + " |")
     section(
         "Gaps & Review",
         {key: report.get(key, [] if key == "gaps" else {}) for key in ("gaps", "review")},

@@ -17,7 +17,8 @@ from sage_vllm_daily.agents.harness import (
 )
 from sage_vllm_daily.agents.tools import untrusted_source
 from sage_vllm_daily.daily_report.prose import PROSE_FIELDS
-from sage_vllm_daily.review.rules import extract_numbers
+
+from .quantities import extract_numbers
 
 MAX_SUPPLEMENT_ROUNDS = 2
 WORKFLOW_SECONDS = 220

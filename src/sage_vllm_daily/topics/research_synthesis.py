@@ -9,9 +9,10 @@ from pydantic import Field, StringConstraints, ValidationError, model_validator
 
 from sage_vllm_daily.agents.harness import HarnessError, run_structured
 from sage_vllm_daily.agents.tools import untrusted_source
-from sage_vllm_daily.review.rules import extract_numbers
 
 from .evidence_reading import excerpt_sentences, validate_excerpt_bindings
+from .quantities import extract_numbers, normalize_quantities
+from .query_plan import needs_method_comparison
 from .verification import CitationError, ResearchDeadline, ReviewIssue, StrictResult
 
 MAX_TEXT_LENGTH = 2400
@@ -32,6 +33,11 @@ sections 使用 title/paragraphs/sourceIds；按核心结论、瓶颈与技术�
 按每条 reading.readDepth 区分摘要、全文核心章节和 PR 作者描述；全文摘录可解释设计/方法/实验/局限，未选择的原文不能当作证据。
 没有 diff 核验或复现。相关或背景证据也要形成完整摘要与多章分析，明确「暂无直接工程 PR / 仍缺直接证据」；不能外推为平台实现已验证。
 taxonomy 形状为 problem/approach/tradeoff/sourceIds；gaps 为 title/observation/question/validation/sourceIds。
+多方法/路线比较、工程或硬件适配评估时必须提供 comparisonTables，不能只写散文。
+每表 title/rows；每行 method、mechanism、implementation、platform、evidenceLevel、sourceIds。
+implementation 区分作者声称、原型、open/merged（只有已读证据支持才可写），platform 保留设备/后端与适用条件。
+缺证据写“未证实/暂无公开证据”，不得用论文或PR作者描述冒充源码核验、合入或平台实测。
+evidenceLevel 仅可为 full_text_sections、abstract_only、metadata_excerpt 或 mixed，忠于对应 readings.readDepth。
 无直接证据的领域创新和无人研究断言禁止出现；没有可证据支持的 taxonomy/gaps 时留空。
 每项 sourceIds 非空、不重复，只用 allowedSourceIds。修订时只用完全相同的 readings，按 review 纠正同一稿。
 不要输出 PR 列表来代替研究正文。"""
@@ -43,6 +49,8 @@ LOCAL_REPAIR_PROMPT = (
 previousDraft 保留了首稿；不重写全文、不改来源、问题、标题或其他合法段落。
 同一路径内只修改失败句，其他句子逐字保留，包括待执行验证计划。
 依据完全相同的已读摘录，纠正数值、单位、指标及完整条件；无充分证据时撤回该句结果并说明待核边界。
+必须按完整句修订，不能从逗号/分号中截出半句；同步处理同一路径中“上述数字/二者”等失去前提的指代。
+保留可独立成立的证据边界；整句撤回时用完整的缺证说明，不返回孤立“待人工复核”占位句。
 不能用待执行计划标签掩盖未经验证的结果，不得创造新事实。"""
 )
 
@@ -83,6 +91,20 @@ class Gap(StrictResult):
     sourceIds: SourceIds
 
 
+class ComparisonRow(StrictResult):
+    method: Text
+    mechanism: Text
+    implementation: Text
+    platform: Text
+    evidenceLevel: Literal["full_text_sections", "abstract_only", "metadata_excerpt", "mixed"]
+    sourceIds: SourceIds
+
+
+class ComparisonTable(StrictResult):
+    title: Text
+    rows: list[ComparisonRow] = Field(min_length=1, max_length=12)
+
+
 class ResearchBody(StrictResult):
     abstract: Text
     abstractSourceIds: SourceIds
@@ -90,6 +112,7 @@ class ResearchBody(StrictResult):
     sections: list[Section] = Field(min_length=1, max_length=8)
     taxonomy: list[Comparison] = Field(default_factory=list, max_length=5)
     gaps: list[Gap] = Field(default_factory=list, max_length=5)
+    comparisonTables: list[ComparisonTable] = Field(default_factory=list, max_length=3)
 
 
 class LocalWarning(StrictResult):
@@ -109,7 +132,7 @@ class LocalWarning(StrictResult):
     claim: str = ""
     reason: str = ""
     diagnosticCode: Literal["", "dangling_clause_isolated", "ambiguous_clause_needs_review"] = ""
-    relocationStatus: Literal["matched", "unlocated"] = "matched"
+    relocationStatus: Literal["matched", "field", "withdrawn", "unlocated"] = "matched"
 
 
 class RetainedSection(Section):
@@ -132,6 +155,7 @@ class ResearchDraft(ResearchBody):
     taxonomy: list[RetainedComparison] = Field(default_factory=list, max_length=5)
     gaps: list[RetainedGap] = Field(default_factory=list, max_length=5)
     needsReview: list[LocalWarning] = Field(default_factory=list, max_length=1024)
+    withdrawnClaims: list[LocalWarning] = Field(default_factory=list, max_length=1024)
 
 
 class TextRepair(StrictResult):
@@ -279,6 +303,8 @@ def verified_evidence_fallback(plan, readings, papers, pull_requests, pr_review=
 
 
 _METRICS = {
+    "goodput": r"\bgoodput\b|有效吞吐(?:量)?",
+    "attainment": r"\b(?:SLO|deadline|first[ -]token)\s+(?:attainment|compliance|success)\s+rate\b|(?:首(?:个)?\s*(?:token|令牌)|SLO|截止期)?达标率",
     "ttft": r"\bTTFT\b|首(?:个)?(?:token|令牌|字)时延",
     "tpot": r"\bTPOT\b|每(?:个)?(?:token|令牌)时延",
     "itl": r"\bITL\b|(?:token|令牌)间时延",
@@ -376,6 +402,7 @@ def _configuration_matches(text):
 
 
 def _numbers(text, *, measurements=False):
+    text = normalize_quantities(text)
     hardware = [
         *_HARDWARE.finditer(text),
         *(
@@ -410,6 +437,8 @@ def _metrics(text):
     # A named latency metric is more specific than the generic latency word.
     if found & {"ttft", "tpot", "itl"}:
         found.discard("latency")
+    if "goodput" in found:
+        found.discard("throughput")
     return found
 
 
@@ -474,7 +503,15 @@ def _text_spans(text, *, clauses=False):
             and re.match(r"[A-Za-z0-9_]", text[index - 1])
             and re.match(r"[A-Za-z0-9_]", text[index + 1])
         )
-        if character in (",，" if clauses else "。！？!?;；\n") or (not clauses and dot_boundary):
+        thousands = (
+            character in ",，"
+            and index > 0
+            and text[index - 1].isdecimal()
+            and re.match(r"\d{3}(?!\d)", text[index + 1 :])
+        )
+        if (character in (",，" if clauses else "。！？!?;；\n") and not thousands) or (
+            not clauses and dot_boundary
+        ):
             yield start, index, index + 1
             start = index + 1
     if start < len(text):
@@ -641,6 +678,9 @@ def _negated(text, metrics):
 
 
 def _supported_claim(claim, context, sentence):
+    original_claim, original_source = claim, sentence["text"]
+    claim, context = normalize_quantities(claim), normalize_quantities(context)
+    sentence = {key: normalize_quantities(value) for key, value in sentence.items()}
     metrics = _metrics(claim)
     if not metrics and _GAIN.search(claim) and re.search(r"baseline|基线", claim, re.I):
         metrics = {"speedup"}
@@ -685,6 +725,22 @@ def _supported_claim(claim, context, sentence):
         exact = " ".join(claim.casefold().split()) == " ".join(source.casefold().split())
         if not metrics:
             if quantities and exact:
+                return True
+            # Literal implementation sizes/counts can bind without a performance
+            # metric, but only to the same named structural fact and value order.
+            structural = _structural_counts(claim)
+            source_structural = _structural_counts(source)
+            if structural is None or source_structural is None:
+                continue  # Ambiguous counts cannot fall through to a settings exemption.
+            if _ambiguous_structural_subjects(structural) or _ambiguous_structural_subjects(
+                source_structural
+            ):
+                if not any(
+                    " ".join(original_claim.casefold().split()) == " ".join(part.casefold().split())
+                    for part, _ in _claims(original_source)
+                ):
+                    continue  # Entity sets cannot establish roles between two named subjects.
+            if structural and structural == source_structural and not _GAIN.search(claim):
                 return True
             if (
                 exact
@@ -764,7 +820,10 @@ def _requires_measurement_binding(claim, context, *, path):
         if _metrics(remaining) and _RESULT_ASSERTION.search(remaining):
             return True
         return bool(_GAIN.search(remaining) and not _PLAN_OPERATION.search(remaining))
-    return bool(_numbers(claim) or _CHINESE_QUANTITY.search(claim) or _GAIN.search(claim))
+    table_hardware = re.fullmatch(r"comparisonTables\.\d+\.title", path) and _HARDWARE.search(claim)
+    return bool(
+        _numbers(claim) or _CHINESE_QUANTITY.search(claim) or _GAIN.search(claim) or table_hardware
+    )
 
 
 def _research_bindings(candidate, readings, papers, pull_requests=(), *, allow_local=False):
@@ -773,6 +832,13 @@ def _research_bindings(candidate, readings, papers, pull_requests=(), *, allow_l
     if not body["needsReview"]:
         body.pop("needsReview")
     sources = _read_sources(readings, papers, pull_requests)
+    for table in body.get("comparisonTables", []):
+        for row in table["rows"]:
+            _binding(row["sourceIds"], sources.keys())
+            depths = {sources[source_id]["readDepth"] for source_id in row["sourceIds"]}
+            expected = next(iter(depths)) if len(depths) == 1 else "mixed"
+            if row["evidenceLevel"] != expected:
+                raise CitationError("Comparison evidence level must match the actual reading depth")
     for warning in body.get("needsReview", []):
         if warning["sourceIds"]:
             _binding(warning["sourceIds"], sources.keys())
@@ -782,6 +848,25 @@ def _research_bindings(candidate, readings, papers, pull_requests=(), *, allow_l
             (f"{kind}.{index}.", row)
             for kind in ("sections", "taxonomy", "gaps")
             for index, row in enumerate(body[kind])
+        ),
+        *(
+            (
+                f"comparisonTables.{i}.",
+                {
+                    "title": table["title"],
+                    "sourceIds": list(
+                        dict.fromkeys(
+                            source_id for row in table["rows"] for source_id in row["sourceIds"]
+                        )
+                    ),
+                },
+            )
+            for i, table in enumerate(body["comparisonTables"])
+        ),
+        *(
+            (f"comparisonTables.{i}.rows.{j}.", row)
+            for i, table in enumerate(body["comparisonTables"])
+            for j, row in enumerate(table["rows"])
         ),
     ]
     warnings = []
@@ -806,7 +891,7 @@ def _research_bindings(candidate, readings, papers, pull_requests=(), *, allow_l
             for sentence in excerpt["sentences"]
         ]
         for key, value in statement.items():
-            if key == "sourceIds":
+            if key in {"sourceIds", "evidenceLevel"}:
                 continue
             for index, text in enumerate([value] if isinstance(value, str) else value):
                 path = prefix + key + ("" if isinstance(value, str) else f".{index}")
@@ -836,16 +921,141 @@ def _research_bindings(candidate, readings, papers, pull_requests=(), *, allow_l
     return body, warnings
 
 
-def _technical_entities(text):
+def _ensure_comparison_tables(body, plan, bound):
+    # Older model outputs are still accepted. For a comparison question, use
+    # their existing findings verbatim with explicit unknown implementation
+    # and platform cells, rather than inventing an integration survey.
+    if needs_method_comparison(plan) and not body.get("comparisonTables"):
+        rows = []
+        for section in body["sections"]:
+            if _PLAN_PREFIX.search(section["paragraphs"][0]):
+                continue
+            ids = section["sourceIds"]
+            if not ids or not set(ids) <= bound.keys():
+                continue
+            rows.append(
+                {
+                    "method": section["title"],
+                    "mechanism": section["paragraphs"][0],
+                    "implementation": "未证实；暂无已核验的工程实现状态。",
+                    "platform": "暂无公开证据；硬件与后端适用条件仍需核查。",
+                    "evidenceLevel": "mixed",
+                    "sourceIds": ids,
+                }
+            )
+        if rows:
+            body["comparisonTables"] = [{"title": "方法、工程实现与适用边界对比", "rows": rows[:8]}]
+    for table in body.get("comparisonTables", []):
+        for row in table["rows"]:
+            _binding(row["sourceIds"], bound.keys())
+            depths = {bound[source_id]["readDepth"] for source_id in row["sourceIds"]}
+            expected = next(iter(depths)) if len(depths) == 1 else "mixed"
+            # Evidence depth comes from program-validated readings, never a
+            # model's self-assigned confidence or a PR's upstream merge state.
+            row["evidenceLevel"] = expected
+    return body
+
+
+_STRUCTURAL_QUALIFIERS = frozenset(
+    "python rust c++ c c# go java cute dsl cuda rocm cann gpu npu cpu hopper "
+    "h100 h20 a100 h200 a5 910a 910b 910c ascend fp32 fp16 bf16 fp8 int8 int4".split()
+)
+
+
+def _ambiguous_structural_subjects(counts):
+    return any(len(subjects) >= 2 for *_, subjects in counts)
+
+
+def _structural_counts(text):
+    """Bind each value to its local counter and complete entity qualifiers.
+
+    Multiple values need one explicit coordinator between each pair; an
+    ambiguous list is not an automatic binding, even when its entity bag agrees.
+    None marks recognized but ambiguous counters; [] means no structural quantity.
+    """
+    objects = []
+    for kind, pattern in (
+        ("rpc", r"\bRPCs?(?:\s+calls?)?\b|远程(?:过程|函数)调用"),
+        ("calls", r"\bcalls?\b|调用(?:次数|数)|次调用"),
+        ("code_lines", r"\b(?:lines?|LOC)\b|代码行|行数|(?<=\d)\s*行|行(?=\s*(?:[A-Za-z]|代码))"),
+    ):
+        for match in re.finditer(pattern, text, re.I):
+            if kind == "calls" and any(
+                start <= match.start() < end for start, end, label in objects if label == "rpc"
+            ):
+                continue
+            objects.append((*match.span(), kind))
+    numbers = _numbers(text)
+    if not numbers or not objects:
+        return []
+    boundaries = []
+    for left, right in zip(numbers, numbers[1:]):
+        separators = list(
+            re.finditer(r"\band\b|以及|并且|和|与|[;；]", text[left.end : right.start], re.I)
+        )
+        if len(separators) != 1:
+            return None
+        separator = separators[0]
+        boundaries.append((left.end + separator.start(), left.end + separator.end()))
+    windows = zip(
+        [0, *(end for _, end in boundaries)],
+        [*(start for start, _ in boundaries), len(text)],
+        strict=True,
+    )
+    signature = []
+    for number, (previous, following) in zip(numbers, windows, strict=True):
+        local_objects = [
+            (start, end, kind)
+            for start, end, kind in objects
+            if previous <= start and end <= following
+        ]
+        if len({kind for _, _, kind in local_objects}) != 1:
+            return None
+        after = [
+            (start - number.end, kind)
+            for start, end, kind in local_objects
+            if number.end <= start < following
+        ]
+        before = [
+            (number.start - end, kind)
+            for start, end, kind in local_objects
+            if previous <= end <= number.start
+        ]
+        nearest = sorted([*after, *before])
+        if (
+            not nearest
+            or len({kind for distance, kind in nearest if distance == nearest[0][0]}) != 1
+        ):
+            return None
+        entities = _technical_entities(text[previous:following], structural=True)
+        signature.append(
+            (
+                number.value,
+                number.unit,
+                nearest[0][1],
+                frozenset(entities & _STRUCTURAL_QUALIFIERS),
+                frozenset(entities - _STRUCTURAL_QUALIFIERS),
+            )
+        )
+    return signature
+
+
+def _technical_entities(text, *, structural=False):
     # Preserve identifiers/method names while excluding generic prose and digits.
-    words = re.findall(r"[A-Za-z][A-Za-z0-9_]*(?:[-.][A-Za-z0-9_]+)*", text.casefold())
+    words = re.findall(r"[A-Za-z][A-Za-z0-9_]*(?:\+\+|#)?(?:[-.][A-Za-z0-9_]+)*", text.casefold())
     generic = set(
         "the a an on at in of to is are was were and or for with by from this that "
         "it its under when while using use uses value values set mode size batch "
         "latency throughput speedup result results increases decreases reduces "
-        "improves baseline compared tokens token ms gpu npu".split()
+        "improves baseline compared tokens token ms gpu npu "
+        "implementation implementations contains contain has have had includes include including code codebase line lines loc rpc rpcs call calls "
+        "different approximately about around implemented written comprises comprise consists consist "
+        "replace replaces replaced replacing adapted adapting based ported porting compared "
+        "patch size total roughly approximately".split()
     )
-    return {word for word in words if len(word) > 2 and word not in generic}
+    if structural:
+        generic -= {"gpu", "npu"}  # Hardware classes qualify implementation counts too.
+    return {word for word in words if word not in generic}
 
 
 def _matched_numeric_source(claim, context, excerpts, numbers):
@@ -860,6 +1070,19 @@ def _matched_numeric_source(claim, context, excerpts, numbers):
             ):
                 continue
             source_entities = _technical_entities(part)
+            structural = _structural_counts(claim)
+            if structural is None:
+                continue
+            source_structural = _structural_counts(part)
+            if source_structural is None:
+                continue
+            if (
+                _ambiguous_structural_subjects(structural)
+                or _ambiguous_structural_subjects(source_structural)
+            ) and " ".join(claim.casefold().split()) != " ".join(part.casefold().split()):
+                continue
+            if structural and structural != source_structural:
+                continue
             overlap = entities & source_entities
             # Configuration names are binding even for small integers. Hardware
             # differences can instead be the very condition failure being
@@ -1026,6 +1249,13 @@ def _definite_fragment(text, *, previous="", following=""):
     if re.fullmatch(r"此外|因此|同时|然而|但是|其中|另外|相比之下", text):
         return True
     scope = re.sub(r"^(?:(?:此外|因此|同时|然而|但是|其中|另外)[，,\s]*)+", "", text)
+    if re.match(r"^(?:而不是|而非|而不应|rather than\b)", scope, re.I):
+        return True
+    if re.fullmatch(
+        r"(?:(?:另一|该|本|这)[^，,；;。]{0,12})?(?:结果段|结果|实验|作者|摘要)(?:说明|表明|显示|指出|报告)",
+        scope,
+    ):
+        return True
     if re.fullmatch(
         r"关于[^，,：:；;。]+|(?:对于|就)[^，,：:；;。]+而言|在[^，,：:；;。]+方面", scope
     ):
@@ -1503,6 +1733,8 @@ def _withdrawal_remnant(text, previous, removed, *, detached=False):
         return True
     if re.fullmatch(r"(?:另一|一)方面|同时|此外|然而|因此|相反", core):
         return True
+    if re.search(r"二者|两者", core) and (detached or not previous.strip()):
+        return True
     # Coordinated scopes and predicate tails lost their governing assertion.
     if re.match(r"^(?:针对|基于|围绕|结合).+?[，,]\s*(?:并|以及|同时)", core):
         return True
@@ -1689,7 +1921,9 @@ def _retain_draft(body, warnings):
         # Substantive prose carries no repeated inline labels. The checklist
         # holds each withdrawn claim. Empty fields need a placeholder, and
         # the abstract carries one notice for the whole retained draft.
-        marker = "待人工复核。" if not cleaned or path == "abstract" else ""
+        if not cleaned:
+            cleaned = "本段原有主张未通过已读证据核验，已撤回；具体缺项见核验清单。"
+        marker = "待人工复核。" if path == "abstract" else ""
         if cleaned and cleaned[-1] not in "。！？!?.;；" and len(cleaned) < MAX_TEXT_LENGTH:
             cleaned += "。"
         available = MAX_TEXT_LENGTH - len(cleaned)
@@ -1697,6 +1931,63 @@ def _retain_draft(body, warnings):
         _set_text(body, path, cleaned + marker)
     body["needsReview"] = diagnostics
     return body
+
+
+def _relocate_warning(body, warning):
+    """Find a unique literal target after paragraphs/sections have moved."""
+    updated = deepcopy(warning)
+    if warning.get("reasonCode") in {"citation_binding_unverified", "required_output_unverified"}:
+        return updated
+    claim = warning.get("claim", "")
+    if not claim:
+        return updated
+    try:
+        current = _get_text(body, warning["path"])
+    except (KeyError, IndexError, TypeError, ValueError):
+        current = None
+    if isinstance(current, str) and claim in current:
+        return updated
+
+    def fields(value, prefix=""):
+        if isinstance(value, str):
+            yield prefix, value
+        elif isinstance(value, list):
+            for index, item in enumerate(value):
+                yield from fields(item, f"{prefix}.{index}")
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                if key not in {
+                    "needsReview",
+                    "withdrawnClaims",
+                    "sourceIds",
+                    "abstractSourceIds",
+                    "researchQuestions",
+                    "evidenceLevel",
+                }:
+                    yield from fields(item, f"{prefix}.{key}" if prefix else key)
+
+    def same_sources(path):
+        expected = set(warning.get("sourceIds", []))
+        if not expected:
+            return True
+        if path == "abstract":
+            return expected <= set(body.get("abstractSourceIds", []))
+        parts = path.split(".")[:-1]
+        while parts:
+            parent = _get_text(body, ".".join(parts))
+            if isinstance(parent, dict) and "sourceIds" in parent:
+                return expected <= set(parent["sourceIds"])
+            parts.pop()
+        return False
+
+    matches = [path for path, text in fields(body) if claim in text and same_sources(path)]
+    if len(matches) == 1:
+        updated["path"] = matches[0]
+        updated["field"] = matches[0]
+        updated["section"] = (
+            ".".join(matches[0].split(".")[:2]) if "." in matches[0] else matches[0]
+        )
+    return updated
 
 
 def _retain_unresolved_semantic_warnings(body, previous):
@@ -1713,6 +2004,7 @@ def _retain_unresolved_semantic_warnings(body, previous):
             "semantic_fragment_unverified",
         }:
             continue
+        warning = _relocate_warning(body, warning)
         try:
             current = _get_text(body, warning["path"])
         except (KeyError, IndexError, TypeError, ValueError):
@@ -1721,11 +2013,93 @@ def _retain_unresolved_semantic_warnings(body, previous):
             continue
         claim_present = bool(warning.get("claim") and warning["claim"] in current)
         updated = deepcopy(warning)
+        # A paraphrase cannot resolve a semantic concern. Its locator now
+        # explicitly refers to the current field, not a nonexistent quote.
         updated["relocationStatus"] = (
-            "matched" if not warning.get("claim") or claim_present else "unlocated"
+            "matched" if not warning.get("claim") or claim_present else "field"
         )
         if updated not in body.setdefault("needsReview", []):
             body["needsReview"].append(updated)
+    return body
+
+
+def _cohere_and_relocate(body):
+    """Clean cross-paragraph dependents, then separate withdrawal history.
+
+    Historical failures remain auditable but are not live quote locators on a
+    revised draft. Unresolved semantic paraphrases remain field-level concerns.
+    """
+    warnings = body.setdefault("needsReview", [])
+    for section_index, section in enumerate(body.get("sections", [])):
+        previous = ""
+        withdrawn = False
+        for index, text in enumerate(section["paragraphs"]):
+            path = f"sections.{section_index}.paragraphs.{index}"
+            cleaned = []
+            for lo, hi, stop in _text_spans(text):
+                sentence = text[lo:stop]
+                dependent = _definite_fragment(sentence, previous=previous)
+                if withdrawn and re.search(r"二者|两者|\bboth\b", sentence, re.I):
+                    dependent = True
+                if dependent:
+                    warnings.append(
+                        {
+                            "path": path,
+                            "field": path,
+                            "claim": sentence,
+                            "sourceIds": section["sourceIds"],
+                            "reasonCode": "semantic_fragment_unverified",
+                            "diagnosticCode": "dangling_clause_isolated",
+                            "reason": "dependent_or_incomplete_sentence_removed",
+                        }
+                    )
+                    withdrawn = True
+                else:
+                    cleaned.append(sentence)
+                    previous += sentence
+            cleaned_text = "".join(cleaned).strip()
+            if not cleaned_text or cleaned_text == "待人工复核。":
+                cleaned_text = "本段原有主张未通过已读证据核验，已撤回；具体缺项见核验清单。"
+            section["paragraphs"][index] = cleaned_text
+            withdrawn |= any(
+                w["path"] == path and w.get("claim") not in cleaned_text
+                for w in warnings
+                if w.get("claim")
+            )
+    active, history = [], list(body.get("withdrawnClaims", []))
+    for warning in warnings:
+        warning = _relocate_warning(body, warning)
+        updated = deepcopy(warning)
+        try:
+            current = _get_text(body, warning["path"])
+        except (KeyError, IndexError, TypeError, ValueError):
+            current = ""
+        claim = warning.get("claim", "")
+        if warning["reasonCode"] in {"citation_binding_unverified", "required_output_unverified"}:
+            updated["relocationStatus"] = "field"
+            active.append(updated)
+            continue
+        present = isinstance(current, str) and (not claim or claim in current)
+        semantic = (
+            warning["reasonCode"] in {"semantic_binding_unverified", "semantic_fragment_unverified"}
+            and warning.get("diagnosticCode") != "dangling_clause_isolated"
+            or warning.get("diagnosticCode") == "ambiguous_clause_needs_review"
+        )
+        if present:
+            updated["relocationStatus"] = "matched"
+            active.append(updated)
+        elif semantic and current:
+            updated["relocationStatus"] = "field"
+            active.append(updated)
+        else:
+            updated["relocationStatus"] = "withdrawn"
+            if updated not in history:
+                history.append(updated)
+    body["needsReview"] = active
+    if history:
+        body["withdrawnClaims"] = history
+    elif not body.get("withdrawnClaims"):
+        body.pop("withdrawnClaims", None)
     return body
 
 
@@ -1884,6 +2258,8 @@ def synthesize_research(
         max_retries=1,
         retry_truncated=True,
     ).model_dump()
+    if not result.get("comparisonTables"):
+        result.pop("comparisonTables", None)
     if not payload["evidenceBoundary"]["directSources"]:
         boundary = "现有已读材料仅支持相关机制与背景分析，仍缺直接证据；暂无直接工程 PR，不能据此断言目标平台已实现或实测有效。"
         result["sections"].append(
@@ -1942,7 +2318,15 @@ def synthesize_research(
     # warnings belong to these paths; previous-version offsets are not receipts
     # about this body and must not be merged back into the active checklist.
     body = _retain_unresolved_semantic_warnings(body, previous)
+    if previous and previous.get("withdrawnClaims"):
+        body["withdrawnClaims"] = deepcopy(previous["withdrawnClaims"])
+    body = _cohere_and_relocate(body)
+    body = _ensure_comparison_tables(body, query_plan, bound)
     validate_research_bindings(body, readings, papers, pull_requests, allow_local=True)
+    if not body.get("comparisonTables"):
+        body.pop("comparisonTables", None)
+    if not body.get("needsReview") and not body.get("withdrawnClaims"):
+        body.pop("needsReview", None)
     return body
 
 
