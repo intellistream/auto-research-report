@@ -705,3 +705,183 @@ def test_private_tool_results_only_feed_private_history_not_diagnostics():
     )
     assert "PRIVATE_CANARY" in result.turns[0].tool_results[0].preview
     assert "PRIVATE_CANARY" not in str([event.to_dict() for event in result.events])
+
+
+def invoke_stage(instance, api, envelope, emit, cancellation=None):
+    cancellation = cancellation or Cancel()
+    if api == "run":
+        return instance.run(envelope, {}, emit, cancellation)
+    return instance.run_linear([envelope], {}, emit, cancellation).outcomes[-1]
+
+
+@pytest.mark.parametrize(
+    "apis",
+    [("run", "run"), ("run", "run_linear"), ("run_linear", "run"), ("run_linear", "run_linear")],
+)
+@pytest.mark.parametrize("next_fence", [2, 3])
+def test_cross_call_sequences_continue_with_same_or_higher_fence(apis, next_fence):
+    instance, events = runner(), []
+    first = invoke_stage(instance, apis[0], stage(fence=2), events.append)
+    durable_before = instance.last_durable_seq
+    assert durable_before == first.checkpoint.last_durable_seq == events[-1].seq
+    second = invoke_stage(instance, apis[1], stage("second", fence=next_fence), events.append)
+    assert second.execution_status is core.ExecutionStatus.COMPLETED
+    assert second.checkpoint.last_durable_seq == instance.last_durable_seq == events[-1].seq
+    assert second.checkpoint.owner_epoch == instance.highest_fence == next_fence
+    assert instance.last_durable_seq > durable_before
+    assert [event.seq for event in events] == list(range(1, len(events) + 1))
+    core.validate_sequence(events)
+
+
+@pytest.mark.parametrize("api", ["run", "run_linear"])
+def test_cross_call_regressed_fence_rejected_before_any_external_callback(api):
+    model, events = Scripted(settled, settled), []
+    instance = runner(model)
+    instance.run(stage(fence=2), {}, events.append, Cancel())
+    before = (len(events), len(model.requests), instance.last_durable_seq, instance.highest_fence)
+    with pytest.raises(ValueError, match="fence regressed"):
+        invoke_stage(
+            instance, api, stage("second", fence=1), lambda event: pytest.fail("stale fence event")
+        )
+    assert (
+        len(events),
+        len(model.requests),
+        instance.last_durable_seq,
+        instance.highest_fence,
+    ) == before
+    core.validate_sequence(events)
+
+
+@pytest.mark.parametrize(
+    "failure", ["cancelled", "not_sent", "emit_before_model", "emit_after_model"]
+)
+def test_cross_call_failure_cancellation_and_partial_emit_retain_every_ack(failure):
+    model = Scripted(not_sent, settled) if failure == "not_sent" else Scripted(settled, settled)
+    instance, events, cancel = runner(model), [], Cancel()
+    cancel.value = failure == "cancelled"
+
+    def emit(event):
+        # A prior ACK must already be reflected while still inside run_tool_loop.
+        assert instance.last_durable_seq == event.seq - 1
+        assert instance.highest_fence == 2
+        failing_type = {
+            "emit_before_model": "model_send_intent",
+            "emit_after_model": "model_settled",
+        }.get(failure)
+        if event.event_type == failing_type:
+            raise OSError("SYNTHETIC_EMIT_FAILURE")
+        events.append(event)
+
+    first = instance.run(stage(fence=2), {}, emit, cancel)
+    assert first.execution_status in (core.ExecutionStatus.FAILED, core.ExecutionStatus.CANCELLED)
+    assert instance.last_durable_seq == first.checkpoint.last_durable_seq == events[-1].seq
+    previous_seq = instance.last_durable_seq
+    previous_attempts = instance.budget.attempts
+    second = instance.run(stage("second", fence=3), {}, events.append, Cancel())
+    assert second.execution_status is core.ExecutionStatus.COMPLETED
+    assert instance.budget.attempts == previous_attempts + 1
+    assert instance.highest_fence == second.checkpoint.owner_epoch == 3
+    assert instance.last_durable_seq > previous_seq
+    assert [event.seq for event in events] == list(range(1, len(events) + 1))
+    core.validate_sequence(events)
+
+
+def test_cross_call_pending_debt_still_blocks_send_while_events_continue():
+    def uncertain(request):
+        request.begin_send()
+        raise TimeoutError("SYNTHETIC_UNKNOWN")
+
+    model, events = Scripted(uncertain, settled), []
+    instance = runner(model)
+    first = instance.run(stage(fence=2), {}, events.append, Cancel())
+    before = instance.last_durable_seq
+    assert first.settlement_status is core.SettlementStatus.PENDING
+    second = instance.run(stage("second", fence=3), {}, events.append, Cancel())
+    assert second.execution_status is core.ExecutionStatus.FAILED
+    assert second.settlement_status is core.SettlementStatus.PENDING
+    assert len(model.requests) == 1 and instance.budget.unknown_liability_units == 1
+    assert instance.last_durable_seq > before
+    assert instance.highest_fence == 3
+    core.validate_sequence(events)
+
+
+@pytest.mark.parametrize("field", ["last_durable_seq", "owner_epoch"])
+def test_checkpoint_older_than_runner_progress_is_rejected_before_callbacks(field):
+    model, events = Scripted(settled, settled), []
+    instance = runner(model)
+    first = instance.run(stage(fence=2), {}, events.append, Cancel())
+    stale = replace(first.checkpoint, **{field: getattr(first.checkpoint, field) - 1})
+    before = (len(model.requests), instance.last_durable_seq, instance.highest_fence)
+    with pytest.raises(ValueError, match="checkpoint .* regressed"):
+        instance.run_linear(
+            [stage(fence=5), stage("second", fence=5)],
+            {},
+            lambda event: pytest.fail("stale checkpoint event"),
+            Cancel(),
+            checkpoint=stale,
+        )
+    assert (len(model.requests), instance.last_durable_seq, instance.highest_fence) == before
+
+
+def test_checkpoint_can_advance_runner_sequence_and_fence_without_resetting_them():
+    instance, events = runner(), []
+    first = instance.run(stage(fence=2), {}, events.append, Cancel())
+    advanced = replace(
+        first.checkpoint, last_durable_seq=instance.last_durable_seq + 10, owner_epoch=5
+    )
+    prior_count = len(events)
+    result = instance.run_linear(
+        [stage(fence=5), stage("second", fence=5)],
+        {},
+        events.append,
+        Cancel(),
+        checkpoint=advanced,
+    )
+    assert events[prior_count].seq == advanced.last_durable_seq + 1
+    assert result.checkpoint.last_durable_seq == instance.last_durable_seq
+    assert result.checkpoint.owner_epoch == instance.highest_fence == 5
+    assert result.checkpoint.completed_steps == ("first", "second")
+    core.validate_sequence(events)
+    with pytest.raises(ValueError, match="fence regressed"):
+        instance.run(
+            stage("third", fence=4), {}, lambda event: pytest.fail("stale fence"), Cancel()
+        )
+
+
+def test_all_skipped_readonly_stages_retain_advanced_owner_fence():
+    instance, events = runner(), []
+    first = instance.run(stage(fence=2), {}, events.append, Cancel())
+    result = instance.run_linear(
+        [stage(fence=6)],
+        {},
+        lambda event: pytest.fail("skipped event"),
+        Cancel(),
+        checkpoint=first.checkpoint,
+    )
+    assert result.events == ()
+    assert result.checkpoint.owner_epoch == instance.highest_fence == 6
+    assert result.checkpoint.last_durable_seq == instance.last_durable_seq == events[-1].seq
+    with pytest.raises(ValueError, match="fence regressed"):
+        instance.run(
+            stage("second", fence=5), {}, lambda event: pytest.fail("stale fence"), Cancel()
+        )
+
+
+def test_failed_first_emit_keeps_accepted_fence_without_inventing_durable_seq():
+    model, events = Scripted(settled), []
+    instance = runner(model)
+
+    def fail_emit(event):
+        raise OSError("SYNTHETIC_NO_ACK")
+
+    failed = instance.run(stage(fence=2), {}, fail_emit, Cancel())
+    assert failed.execution_status is core.ExecutionStatus.FAILED
+    assert instance.last_durable_seq == failed.checkpoint.last_durable_seq == 0
+    assert instance.highest_fence == failed.checkpoint.owner_epoch == 2
+    assert len(model.requests) == 0
+    with pytest.raises(ValueError, match="fence regressed"):
+        instance.run(stage("second", fence=1), {}, events.append, Cancel())
+    resumed = instance.run(stage("second", fence=2), {}, events.append, Cancel())
+    assert resumed.execution_status is core.ExecutionStatus.COMPLETED
+    assert events[0].seq == 1 and len(model.requests) == 1
+    core.validate_sequence(events)

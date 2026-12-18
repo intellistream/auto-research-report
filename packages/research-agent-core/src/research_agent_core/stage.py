@@ -12,7 +12,7 @@ import hashlib
 import json
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from .contracts import (
@@ -91,6 +91,16 @@ class PythonStageRunner:
         self._read_only, self._max_stages = frozenset(read_only_stages), max_stages
         self._active = False
         self._bound_run = None
+        self._last_durable_seq = 0
+        self._highest_fence = 0
+
+    @property
+    def last_durable_seq(self) -> int:
+        return self._last_durable_seq
+
+    @property
+    def highest_fence(self) -> int:
+        return self._highest_fence
 
     def run(
         self,
@@ -118,7 +128,20 @@ class PythonStageRunner:
         _require(run.backend is RunnerBackend.PYTHON_DIRECT, "Python runner requires python_direct")
         ids = tuple(stage.stage_id for stage in stages)
         _require(len(set(ids)) == len(ids), "duplicate stage id")
-        previous_fence = 0
+        completed: tuple[str, ...] = ()
+        revision, seq = 0, self._last_durable_seq
+        previous_fence = self._highest_fence
+        if checkpoint is not None:
+            validate_resume(checkpoint, run)
+            _require(
+                checkpoint.last_durable_seq >= self._last_durable_seq,
+                "checkpoint durable sequence regressed",
+            )
+            _require(
+                checkpoint.owner_epoch >= self._highest_fence, "checkpoint owner epoch regressed"
+            )
+            seq = max(seq, checkpoint.last_durable_seq)
+            previous_fence = max(previous_fence, checkpoint.owner_epoch)
         for stage in stages:
             validate_run_continuation(run, stage.run)
             _machine_id(stage.stage_id, "stage_id")
@@ -126,10 +149,7 @@ class PythonStageRunner:
             previous_fence = stage.fence
             _require(set(stage.capability_names) <= self._specs.keys(), "unknown capability spec")
             _require(set(stage.capability_names) <= capabilities.keys(), "missing capability")
-        completed: tuple[str, ...] = ()
-        revision, seq = 0, 0
         if checkpoint is not None:
-            validate_resume(checkpoint, run)
             _require(stages[0].fence >= checkpoint.owner_epoch, "resume owner epoch regressed")
             _require(
                 checkpoint.completed_steps == ids[: len(checkpoint.completed_steps)],
@@ -149,7 +169,7 @@ class PythonStageRunner:
                 "resume requires authoritative step counters",
             )
             completed = checkpoint.completed_steps
-            revision, seq = checkpoint.artifact_revision, checkpoint.last_durable_seq
+            revision = checkpoint.artifact_revision
         # Validate all checkpoint metadata before the first callback or external action.
         saved = Checkpoint(
             contract_version=CONTRACT_VERSION,
@@ -167,9 +187,24 @@ class PythonStageRunner:
         outcomes, events, loops = [], [], []
         self._active = True
         self._bound_run = run
+        self._last_durable_seq = seq
+        if checkpoint is not None:
+            self._highest_fence = max(self._highest_fence, checkpoint.owner_epoch)
+
+        def durable_emit(event: RunEvent) -> None:
+            _require(event.seq > self._last_durable_seq, "event durable sequence regressed")
+            _require(event.fence >= self._highest_fence, "event fence regressed")
+            # The host's successful return is the durable ACK. Retain each ACK
+            # immediately, even if a later event or callback fails or is cancelled.
+            emit(event)
+            self._last_durable_seq = event.seq
+            self._highest_fence = max(self._highest_fence, event.fence)
+
         try:
             for stage in stages:
+                self._highest_fence = max(self._highest_fence, stage.fence)
                 if stage.stage_id in completed:
+                    saved = replace(saved, owner_epoch=self._highest_fence)
                     outcomes.append(
                         StageOutcome(
                             run_id=run.run_id,
@@ -195,7 +230,7 @@ class PythonStageRunner:
                     execute_tool=execute,
                     run_verifier=self._verifier,
                     is_cancelled=cancellation.is_cancelled,
-                    emit_event=emit,
+                    emit_event=durable_emit,
                     clock=self._clock,
                     route=self._route,
                     fallback_route=self._fallback,
@@ -211,8 +246,7 @@ class PythonStageRunner:
                 loops.append(result)
                 events.extend(result.events)
                 validate_sequence(events)
-                if result.events:
-                    seq = result.events[-1].seq
+                seq = self._last_durable_seq
                 if result.execution_status is ExecutionStatus.COMPLETED:
                     completed += (stage.stage_id,)
                     revision += 1
