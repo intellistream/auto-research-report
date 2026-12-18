@@ -232,7 +232,7 @@ def test_cross_metric_body_is_rejected_before_a_model_approval_can_release_it(mo
     assert report["review"]["status"] != "approved"
     assert "Latency improved by 50%" not in report["abstract"]
     assert any(kind == "research_review" for kind, _ in calls)
-    assert report["quality"]["bodyProduced"] and report["needsReview"]
+    assert report["quality"]["bodyProduced"] and report["withdrawnClaims"]
     assert "待人工复核" in report["abstract"]
 
 

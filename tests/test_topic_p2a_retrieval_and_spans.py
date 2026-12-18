@@ -468,7 +468,8 @@ def test_unrepairable_batch_stops_after_one_single_source_retry(monkeypatch):
 
     monkeypatch.setattr(reader, "run_structured", broken)
     records = reader.read_evidence([paper()], [], {}, object(), Deadline())
-    assert len(calls) == 2 and calls[0].stage is calls[1].stage
+    assert len(calls) == 2 and calls[1].stage is calls[0]
+    assert calls[1].stage.stage is calls[0].stage
     assert calls[0].max_seconds > 35 and calls[0].max_tokens > 18000
     assert records[0]["readStatus"] == "failed"
 
@@ -658,7 +659,11 @@ def test_reading_and_each_repair_preserve_downstream_calls(monkeypatch, remainin
     assert reader.validate_excerpt_bindings(records, papers) == records
     assert all(sum(source["id"] in ids for ids in calls) <= 2 for source in papers)
     if budgets:
-        assert all(budget.stage is budgets[0].stage for budget in budgets)
+        assert all(
+            budget.stage is budgets[0].stage
+            or getattr(budget.stage, "stage", None) is budgets[0].stage
+            for budget in budgets
+        )
         assert budgets[0].stage.max_tokens == 320000 and budgets[0].max_seconds <= 120
 
 

@@ -8,12 +8,19 @@ from typing import Literal
 import httpx
 from pydantic import Field, ValidationError, field_validator
 
-from sage_vllm_daily.agents.harness import Budget, BudgetExceeded, HarnessError, run_structured
+from sage_vllm_daily.agents.harness import (
+    Budget,
+    BudgetExceeded,
+    HarnessError,
+    ModelTransportError,
+    run_structured,
+)
 from sage_vllm_daily.agents.tools import untrusted_source
 
 from .model_budget import READING_STAGE_TOKENS
 from .paper_fulltext import acquire_paper_fulltext
 from .paper_scope import paper_scope_rejection
+from .query_plan import needs_method_comparison, protected_background
 from .verification import CitationError, ResearchDeadline, StrictResult
 
 READING_PROMPT = """有限证据阅读。按 queryPlan 判断每个来源的直接、相关或背景作用。
@@ -456,8 +463,19 @@ def _select_sources(papers, pull_requests, plan, decisions, *, paper_limit=6, pr
             pool.remove(best)
         return chosen
 
+    eligible = [row for row in papers if not paper_scope_rejection(row, plan)]
+    baseline = (
+        protected_background(eligible, plan)[:1]
+        if needs_method_comparison(plan) and paper_limit
+        else []
+    )
+    baseline_ids = {row.get("workId") or row["id"] for row in baseline}
     return [
-        *choose([row for row in papers if not paper_scope_rejection(row, plan)], paper_limit),
+        *choose(
+            [row for row in eligible if (row.get("workId") or row["id"]) not in baseline_ids],
+            paper_limit - len(baseline),
+        ),
+        *baseline,
         *choose(
             [
                 row
@@ -493,7 +511,16 @@ def read_evidence(
     # relevance order within each depth, and still retain abstracts if scarce.
     if len(paper_pool) > 6:
         paper_pool.sort(key=lambda row: bool(row.get("fullText")), reverse=True)
-    selected = [*paper_pool[:6], *(row for row in pool if row.get("repository"))]
+    baseline = (
+        protected_background(paper_pool, query_plan)[:1]
+        if needs_method_comparison(query_plan)
+        else []
+    )
+    baseline_ids = {row["id"] for row in baseline}
+    paper_selected = [row for row in paper_pool if row["id"] not in baseline_ids][
+        : 6 - len(baseline)
+    ] + baseline
+    selected = [*paper_selected, *(row for row in pool if row.get("repository"))]
     records = [
         {
             "sourceId": row["id"],
@@ -548,6 +575,10 @@ def read_evidence(
                 max_retries=0,
             ).model_dump()["readings"]
         except (HarnessError, httpx.HTTPError, ValueError, ResearchDeadline) as error:
+            if isinstance(error, ModelTransportError) and not error.retry_safe:
+                # Unknown usage remains reserved locally as well as in the site
+                # wallet. Never retry or release it just because no tokens arrived.
+                budget.add_tokens(max(0, budget.max_tokens - budget.tokens))
             # Repair only protocol/JSON failures. Network, cancellation and budget
             # errors must not cause blind repeat charges. Reuse the stage budget.
             repairable = (
@@ -571,7 +602,7 @@ def read_evidence(
                     # source's sole repair. Peers keep their own token allowance.
                     share = budget.max_tokens // len(batch) - budget.tokens // len(batch)
                     if share > READING_OUTPUT_RESERVE:
-                        read_batch([source], _ReadingBudget(budget.stage, share), repair=True)
+                        read_batch([source], _ReadingBudget(budget, share), repair=True)
                     else:
                         _fail_reading(by_record[source["id"]], "evidence_reading_budget_exhausted")
                 return
@@ -624,7 +655,64 @@ def read_evidence(
         tokens = max(READING_STAGE_TOKENS, policy.reading.stage_tokens if policy else 0)
         budget = deadline.budget("topic-evidence-reading", 180 if policy else 120, tokens)
         budget.preserve_completed = True
-        batches = list(_reading_batches(selected, query_plan, catalogs))
+        pr_sources = [row for row in selected if row.get("repository")]
+        paper_batches = list(
+            _reading_batches(
+                [*baseline, *(row for row in paper_selected if row["id"] not in baseline_ids)],
+                query_plan,
+                catalogs,
+            )
+        )
+        pr_batches = [[row] for row in pr_sources]
+        pr_estimates = [
+            _estimated_reading_tokens(batch, query_plan, catalogs) for batch in pr_batches
+        ]
+        # Engineering sources go first in single-source calls. Each owns a
+        # bounded share, so two failed PRs cannot consume the next PR's allowance.
+        # No total tokens/calls/deadline are increased; papers use the remainder.
+        compact = (
+            len(selected) <= 3
+            and len(list(_reading_batches(selected, query_plan, catalogs))) == 1
+            or remaining is not None
+            and remaining < reserved + len(pr_batches) + len(paper_batches)
+        )
+        pr_reserve = tokens // 2 if pr_sources and not compact else 0
+        pr_pool = _ReadingBudget(budget, pr_reserve) if pr_reserve else None
+        for index, (batch, estimate) in enumerate(
+            zip(pr_batches if pr_pool else [], pr_estimates if pr_pool else [], strict=True)
+        ):
+            try:
+                share = min(
+                    pr_pool.max_tokens - pr_pool.tokens, pr_reserve * estimate // sum(pr_estimates)
+                )
+                child = _ReadingBudget(pr_pool, share)
+                child.max_seconds = min(
+                    child.max_seconds,
+                    budget.remaining_seconds / (len(pr_batches) - index + len(paper_batches)),
+                )
+                read_batch(batch, child)
+            except BudgetExceeded:
+                _fail_reading(by_record[batch[0]["id"]], "reading_stage_budget_exhausted")
+        if compact and len(selected) > 3 and pr_sources:
+            # When calls themselves are scarce, batch both evidence classes;
+            # even a single available send can read a baseline and an implementation.
+            compact_sources = []
+            prioritized_papers = [
+                *baseline,
+                *(row for row in paper_selected if row["id"] not in baseline_ids),
+            ]
+            for index in range(max(len(prioritized_papers), len(pr_sources))):
+                if index < len(prioritized_papers):
+                    compact_sources.append(prioritized_papers[index])
+                if index < len(pr_sources):
+                    compact_sources.append(pr_sources[index])
+        else:
+            compact_sources = selected
+        batches = (
+            list(_reading_batches(compact_sources, query_plan, catalogs))
+            if compact
+            else paper_batches
+        )
         estimates = [_estimated_reading_tokens(batch, query_plan, catalogs) for batch in batches]
         for batch, estimate in zip(batches, estimates, strict=True):
             # Full-text papers need more context than short PR descriptions.
@@ -635,7 +723,11 @@ def read_evidence(
                 budget.max_tokens - budget.tokens,
                 max(estimate, tokens * estimate // sum(estimates)),
             )
-            read_batch(batch, _ReadingBudget(budget, share))
+            try:
+                read_batch(batch, _ReadingBudget(budget, share))
+            except BudgetExceeded:
+                for source in batch:
+                    _fail_reading(by_record[source["id"]], "reading_stage_budget_exhausted")
         # A model may select only an abstract even after successful download.
         # Try at most the four remaining candidates, sharing the same stage
         # clock, tokens and downstream-attempt reservation as initial batches.

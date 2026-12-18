@@ -216,7 +216,8 @@ def test_english_pos_ambiguity_receipts_remain_open_after_a_paraphrase(text):
     revised["abstract"] = "The meaning still needs independent review."
     revised = synthesis._retain_unresolved_semantic_warnings(revised, body)
     receipts = fix6.receipts(revised, text)
-    assert len(receipts) == 1 and receipts[0]["relocationStatus"] == "unlocated"
+    assert len(receipts) == 1 and receipts[0]["relocationStatus"] == "matched"
+    assert text in synthesis._get_text(revised, receipts[0]["path"])
     assert receipts[0]["diagnosticCode"] == "ambiguous_clause_needs_review"
 
 

@@ -336,7 +336,7 @@ def test_newline_neither_resurrects_deleted_context_nor_leaves_an_empty_whitespa
     )
     assert body["abstract"] == "机制保持不变。待人工复核。"
     blank = synthesis._retain_draft({"abstract": unsafe + separator}, [warning])
-    assert blank["abstract"] == "待人工复核。"
+    assert "已撤回" in blank["abstract"] and blank["abstract"] != "待人工复核。"
 
 
 @pytest.mark.parametrize("path", ["abstract", "sections.0.paragraphs.0", "gaps.0.observation"])
@@ -400,10 +400,17 @@ def test_revision_retains_only_current_unresolved_non_numeric_semantic_warnings(
             previous=previous,
         )
     # A rewritten claim is not a new independent semantic resolution.
-    unresolved = state.startswith("unresolved") or state in {"replaced_claim", "withdrawn_fragment"}
+    unresolved = state.startswith("unresolved") or state in {
+        "replaced_claim",
+        "withdrawn_fragment",
+        "removed_path",
+    }
     assert bool(body.get("needsReview")) is unresolved
     if unresolved:
         assert body["needsReview"][0]["claim"] == previous["needsReview"][0]["claim"]
+        if state == "removed_path":
+            assert body["needsReview"][0]["path"] == path
+            assert body["needsReview"][0]["relocationStatus"] == "matched"
         assert synthesis.validate_research_bindings(
             body, [fixture.reading(paper)], [paper], allow_local=True
         )

@@ -145,6 +145,13 @@ def reader_diagnostic_sections(report):
         )
         for warning in report.get("needsReview", [])
     )
+    rows.extend(
+        (
+            "已撤回（保留修订记录）：" + warning.get("path", "") + " · " + warning.get("claim", ""),
+            [],
+        )
+        for warning in report.get("withdrawnClaims", [])
+    )
     if rows:
         yield "核验诊断附录", rows
 
@@ -173,6 +180,27 @@ def reader_research_sections(report):
                     ids = item.get("sourceIds", []) if key == "tradeoff" else []
                     rows.append((f"{label}：{item[key]}", ids))
         yield "方法分类", rows
+
+
+COMPARISON_HEADERS = ("方法/路线", "核心机制", "工程实现状态", "硬件/平台条件", "证据等级", "来源")
+COMPARISON_FIELDS = ("method", "mechanism", "implementation", "platform", "evidenceLevel")
+EVIDENCE_DEPTH_LABELS = {
+    "full_text_sections": "全文核心章节（未复现）",
+    "abstract_only": "仅摘要",
+    "metadata_excerpt": "PR 作者描述（未核验 diff）",
+    "mixed": "混合来源（见阅读范围）",
+}
+
+
+def reader_comparison_tables(report):
+    for table in report.get("comparisonTables", []):
+        rows = []
+        for row in table.get("rows", []):
+            cells = [str(row.get(key, "未证实")) for key in COMPARISON_FIELDS]
+            cells[-1] = EVIDENCE_DEPTH_LABELS.get(cells[-1], cells[-1])
+            rows.append((cells, row.get("sourceIds", [])))
+        if rows:
+            yield table.get("title", "方法与工程边界对比"), rows
 
 
 def reader_appendix_sections(report):
@@ -550,6 +578,8 @@ dd{margin:.15rem 0 .8rem}
 .paper,.gap,.pr-candidate{margin:1.25rem 0}
 .pr-inventory{margin:1.25rem 0}
 .pr-inventory summary{cursor:pointer;font-weight:650;color:#304e40}
+.comparison-scroll{overflow-x:auto;margin:1rem 0}.comparison{border-collapse:collapse;width:100%;min-width:650px;table-layout:fixed}
+.comparison th,.comparison td{border:1px solid #c5d8cb;padding:.5rem;vertical-align:top;overflow-wrap:anywhere}.comparison th{background:#edf4ef}
 @media(max-width:600px){body{margin:1.25rem auto}h2{font-size:1.2rem}.pr-entry{padding-left:.75rem}}
 @page{size:A4;margin:20mm}
 @media print{body{max-width:none;margin:0;padding:0;font-size:10pt}nav{display:none}h2,h3,dt{break-after:avoid}a{color:inherit}.pr-entry{border-left:0;padding-left:0}}
@@ -584,6 +614,17 @@ dd{margin:.15rem 0 .8rem}
         for text, ids in rows:
             chunks.extend([p(text), evidence_links(ids)])
         chunks.append("</section>")
+    for heading, rows in reader_comparison_tables(report):
+        chunks.append(
+            f'<section><h2>{escape(heading)}</h2><div class="comparison-scroll"><table class="comparison"><thead><tr>'
+        )
+        chunks.extend(f'<th scope="col">{escape(label)}</th>' for label in COMPARISON_HEADERS)
+        chunks.append("</tr></thead><tbody>")
+        for cells, ids in rows:
+            chunks.append("<tr>")
+            chunks.extend(f"<td>{escape(cell)}</td>" for cell in cells)
+            chunks.append("<td>" + evidence_links(ids) + "</td></tr>")
+        chunks.append("</tbody></table></div></section>")
     chunks.append('<section id="pull-requests"><h2>PR 进展</h2>')
     entries = reader_pr_entries(report)
     groups = reader_pr_groups(report)

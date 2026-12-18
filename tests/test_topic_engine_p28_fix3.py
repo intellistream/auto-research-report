@@ -171,8 +171,13 @@ def test_semantic_concerns_survive_paraphrase_with_stable_identifiers(path, clai
     result = synthesis._retain_unresolved_semantic_warnings(current, previous)
     assert len(result["needsReview"]) == 1
     carried = result["needsReview"][0]
-    assert all(carried[key] == value for key, value in warning.items())
-    assert carried["relocationStatus"] == ("unlocated" if claim else "matched")
+    assert all(
+        carried[key] == value
+        for key, value in warning.items()
+        if key not in {"path", "field", "section"}
+    )
+    present = claim in synthesis._get_text(result, carried["path"])
+    assert carried["relocationStatus"] == ("matched" if not claim or present else "field")
     assert synthesis._retain_unresolved_semantic_warnings(result, previous) == result
     assert previous["needsReview"] == [warning]
 
@@ -206,9 +211,7 @@ def test_revised_draft_cannot_close_semantic_concern_without_independent_resolut
     assert body["abstract"] == text
     warning = body["needsReview"][0]
     assert all(warning[key] == value for key, value in semantic_warning().items())
-    assert warning["relocationStatus"] == (
-        "matched" if text == previous["abstract"] else "unlocated"
-    )
+    assert warning["relocationStatus"] == ("matched" if text == previous["abstract"] else "field")
     assert synthesis.validate_research_bindings(
         body, [fixture.reading(paper)], [paper], allow_local=True
     )

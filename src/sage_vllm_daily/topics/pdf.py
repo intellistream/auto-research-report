@@ -5,9 +5,11 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 from sage_vllm_daily.topics.reports import (
+    COMPARISON_HEADERS,
     _beijing_day,
     query_gap_notice,
     reader_appendix_sections,
+    reader_comparison_tables,
     reader_diagnostic_sections,
     reader_excerpt,
     reader_gap_label,
@@ -32,7 +34,7 @@ def render_pdf(report, path, font_path=None):
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
-    from reportlab.platypus import HRFlowable, Paragraph, SimpleDocTemplate
+    from reportlab.platypus import HRFlowable, Paragraph, SimpleDocTemplate, Table, TableStyle
 
     font_path = font_path or os.environ.get("TOPIC_PDF_FONT")
     if not font_path:
@@ -150,6 +152,32 @@ def render_pdf(report, path, font_path=None):
             links = evidence_links(ids)
             if links is not None:
                 story.append(links)
+    table_style = ParagraphStyle(
+        "ComparisonCell", parent=body, fontSize=7, leading=11, spaceAfter=0
+    )
+    for heading, rows in reader_comparison_tables(report):
+        story.append(p(heading, "heading"))
+        data = [[Paragraph(escape(label), table_style) for label in COMPARISON_HEADERS]]
+        for cells, ids in rows:
+            data.append(
+                [Paragraph(escape(cell).replace("\n", "<br/>"), table_style) for cell in cells]
+                + [evidence_links(ids) or p("暂无来源", "meta")]
+            )
+        table = Table(
+            data, colWidths=[60, 112, 80, 80, 68, 79], repeatRows=1, splitByRow=1, splitInRow=1
+        )
+        table.setStyle(
+            TableStyle(
+                [
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#c5d8cb")),
+                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#edf4ef")),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 4),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+                ]
+            )
+        )
+        story.append(table)
     story.append(p("PR 进展", "heading"))
     entries = reader_pr_entries(report)
     groups = reader_pr_groups(report)

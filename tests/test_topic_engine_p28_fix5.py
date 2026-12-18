@@ -236,7 +236,7 @@ def test_new_receipts_survive_strict_draft_validation_and_revision():
         for row in carried["needsReview"]
         if row.get("diagnosticCode") == "ambiguous_clause_needs_review"
     )
-    assert receipt["claim"] == text and receipt["relocationStatus"] == "unlocated"
+    assert receipt["claim"] == text and receipt["relocationStatus"] == "field"
 
 
 def test_syntax_completeness_does_not_resurrect_a_rejected_numeric_result():

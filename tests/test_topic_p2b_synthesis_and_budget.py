@@ -159,14 +159,16 @@ def test_local_repair_keeps_all_valid_prose_and_marks_unresolved_claim(repair):
         assert actual["paragraphs"][0] == original["paragraphs"][0]
         assert actual["sourceIds"] == original["sourceIds"]
     assert "80%" not in json.dumps(
-        {k: v for k, v in result.items() if k != "needsReview"}, ensure_ascii=False
+        {k: v for k, v in result.items() if k not in {"needsReview", "withdrawnClaims"}},
+        ensure_ascii=False,
     )
     if repair == "fixed":
         assert not result.get("needsReview")
     else:
-        assert result["needsReview"][0]["path"] == "sections.1.paragraphs.1"
-        assert "80%" in result["needsReview"][0]["claim"]
-        assert "待人工复核" in result["sections"][1]["paragraphs"][1]
+        assert result["withdrawnClaims"][0]["path"] == "sections.1.paragraphs.1"
+        assert "80%" in result["withdrawnClaims"][0]["claim"]
+        assert result["withdrawnClaims"][0]["relocationStatus"] == "withdrawn"
+        assert "已撤回" in result["sections"][1]["paragraphs"][1]
     assert synthesis.validate_research_bindings(result, [reading(paper)], [paper])
 
 
@@ -413,8 +415,8 @@ def test_local_patch_consumes_remaining_synthesis_budget_and_preserves_draft():
         assert counted.attempts[-1]["status"] == "complete"
         assert not counted.blocked
     assert len(calls) == 2 and len(result["sections"]) == 3
-    assert result["needsReview"] and "80%" not in json.dumps(result["sections"])
-    assert "80%" in result["needsReview"][0]["claim"]
+    assert result["withdrawnClaims"] and "80%" not in json.dumps(result["sections"])
+    assert "80%" in result["withdrawnClaims"][0]["claim"]
 
 
 def test_full_query_keeps_valid_body_and_cannot_auto_approve_pending_claim(monkeypatch):
@@ -459,7 +461,7 @@ def test_full_query_keeps_valid_body_and_cannot_auto_approve_pending_claim(monke
     )
     assert report["abstract"] and len(report["sections"]) == 3
     assert "80%" not in json.dumps(report["sections"])
-    assert report["needsReview"] and report["quality"]["bodyProduced"]
+    assert report["withdrawnClaims"] and report["quality"]["bodyProduced"]
     assert report["quality"]["status"] == "limited"
     assert "local_claims_need_review" in report["quality"]["reasonCodes"]
     assert report["review"]["status"] == "needs_revision"
@@ -534,7 +536,7 @@ def test_local_notice_cannot_overflow_and_discard_a_full_length_paragraph():
     assert paragraph.startswith(prefix) and "80%" not in paragraph
     assert len(paragraph) <= synthesis.MAX_TEXT_LENGTH
     assert "待人工复核" not in paragraph  # The checklist carries the withdrawn result.
-    assert result["needsReview"] and len(result["sections"]) == 3
+    assert result["withdrawnClaims"] and len(result["sections"]) == 3
 
 
 @pytest.mark.parametrize(
@@ -796,8 +798,10 @@ def test_fix2_local_patch_preserves_untouched_sentences_and_required_plan(patch)
     assert len(calls) == 2
     assert result["sections"][1]["paragraphs"][0].startswith(good)
     assert result["researchQuestions"] == [row["text"] for row in plan["questions"]]
-    assert "80%" not in json.dumps({k: v for k, v in result.items() if k != "needsReview"})
-    assert bool(result.get("needsReview")) is (patch != "faithful")
+    assert "80%" not in json.dumps(
+        {k: v for k, v in result.items() if k not in {"needsReview", "withdrawnClaims"}}
+    )
+    assert bool(result.get("withdrawnClaims")) is (patch != "faithful")
 
 
 @pytest.mark.parametrize(

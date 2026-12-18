@@ -252,7 +252,8 @@ def test_review_receipts_remain_pending_through_paraphrase(text):
     carried = synthesis._retain_unresolved_semantic_warnings(revised, body)
     receipt = receipts(carried, text)
     assert len(receipt) == 1
-    assert receipt[0]["relocationStatus"] == "unlocated"
+    assert receipt[0]["relocationStatus"] == "matched"
+    assert text in synthesis._get_text(carried, receipt[0]["path"])
     assert receipt[0]["diagnosticCode"] == "ambiguous_clause_needs_review"
 
 
