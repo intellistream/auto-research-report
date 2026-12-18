@@ -191,6 +191,8 @@ def run_pipeline(
     defer_reader_rework: bool = False,
     daily_report_generator=None,
     daily_report_font_files=None,
+    repair_mode="off",
+    repair_options=None,
     writing_client=None,
     writing_limits=None,
     screen_performance=False,
@@ -251,6 +253,14 @@ def run_pipeline(
             )[0]
 
         paper_selection_checkpoint = check_selection()
+    if repair_mode not in ("off", "shadow", "candidate"):
+        raise ValueError("repair_mode must be off, shadow or candidate")
+    if repair_mode != "off":
+        from sage_vllm_daily.orchestration.daily_report import _validate_repair_configuration
+
+        _validate_repair_configuration(repair_mode, repair_options)
+    if repair_mode != "off" and not daily_report:
+        raise ValueError("editorial repair requires daily_report")
     if paper_high_value_screen and (not daily_report or synthetic or snapshot_path is not None):
         raise ValueError("Paper high-value screening requires a production collection daily report")
     if shortlist_high_value and screen_input_policy != POLICY_V2:
@@ -701,6 +711,11 @@ def run_pipeline(
                         (destination / "writing-audit.json").read_text(encoding="utf-8")
                     ),
                     direct_reader_writing=direct_reader_writing,
+                    **(
+                        {"repair_mode": repair_mode, "repair_options": repair_options}
+                        if repair_mode != "off"
+                        else {}
+                    ),
                     analysis_failures=analysis_failures,
                     source_collection_path=collection_path,
                     reader_checkpoint=reader_checkpoint,
