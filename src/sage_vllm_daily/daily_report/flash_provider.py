@@ -4,6 +4,7 @@ import os
 import re
 import time
 from dataclasses import dataclass, field, replace
+from html import unescape
 from threading import BoundedSemaphore
 from urllib.parse import urlsplit
 
@@ -11,6 +12,10 @@ from sage_vllm_daily.config import BACKENDS, OPENCODE_GO_MODEL, ModelConfig
 
 GENNOVA_BASE_URL = "https://coder-9470.sage.org.ai/gennova-token/v1"
 GENNOVA_MODEL = "DeepSeek-V4.1-Flash-1214-W8A8"
+CLOUDFLARE_GATEWAY_STATUSES = frozenset({502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 530})
+CLOUDFLARE_GATEWAY_REASONS = frozenset(
+    f"cloudflare_gateway_{code}" for code in CLOUDFLARE_GATEWAY_STATUSES
+)
 # Shared across all daily clients in this process, not one semaphore per card.
 _PROJECT_SLOTS = BoundedSemaphore(2)
 
@@ -84,10 +89,67 @@ class Gennova9470Config:
         )
 
 
+def _cloudflare_gateway_reason(response):
+    """A bounded exception for our owned primary; its consumption stays unknown."""
+    code = response.status_code
+    if code not in CLOUDFLARE_GATEWAY_STATUSES:
+        return None
+    if not re.search(
+        r"(?:^|[\s,;/])cloudflare(?:$|[\s,;/-])", response.headers.get("server", ""), re.I
+    ):
+        return None
+    if response.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "text/html":
+        return None
+    try:
+        text = unescape(response.content.decode("utf-8")).strip()
+    except UnicodeError:
+        return None
+    if not re.fullmatch(r"(?:<!doctype html>\s*)?<html\b[^>]*>.*</html>", text, re.I | re.S):
+        return None
+    # Inspect decoded HTML too: entity-encoded or escaped model keys must not
+    # turn an ambiguous generated response into a gateway refusal.
+    normalized = (
+        re.sub(r"\\u([0-9a-f]{4})", lambda match: chr(int(match[1], 16)), text, flags=re.I)
+        .replace('\\"', '"')
+        .replace("\\'", "'")
+    )
+    if re.search(
+        r"""["'](?:choices|usage|output|output_text|reasoning_content|tool_calls|"""
+        r"""content|delta|finish_reason|prompt_tokens|completion_tokens|total_tokens|"""
+        r"""input_tokens|output_tokens)["']|\bdata\s*:""",
+        normalized,
+        re.I,
+    ):
+        return None
+    visible = " ".join(re.sub(r"<[^>]*>", " ", text).split())
+    error_words = (
+        r"\b(?:Host Error|Bad gateway|Service (?:Temporarily )?Unavailable|Gateway (?:time-out|timeout)|"
+        r"Origin is unreachable|Web server is down|Connection timed out|"
+        r"Cloudflare Tunnel error|A timeout occurred|SSL handshake failed|"
+        r"Invalid SSL certificate|Web server is returning an unknown error)\b"
+    )
+    if not re.search(r"\bcloudflare\b", visible, re.I) or not re.search(error_words, visible, re.I):
+        return None
+    title = re.search(r"<title>\s*(.*?)\s*</title>", text, re.I | re.S)
+    branded_title = title is not None and (
+        re.search(rf"\|\s*{code}\s*:", title[1], re.I)
+        or (re.search(r"\bCloudflare\b", title[1], re.I) and re.search(error_words, title[1], re.I))
+    )
+    host_diagnostic = re.search(r"Cloudflare\s+Working", visible, re.I) and re.search(
+        r"Host\s+Error", visible, re.I
+    )
+    if not branded_title and not host_diagnostic:
+        return None
+    return f"cloudflare_gateway_{code}"
+
+
 def rejection_reason(response):
     """Unknown bodies are not evidence of an unconsumed request."""
     from sage_vllm_daily.agents.harness import _json
 
+    cloudflare_reason = _cloudflare_gateway_reason(response)
+    if cloudflare_reason is not None:
+        return cloudflare_reason
     code = response.status_code
     gateway_messages = {
         401: "Unauthorized",
@@ -228,6 +290,7 @@ class DailyFlashRoute:
                         "http_503",
                         "http_504",
                     }
+                    | CLOUDFLARE_GATEWAY_REASONS
                     or not self.config.fallback_enabled
                 ):
                     raise
@@ -243,7 +306,7 @@ class DailyFlashRoute:
             role,
             messages,
             budget,
-            **kwargs,
+            **{**kwargs, "retry_rate_limit": False},
             route_metadata={
                 "provider": "opencode_fallback",
                 "fallback_used": True,
