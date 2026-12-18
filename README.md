@@ -98,7 +98,7 @@ git clone --branch main https://github.com/intellistream/auto-research-report.gi
 Set-Location auto-research-report
 python -m venv .venv
 & .\.venv\Scripts\Activate.ps1
-python -m pip install -e ".[report,api]"
+python -m pip install -e ./packages/research-agent-core -e ".[report,api]"
 ```
 
 Linux / macOS 激活虚拟环境使用 `source .venv/bin/activate`。Linux 生成中文图和报告需安装 Noto CJK 字体，例如 Debian / Ubuntu 的 `fonts-noto-cjk`。私有仓库需先配置 GitHub 访问权限。

@@ -120,6 +120,24 @@ def run(runner, envelope, capability=None, cancellation=None, emit=None):
 def assert_reaped(metrics):
     assert metrics.reaped
     assert metrics.child_exitcode is not None
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+        kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+        handle = kernel.OpenProcess(0x100000, False, metrics.child_pid)
+        if handle:
+            try:
+                assert kernel.WaitForSingleObject(handle, 0) == 0
+            finally:
+                kernel.CloseHandle(handle)
+        else:
+            assert ctypes.get_last_error() == 87  # process no longer exists
+        return
     with pytest.raises(ProcessLookupError):
         os.kill(metrics.child_pid, 0)
 
@@ -214,6 +232,7 @@ def test_framework_error_is_failed_and_all_resources_closed(monkeypatch):
     from sage.runtime.job_manager import JobManager
 
     envelope, plan, _, _ = fixture()
+    before_jobs, before_deleted = set(JobManager().jobs), set(JobManager().deleted_jobs)
     original = LocalEnvironment.submit
 
     def crash(self, **kwargs):
@@ -226,7 +245,8 @@ def test_framework_error_is_failed_and_all_resources_closed(monkeypatch):
     assert outcome.diagnostic["error_code"] == "framework_error"
     assert stats["jobs_remaining"] == 0
     assert stats["resources_closed"] >= 4
-    assert not JobManager().jobs
+    assert set(JobManager().jobs) == before_jobs
+    assert set(JobManager().deleted_jobs) == before_deleted
     assert not JobManager().deleted_jobs
 
 
@@ -278,6 +298,7 @@ def test_cancel_or_lease_revocation_reaps_child_and_drains_host_before_terminal(
     assert_reaped(terminal_metrics[0])
 
 
+@pytest.mark.skipif(os.name == "nt", reason="SIGSTOP/SIGKILL escalation is POSIX-only")
 def test_real_child_unresponsive_terminate_kill_reap(monkeypatch):
     import subprocess
 
@@ -357,6 +378,36 @@ def test_actual_sage_parallelism_one_wrapper_never_reenters():
     assert serial.active == 0
 
 
+def test_owned_cleanup_preserves_a_preceding_environments_jobs():
+    from sage.foundation import SinkFunction
+    from sage.runtime.environments import LocalEnvironment
+    from sage.runtime.local_backend import get_local_runtime_backend
+
+    class Sink(SinkFunction):
+        def execute(self, value):
+            pass
+
+    env = LocalEnvironment("preceding_test_environment")
+    manager = env.jobmanager
+    initial = set(manager.jobs)
+    try:
+        env.from_batch(["public"]).sink(Sink)
+        env.submit(autostop=True)
+        env.close()  # upstream deliberately retains the preceding test's job
+        jobs, deleted = set(manager.jobs), set(manager.deleted_jobs)
+        envelope, plan, _, _ = fixture()
+        outcome, stats = _execute_sage(envelope, plan, lambda: None, Read().call, lambda item: None)
+        assert outcome.execution_status is ExecutionStatus.COMPLETED
+        assert stats["jobs_remaining"] == 0
+        assert set(manager.jobs) == jobs and set(manager.deleted_jobs) == deleted
+    finally:
+        env.close()
+        for identifier in set(manager.jobs) - initial:
+            manager.delete_job(identifier, force=True)
+            manager.deleted_jobs.pop(identifier, None)
+        get_local_runtime_backend().stop()
+
+
 def test_unwrapped_real_sage_branch_loss_and_close_retains_job():
     """Upstream baseline: prove why the wrapper refuses a two-sink graph."""
     from sage.foundation import SinkFunction
@@ -375,6 +426,7 @@ def test_unwrapped_real_sage_branch_loss_and_close_retains_job():
 
     env = LocalEnvironment("unwrapped_branch_fixture")
     manager = env.jobmanager
+    before_jobs = set(manager.jobs)
     try:
         source = env.from_batch(["public-a", "public-b"])
         source.sink(Collect, left)
@@ -387,7 +439,7 @@ def test_unwrapped_real_sage_branch_loss_and_close_retains_job():
         assert job_id in manager.jobs  # env.close alone is insufficient
     finally:
         env.close()
-        for job_id in list(manager.jobs):
+        for job_id in set(manager.jobs) - before_jobs:
             manager.delete_job(job_id, force=True)
             manager.deleted_jobs.pop(job_id, None)
         get_local_runtime_backend().stop()
@@ -463,9 +515,12 @@ def test_admission_is_bounded_no_queue_and_error_releases_slot():
 
 def test_cleanup_20_isolated_runs_and_100_in_process_runs():
     from sage.runtime.job_manager import JobManager
+    from sage.runtime.local_backend import get_local_runtime_backend
 
+    get_local_runtime_backend().stop()
     envelope, plan, _, runner = fixture(("a",))
     before = threading.active_count()
+    before_jobs, before_deleted = set(JobManager().jobs), set(JobManager().deleted_jobs)
     process_metrics = []
     for _ in range(20):
         assert run(runner, envelope).execution_status is ExecutionStatus.COMPLETED
@@ -481,7 +536,8 @@ def test_cleanup_20_isolated_runs_and_100_in_process_runs():
         assert outcome.execution_status is ExecutionStatus.COMPLETED
         assert stats["jobs_remaining"] == 0
         assert stats["threads_after"] == before
-        assert not JobManager().jobs and not JobManager().deleted_jobs
+        assert set(JobManager().jobs) == before_jobs
+        assert set(JobManager().deleted_jobs) == before_deleted
         gc.collect()
         peaks.append(_rss_mib())
     assert max(peaks[-20:]) - max(peaks[20:40]) < 32

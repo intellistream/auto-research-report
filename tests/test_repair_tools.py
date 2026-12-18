@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import stat
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -45,6 +46,15 @@ def encoded(value):
 
 def sha(value):
     return hashlib.sha256(value).hexdigest()
+
+
+def symlink_or_skip(path, target, *, directory=False):
+    try:
+        path.symlink_to(target, target_is_directory=directory)
+    except OSError as exc:
+        if os.name == "nt" and exc.winerror == 1314:
+            pytest.skip("Windows symlink creation requires Developer Mode or SeCreateSymbolicLink")
+        raise
 
 
 DAY = "2026-12-18"
@@ -124,7 +134,8 @@ def test_originals_readonly_hashes_unchanged_and_cas_audit(tmp_path):
     backend = build_repair_tool_executor(ws, "a")
     before = ws.entry_hash("a")
     assert ws.verify_originals_unchanged()
-    assert stat.S_IMODE(ws.original.stat().st_mode) == 0o555
+    if os.name != "nt":
+        assert stat.S_IMODE(ws.original.stat().st_mode) == 0o555
     assert all(
         not (path.stat().st_mode & 0o222) for path in ws.original.rglob("*") if path.is_file()
     )
@@ -164,13 +175,13 @@ def test_source_symlink_and_working_symlink_rejected(tmp_path):
     sources.mkdir()
     outside = tmp_path / "outside.json"
     outside.write_text("private outside bytes")
-    (sources / "escape.json").symlink_to(outside)
+    symlink_or_skip(sources / "escape.json", outside)
     with pytest.raises(RepairToolError, match="path_denied"):
         workspace(tmp_path, run_id="bad-source", source_files={"source-a": "escape.json"})
     ws = workspace(tmp_path)
     entry_path = ws._entry_path("a")
     entry_path.unlink()
-    entry_path.symlink_to(outside)
+    symlink_or_skip(entry_path, outside)
     backend = build_repair_tool_executor(ws, "a")
     result = call(
         backend,
@@ -188,7 +199,7 @@ def test_source_directory_symlink_and_cross_date_rejected(tmp_path):
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "data.json").write_text("outside")
-    (sources / "linked").symlink_to(outside, target_is_directory=True)
+    symlink_or_skip(sources / "linked", outside, directory=True)
     with pytest.raises(RepairToolError, match="path_denied"):
         workspace(tmp_path, run_id="linked-source", source_files={"source-a": "linked/data.json"})
     with pytest.raises(RepairToolError, match="entry_scope_denied"):

@@ -33,7 +33,11 @@ BAD = {"problem": "这项修改可以让推理性能提升999倍。"}
 @pytest.fixture(autouse=True)
 def no_editorial_runtime_leaks():
     from sage.runtime.job_manager import JobManager
+    from sage.runtime.local_backend import get_local_runtime_backend
 
+    # Other file-affine CI tests may leave an idle upstream actor executor.
+    # Drain that test harness before measuring this run's lifecycle.
+    get_local_runtime_backend().stop()
     manager = JobManager()
     jobs, deleted = set(manager.jobs), set(manager.deleted_jobs)
     threads = threading.active_count()
@@ -508,7 +512,15 @@ def test_archive_bridge_reads_originals_and_grants_only_frozen_evidence(pipeline
 @pytest.mark.parametrize("relative", ["../input.json", "/etc/passwd", "link/input.json"])
 def test_archive_bridge_rejects_escaping_paths(pipeline, tmp_path, relative):
     root, _, _ = archive_fixture(pipeline, tmp_path)
-    (root / "link").symlink_to(root, target_is_directory=True)
+    if relative.startswith("link/"):
+        try:
+            (root / "link").symlink_to(root, target_is_directory=True)
+        except OSError as exc:
+            if os.name == "nt" and exc.winerror == 1314:
+                pytest.skip(
+                    "Windows symlink creation requires Developer Mode or SeCreateSymbolicLink"
+                )
+            raise
     with pytest.raises(ValueError, match="archive.*denied"):
         wiring.load_repair_archive_sources(root, input_path=relative)
 

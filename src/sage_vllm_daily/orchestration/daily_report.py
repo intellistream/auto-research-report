@@ -6,6 +6,7 @@ import math
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -191,7 +192,7 @@ def export_editorial_report(report, output, *, font_files=None):
     export_report(report, output, manifest, lambda stage: None, font_files=font_files)
     artifacts, sizes = {}, {}
     for path in sorted(output.rglob("*")):
-        if path.is_symlink():
+        if _editorial_link(path):
             raise ValueError("editorial export symlink rejected")
         if path.is_file() and path != output / "manifest.json":
             data = path.read_bytes()
@@ -199,18 +200,33 @@ def export_editorial_report(report, output, *, font_files=None):
             artifacts[name], sizes[name] = hashlib.sha256(data).hexdigest(), len(data)
     manifest.update(artifacts=artifacts, artifact_bytes=sizes)
     write_json(output / "manifest.json", manifest)
-    with (output / "manifest.json").open("rb") as stream:
+    with (output / "manifest.json").open("r+b") as stream:
         os.fsync(stream.fileno())
 
 
+def _editorial_link(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
 def _archive_file(root, relative):
-    relative = Path(relative)
-    if relative.is_absolute() or ".." in relative.parts or "\\" in str(relative):
+    # Host-computed Path values use platform separators; archive strings must be
+    # portable relative POSIX paths, including on Windows.
+    value = relative.as_posix() if isinstance(relative, Path) else relative
+    if not isinstance(value, str) or "\\" in value or ":" in value:
+        raise ValueError("archive path denied")
+    relative = Path(value)
+    if relative.is_absolute() or ".." in relative.parts:
         raise ValueError("archive path denied")
     path = root
     for part in relative.parts:
         path = path / part
-        if path.is_symlink():
+        if _editorial_link(path):
             raise ValueError("archive symlink denied")
     if not path.resolve().is_relative_to(root):
         raise ValueError("archive path denied")
@@ -1008,7 +1024,7 @@ def _editorial_delivery(
                 def hashes():
                     values = {}
                     for path in directory.rglob("*"):
-                        if path.is_symlink():
+                        if _editorial_link(path):
                             raise ValueError("editorial export symlink rejected")
                         if path.is_file():
                             values[path.relative_to(directory).as_posix()] = hashlib.sha256(

@@ -1,6 +1,6 @@
 """Run-scoped editorial copies and four host-bound repair tools; never publish.
 
-POSIX private workspace, no shell or network interface. Model arguments contain
+Host-private workspace, no shell or network interface. Model arguments contain
 IDs/pointers, never file names. Host callbacks supply schema/citation validation,
 rendering and the read-only website inspector; native verify_exports is mandatory.
 Copies, immutable revisions and append-only audit remain separate from originals.
@@ -8,7 +8,6 @@ Copies, immutable revisions and append-only audit remain separate from originals
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import hmac
 import json
@@ -89,6 +88,75 @@ _QUALIFIERS = {
     "workload",
     "baseline",
 }
+_WINDOWS = os.name == "nt"
+
+
+def _is_link(path):
+    """Reject Windows junctions/reparse points as well as POSIX symlinks."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
+def _open_regular(path, flags):
+    if not _WINDOWS:
+        return os.open(path, flags | os.O_NOFOLLOW)
+    # O_NOFOLLOW is unavailable on Windows. Match the opened file identity to
+    # lstat and reject every reparse point; parent traversal is checked by _safe.
+    before = path.lstat()
+    _check(not _is_link(path) and stat.S_ISREG(before.st_mode), "path_denied")
+    fd = os.open(path, flags | os.O_BINARY)
+    try:
+        opened = os.fstat(fd)
+        _check(
+            os.path.samestat(before, opened)
+            and stat.S_ISREG(opened.st_mode)
+            and not _is_link(path)
+            and os.path.samestat(opened, path.lstat()),
+            "path_denied",
+        )
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _file_lock(fd, *, acquire):
+    if _WINDOWS:
+        import msvcrt
+
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_LOCK if acquire else msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(fd, fcntl.LOCK_EX if acquire else fcntl.LOCK_UN)
+
+
+def _replace_durable(source, destination):
+    if _WINDOWS:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        move = kernel.MoveFileExW
+        move.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD)
+        move.restype = wintypes.BOOL
+        # Atomic same-volume replacement with write-through metadata, following
+        # fsync of the temporary file. No directory fsync API exists in os on NT.
+        if not move(str(source), str(destination), 0x1 | 0x8):
+            raise ctypes.WinError(ctypes.get_last_error())
+    else:
+        os.replace(source, destination)
+        directory = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
 
 
 class RepairToolError(ValueError):
@@ -135,17 +203,17 @@ def _relative(value):
 
 
 def _safe(root: Path, relative: str):
-    _check(not root.is_symlink() and root.is_dir(), "path_denied")
+    _check(not _is_link(root) and root.is_dir(), "path_denied")
     current = root
     for part in _relative(relative):
         current = current / part
-        _check(not current.is_symlink(), "path_denied")
+        _check(not _is_link(current), "path_denied")
     _check(current.resolve().is_relative_to(root.resolve()), "path_denied")
     return current
 
 
 def _read(path):
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    fd = _open_regular(path, os.O_RDONLY)
     with os.fdopen(fd, "rb") as source:
         _check(stat.S_ISREG(os.fstat(source.fileno()).st_mode), "path_denied")
         return source.read()
@@ -155,17 +223,14 @@ def _write(path, data, *, mode=0o600):
     """Atomic same-directory replacement, fsynced before publication."""
     temporary = path.parent / (".repair-" + secrets.token_hex(12))
     try:
-        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        flags |= os.O_BINARY if _WINDOWS else os.O_NOFOLLOW
+        fd = os.open(temporary, flags, mode)
         with os.fdopen(fd, "wb") as output:
             output.write(data)
             output.flush()
             os.fsync(output.fileno())
-        os.replace(temporary, path)
-        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
+        _replace_durable(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -366,7 +431,7 @@ class EditorialWorkspace:
         root = Path(work_root).resolve()
         root.mkdir(parents=True, exist_ok=True)
         editorial = root / "editorial"
-        _check(not editorial.is_symlink(), "path_denied")
+        _check(not _is_link(editorial), "path_denied")
         editorial.mkdir(exist_ok=True, mode=0o700)
         self.root = editorial / self.run_id
         self.root.mkdir(mode=0o700)  # existing run is never overwritten
@@ -377,7 +442,7 @@ class EditorialWorkspace:
             (self.original / name).mkdir(mode=0o700)
         (self.working / "entries").mkdir(mode=0o700)
         report = Path(report_file)
-        _check(not report.is_symlink(), "path_denied")
+        _check(not _is_link(report), "path_denied")
         report_bytes = _read(report)
         report_data = json.loads(report_bytes)
         _check(
@@ -409,7 +474,7 @@ class EditorialWorkspace:
             self._original_files["entries/" + filename] = original_hash
             _write(self.original / "entries" / filename, data, mode=0o444)
             _write(self.working / "entries" / filename, data)
-        _check(not Path(source_root).is_symlink(), "path_denied")
+        _check(not _is_link(Path(source_root)), "path_denied")
         source_root = Path(source_root).resolve()
         for identifier, relative in source_files.items():
             _id(identifier)
@@ -433,7 +498,7 @@ class EditorialWorkspace:
             directory.chmod(0o555)
         _write(self.root / "EDITOR-CHANGES.jsonl", b"")
         _write(self.root / "pending_items.json", b"[]")
-        _write(self.root / ".lock", b"")
+        _write(self.root / ".lock", b"\0" if _WINDOWS else b"")
 
     @contextmanager
     def locked(self):
@@ -442,22 +507,27 @@ class EditorialWorkspace:
                 yield
                 return
             _safe(self.root.parent, self.run_id)
-            fd = os.open(_safe(self.root, ".lock"), os.O_RDWR | os.O_NOFOLLOW)
+            fd = _open_regular(_safe(self.root, ".lock"), os.O_RDWR)
+            acquired = False
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX)
+                _file_lock(fd, acquire=True)
+                acquired = True
                 self._local.depth = 1
                 yield
             finally:
                 self._local.depth = 0
-                fcntl.flock(fd, fcntl.LOCK_UN)
-                os.close(fd)
+                try:
+                    if acquired:
+                        _file_lock(fd, acquire=False)
+                finally:
+                    os.close(fd)
 
     def verify_originals_unchanged(self):
         with self.locked():
             for relative, expected in self._original_files.items():
                 _check(_sha(_read(_safe(self.original, relative))) == expected, "original_changed")
             for path, expected in self._external:
-                _check(not path.is_symlink() and _sha(_read(path)) == expected, "source_changed")
+                _check(not _is_link(path) and _sha(_read(path)) == expected, "source_changed")
             return True
 
     def _entry_path(self, entry_id):
@@ -940,7 +1010,7 @@ def build_repair_tool_executor(workspace, entry_id, *, callbacks=None, mode=Repa
 def _export_hashes(directory):
     result = {}
     for path in directory.rglob("*"):
-        _check(not path.is_symlink(), "path_denied")
+        _check(not _is_link(path), "path_denied")
         if path.is_file():
             relative = path.relative_to(directory).as_posix()
             result[relative] = _sha(_read(_safe(directory, relative)))

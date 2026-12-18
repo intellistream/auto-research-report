@@ -668,6 +668,7 @@ def test_real_sage_candidate_map_mixed_batch_and_stage_runner_shadow(tmp_path):
     from sage.runtime.local_backend import get_local_runtime_backend
 
     assert importlib.metadata.version("isage") == "0.3.2.4"
+    get_local_runtime_backend().stop()  # drain a preceding CI file's idle actors
     good = [clear("clear-a"), clear("clear-b")]
     repairs = [entry("fix-a"), entry("fix-b")]
     malformed = {"entry_id": "bad", "original_hash": False}

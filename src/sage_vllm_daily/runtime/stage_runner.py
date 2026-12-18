@@ -13,11 +13,11 @@ Importing this module does not import SAGE into the host/control plane.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import math
 import os
-import resource
 import select
 import socket
 import struct
@@ -54,6 +54,7 @@ from research_agent_core.contracts import (
 
 _FRAME_LIMIT = 256 * 1024
 _TOPOLOGY = ("source", "map", "sink")
+_WINDOWS = os.name == "nt"
 
 
 def _credential_free(value):
@@ -201,6 +202,36 @@ class StageMetrics:
 
 def _rss_mib() -> float:
     """Process peak RSS, not instantaneous RSS; no /proc dependency."""
+    if _WINDOWS:
+        import ctypes
+        from ctypes import wintypes
+
+        class ProcessMemoryCounters(ctypes.Structure):
+            _fields_ = [
+                ("cb", wintypes.DWORD),
+                ("PageFaultCount", wintypes.DWORD),
+                ("PeakWorkingSetSize", ctypes.c_size_t),
+                ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t),
+                ("PeakPagefileUsage", ctypes.c_size_t),
+            ]
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.GetCurrentProcess.restype = wintypes.HANDLE
+        query = ctypes.WinDLL("psapi", use_last_error=True).GetProcessMemoryInfo
+        query.argtypes = (wintypes.HANDLE, ctypes.POINTER(ProcessMemoryCounters), wintypes.DWORD)
+        query.restype = wintypes.BOOL
+        counters = ProcessMemoryCounters()
+        counters.cb = ctypes.sizeof(counters)
+        if not query(kernel.GetCurrentProcess(), ctypes.byref(counters), counters.cb):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return counters.PeakWorkingSetSize / (1024 * 1024)
+    import resource
+
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return peak / (1024 * 1024 if sys.platform == "darwin" else 1024)
 
@@ -437,9 +468,17 @@ def _execute_sage(envelope, plan, check, invoke, on_item) -> tuple[StageOutcome,
     return _aggregate(envelope, plan, output, code), stats
 
 
-def _child_main(fd: int) -> None:
+def _child_main(fd: int | None = None) -> None:
     baseline = _rss_mib()
-    child_socket = socket.socket(fileno=fd)
+    if fd is None:
+        # Windows has no pass_fds. Duplicate only this socket into the exact
+        # child PID and send its bounded opaque descriptor over private stdin.
+        shared = sys.stdin.buffer.readline(8193)
+        if len(shared) > 8192 or not shared.endswith(b"\n"):
+            raise ValueError("invalid socket descriptor")
+        child_socket = socket.fromshare(base64.b64decode(shared.strip(), validate=True))
+    else:
+        child_socket = socket.socket(fileno=fd)
     child_socket.settimeout(1.0)
     channel = _Channel(child_socket)
 
@@ -618,31 +657,52 @@ class SageStageRunner:
             source_path = str(Path(__file__).resolve().parents[2])
             core_path = str(Path(contracts.__file__).resolve().parents[1])
             with tempfile.TemporaryDirectory(prefix="sage-stage-") as child_home:
-                host, child = socket.socketpair()
+                host, child = socket.socketpair(socket.AF_INET) if _WINDOWS else socket.socketpair()
                 host.settimeout(1.0)
                 channel = _Channel(host)
                 try:
+                    command = [
+                        sys.executable,
+                        "-B",
+                        "-c",
+                        "from sage_vllm_daily.runtime.stage_runner import _child_main; "
+                        + (
+                            "_child_main()"
+                            if _WINDOWS
+                            else "import sys; _child_main(int(sys.argv[1]))"
+                        ),
+                    ]
+                    descriptor_options = {}
+                    child_env = {
+                        "PATH": os.defpath,
+                        "PYTHONPATH": os.pathsep.join((source_path, core_path)),
+                        "HOME": child_home,
+                        "TMPDIR": child_home,
+                        "PYTHONDONTWRITEBYTECODE": "1",
+                    }
+                    if _WINDOWS:
+                        child_env.update(TEMP=child_home, TMP=child_home)
+                        for name in ("SystemRoot", "WINDIR", "SystemDrive"):
+                            if name in os.environ:
+                                child_env[name] = os.environ[name]
+                    else:
+                        command.append(str(child.fileno()))
+                        descriptor_options["pass_fds"] = (child.fileno(),)
                     process = subprocess.Popen(
-                        [
-                            sys.executable,
-                            "-B",
-                            "-c",
-                            "from sage_vllm_daily.runtime.stage_runner import _child_main; import sys; _child_main(int(sys.argv[1]))",
-                            str(child.fileno()),
-                        ],
-                        pass_fds=(child.fileno(),),
-                        stdin=subprocess.DEVNULL,
+                        command,
+                        **descriptor_options,
+                        stdin=subprocess.PIPE if _WINDOWS else subprocess.DEVNULL,
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
                         cwd=child_home,
-                        env={
-                            "PATH": os.defpath,
-                            "PYTHONPATH": os.pathsep.join((source_path, core_path)),
-                            "HOME": child_home,
-                            "TMPDIR": child_home,
-                            "PYTHONDONTWRITEBYTECODE": "1",
-                        },
+                        env=child_env,
                     )
+                    if _WINDOWS:
+                        try:
+                            process.stdin.write(base64.b64encode(child.share(process.pid)) + b"\n")
+                            process.stdin.flush()
+                        finally:
+                            process.stdin.close()
                 finally:
                     child.close()
                 channel.send({"envelope": envelope.to_dict(), "plan": self.plan.to_dict()})
