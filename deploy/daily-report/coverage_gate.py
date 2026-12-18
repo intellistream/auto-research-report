@@ -307,6 +307,10 @@ def validate_candidate_coverage(
         identity for identity, row in zip(outcome_ids, outcomes) if row["status"] == "pending"
     }
     excluded = set(outcome_ids) - included - pending
+    # A failed/uncertain screen may withhold detail collection while retaining
+    # an honest pending outcome. Validate its sealed receipt below, not as an exclusion.
+    screening_pending = pending & screened
+    retained_pending = pending - screening_pending
     _require(
         not pending or reviewable_draft(manifest, allow_internal=allow_internal),
         "Pending candidates lack a reviewable draft",
@@ -322,18 +326,18 @@ def validate_candidate_coverage(
     selected = {identity for identity, row in decisions.items() if row.get("status") == "selected"}
     _require(
         (
-            included <= actual <= included | pending
+            included <= actual <= included | retained_pending
             if reviewable_draft(manifest, allow_internal=allow_internal)
             else actual == included
         )
-        and included | pending
+        and included | retained_pending
         == _unique(record_ids, "collection record identity")
         == selected
         == retained,
         "Report, included outcomes, collection records, final shortlist and retained ledger differ",
     )
     _require(
-        excluded == screened and not excluded & selected,
+        excluded == screened - screening_pending and not excluded & selected,
         "Excluded candidates are unknown or selected work was excluded",
     )
     receipts, requested = {}, []
@@ -349,7 +353,7 @@ def validate_candidate_coverage(
             )
             receipts[identity] = receipt
     _require(
-        _unique(requested, "selected request identity") == included | pending,
+        _unique(requested, "selected request identity") == included | retained_pending,
         "Collection request selects a different report scope",
     )
     _require(set(receipts) == set(by_id), "Screening receipts do not cover the complete ledger")
@@ -376,6 +380,25 @@ def validate_candidate_coverage(
             )
         else:
             _require(decision is None, "Unplanned screening exclusion gained a shortlist decision")
+        if identity in screening_pending:
+            _require(
+                receipt.get("policy_version") == "editorial-v2"
+                and (receipt.get("verdict") == "uncertain" or receipt.get("outcome") != "judged")
+                and shortlist is not None
+                and shortlist.get("status") == "reserve"
+                and shortlist.get("outcome") == "failed"
+                and not candidate.get("exclusion_reason")
+                and candidate.get("source_issue")
+                == outcome.get("reason")
+                == shortlist.get("reason")
+                and bool(shortlist.get("reason")),
+                "Uncollected pending candidate lacks an unresolved screening receipt",
+            )
+            _require(
+                _pending_review(manifest, identity, allow_internal=allow_internal),
+                "Pending candidate is absent from the review checklist",
+            )
+            continue
         if identity in included | pending:
             _require(
                 shortlist is not None

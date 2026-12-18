@@ -60,6 +60,7 @@ POLICY += """
 缺少直接推理执行机制证据时排除纯架构/训练研究。真正的前向推理 kernel 不因此误杀。
 智能体任务图设备分配、少调工具或泛能耗计量不能替代推理引擎调度与执行贡献。
 领域信号冲突或资料不明仍 pending；pending 只进入审计处置清单，不作为 keep 送入重度分析写稿。
+LLM/VLM serving 的 GPU/CUDA 内核融合、编译图优化、冗余搬运或主机设备同步消除也是具体执行机制，须交 Gate 0 复核而非凭应用背景硬排除。
 """
 POLICY_SHA256 = hashlib.sha256(POLICY.encode()).hexdigest()
 _HISTORICAL_DOMAIN_POLICIES = {V3_POLICY_SHA256, PRE_CONFLICT_POLICY_SHA256}
@@ -411,10 +412,19 @@ _CORE_OFF_DOMAIN = (
         r"backpropagation|backward (?:pass|gradients?)|length generalization|length extrapolation|capability evaluation",
     ),
 )
+_EXECUTION_MECHANISM = (
+    r"(?:CUDA|GPU|NPU|Triton) kernels?|(?:kernel|operator) fusion|fus\w* (?:CUDA |GPU |NPU )?kernels?|"
+    r"compil(?:er|ation) optimiz\w*|torch\.compile|(?:CUDA |compilation )?graph (?:optimiz\w*|captur\w*|compil\w*)|"
+    r"(?:host[- /](?:to[- /])?device|device[- /](?:to[- /])?host) (?:synchroniz\w*|cop(?:y|ies)|transfers?)|"
+    r"(?:redundant|unnecessary) (?:GPU |device |memory )*(?:data movement|memory transfers?|cop(?:y|ies))"
+)
+_INFERENCE_RUNTIME = r"(?:LLMs?|VLMs?|large[- ]language models?) (?:serving|inference)|(?:serving|inference) (?:engines?|runtimes?)"
 _CONCRETE_INFERENCE = re.compile(
     r"\b(?:kv[- ]?cache|key[- ]value cache|(?:self[- ])?speculative decod\w*|prefill|pre[- ]fill|"
     r"(?:inference|quantization|attention|decode) kernels?|(?:inference|serving) schedul\w*|"
-    r"(?:expert|tensor|pipeline) parallel\w*|(?:inference|weight|kv) quantiz\w*)\b",
+    r"(?:expert|tensor|pipeline) parallel\w*|(?:inference|weight|kv) quantiz\w*|"
+    rf"(?:{_INFERENCE_RUNTIME})[^.\n]{{0,300}}(?:{_EXECUTION_MECHANISM})|"
+    rf"(?:{_EXECUTION_MECHANISM})[^.\n]{{0,300}}(?:{_INFERENCE_RUNTIME}))\b",
     re.I,
 )
 

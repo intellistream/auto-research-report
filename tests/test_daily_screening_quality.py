@@ -1,14 +1,26 @@
 """Sanitized regressions for the Dec 15/17 editorial rejection patterns, offline."""
 
+import runpy
+from datetime import date
+from pathlib import Path
+from types import SimpleNamespace
+
 import pytest
 from test_focus_independent_evidence import CONDITIONS, prepared, trial
 
 from sage_vllm_daily.agents.pr_policy import PR_PERFORMANCE_POLICY
 from sage_vllm_daily.config import ModelConfig
 from sage_vllm_daily.contracts import paper_screening as papers
+from sage_vllm_daily.daily_report import production
 from sage_vllm_daily.operators.search import editorial, focus, planning, shortlist
 from sage_vllm_daily.operators.search.focus_evidence import compile_decision
-from sage_vllm_daily.retrieval.contracts import ScreeningReceipt, ShortlistDecision
+from sage_vllm_daily.retrieval.candidate_ledger import CandidateEntry
+from sage_vllm_daily.retrieval.contracts import (
+    GitHubSource,
+    ScreeningReceipt,
+    ShortlistDecision,
+    Window,
+)
 
 
 def paper(title, abstract):
@@ -82,6 +94,54 @@ def test_topic_conflict_with_a_concrete_inference_mechanism_requires_gate_zero()
     )
     assert papers.domain_assessment(candidate)["domain_relevant"] is None
     assert papers.domain_exclusion("paper", candidate) is None
+
+
+@pytest.mark.parametrize(
+    "title,abstract",
+    [
+        (
+            "Accelerating LLM Speech Synthesis on GPUs",
+            "We optimize the autoregressive LLM serving runtime using CUDA kernel fusion and eliminating host-device synchronization; latency is reduced without changing model quality.",
+        ),
+        (
+            "Efficient LLM Serving for Desktop Agents",
+            "Our serving engine removes redundant host-device copies and fuses GPU kernels for multimodal VLM inference. This is an inference runtime optimization, not a change in the agent workflow.",
+        ),
+        (
+            "Carbon Footprint Reduction for Large Language Model Inference",
+            "We present compiler optimizations for LLM serving that eliminate redundant GPU memory transfers and fuse CUDA kernels, reducing inference latency and energy consumption.",
+        ),
+    ],
+)
+def test_execution_mechanisms_with_application_titles_reach_gate_zero(tmp_path, title, abstract):
+    from sage_vllm_daily.operators.search.paper_high_value import screen_one_candidate
+
+    candidate = paper(title, abstract)
+    candidate["source_sha256"] = papers.source_digest(
+        candidate["sources"], candidate["source_order"]
+    )
+    assert papers.domain_assessment(candidate)["domain_relevant"] is None
+    assert papers.domain_exclusion("paper", candidate) is None
+    decision = screen_one_candidate(
+        "paper", candidate, fingerprint="a" * 64, directory=tmp_path, config=None, history={}
+    )
+    assert decision["status"] == "pending" and decision["domain_relevant"] is None
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Watermark verification for LLM outputs",
+        "Backward gradients for LLM training",
+        "Desktop agents for GUI automation",
+        "Automatic speech recognition",
+    ],
+)
+def test_gpu_words_in_application_or_training_experiments_are_not_a_runtime_contribution(title):
+    candidate = paper(
+        title, "We use vLLM for evaluation and GPU kernels in the experimental setup."
+    )
+    assert papers.domain_exclusion("paper", candidate)["status"] == "exclude"
 
 
 def test_old_paper_policy_remains_replayable_but_cannot_authorize_a_new_cache():
@@ -209,8 +269,121 @@ def test_uncertain_prs_are_audited_without_shortlist_or_analysis_calls(
         tmp_path,
     )
     assert receipts[0].shortlist.status == "reserve" and receipts[0].excludes
+    assert receipts[0].shortlist.outcome == "failed" and receipts[0].screening_pending
     assert receipts[0].verdict == "uncertain" and receipts[0].gap == "缺少实际 diff"
     assert audit["decisions"][rid]["status"] == "reserve"
+
+    # Exercise the actual inventory -> native outcome -> standalone controller gate,
+    # rather than claiming a fetch exclusion is a verified editorial exclusion.
+    entry = CandidateEntry(
+        record_id=rid,
+        repository="vllm-project/vllm",
+        number=1,
+        url="https://github.com/vllm-project/vllm/pull/1",
+        index_date="in",
+        detail_date="in",
+        detail_merged_at="2026-12-19T02:00:00Z",
+        date_state="confirmed_in",
+        disposition="screened_out",
+        policy="excluded",
+        screening="uncertain",
+    )
+    source = GitHubSource(
+        repositories=["vllm-project/vllm"],
+        discovery_scope="merged",
+        candidate_policy="selected-v1",
+        selected_records=[],
+        screening_receipts=receipts,
+    )
+    monkeypatch.setattr(production, "audit_inventory", lambda *a: SimpleNamespace(entries=[entry]))
+    candidates = production.merged_pr_inventory(
+        SimpleNamespace(request=SimpleNamespace(sources=[source])),
+        tmp_path,
+        SimpleNamespace(events=[]),
+    )
+    assert candidates[0].exclusion_reason is None and candidates[0].source_issue
+    outcomes = production._pr_outcomes(
+        candidates,
+        [],
+        SimpleNamespace(pending_entries=[]),
+        [],
+        [],
+        None,
+    )
+    assert outcomes[0].status == "pending"
+    ready_papers = [{"item_id": f"arxiv:2612.{i:05}@v1"} for i in range(6)]
+    manifest = {
+        "candidate_coverage": {"total": 1, "included": 0, "pending": 1, "excluded": 0},
+        "pending_cards": 1,
+        "publication_ready": False,
+        "review_status": "needs_review",
+        "automation_readiness": {"decided": 6, "total": 7},
+        "publication_decision": {
+            "ready_items": ready_papers,
+            "expert_required_items": [{"item_id": rid}],
+        },
+        "review_checklist": [
+            {"card_id": rid, "status": "needs_review", "reason": outcomes[0].reason}
+        ],
+    }
+    collection = {
+        "status": "complete",
+        "failures": [],
+        "records": [],
+        "raw_responses": [],
+        "request": {
+            "window": Window.for_day(date(2026, 12, 19)).model_dump(mode="json"),
+            "sources": [source.model_dump(mode="json")],
+        },
+    }
+    ledger = {
+        "discovery_complete": True,
+        "budget_truncated": False,
+        "unreadable_responses": [],
+        "entries": [entry.model_dump(mode="json")],
+    }
+    gate = runpy.run_path(str(Path(__file__).parents[1] / "deploy/daily-report/coverage_gate.py"))
+    result = gate["validate_candidate_coverage"](
+        manifest,
+        [],
+        [row.model_dump(mode="json") for row in outcomes],
+        collection,
+        ledger,
+        audit,
+    )
+    assert result["coverage"] == manifest["candidate_coverage"]
+    assert result["excluded_ids"] == [] and result["exclusion_bases"] == {}
+    with pytest.raises(ValueError, match="retained ledger differ"):
+        gate["validate_candidate_coverage"](
+            manifest,
+            [rid],
+            [row.model_dump(mode="json") for row in outcomes],
+            collection,
+            ledger,
+            audit,
+        )
+    saved_shortlist = collection["request"]["sources"][0]["screening_receipts"][0]["shortlist"]
+    saved_shortlist["outcome"] = audit["decisions"][rid]["outcome"] = "judged"
+    with pytest.raises(ValueError, match="unresolved screening receipt"):
+        gate["validate_candidate_coverage"](
+            manifest,
+            [],
+            [row.model_dump(mode="json") for row in outcomes],
+            collection,
+            ledger,
+            audit,
+        )
+    saved_shortlist["outcome"] = audit["decisions"][rid]["outcome"] = "failed"
+    manifest["review_checklist"] = []
+    with pytest.raises(ValueError, match="reviewable draft|review checklist"):
+        gate["validate_candidate_coverage"](
+            manifest,
+            [],
+            [row.model_dump(mode="json") for row in outcomes],
+            collection,
+            ledger,
+            audit,
+        )
 
 
 def test_strict_scope_reaches_all_pr_prompt_variants_and_their_cache_identity():

@@ -246,7 +246,14 @@ def apply_shortlist(
         else:
             visible.append(row)
             continue
-        decided[rid] = ShortlistDecision(status="reserve", reason=reason, input_sha256=digest(row))
+        decided[rid] = ShortlistDecision(
+            status="reserve",
+            reason=reason,
+            input_sha256=digest(row),
+            outcome="failed"
+            if receipt.verdict != "relevant" or receipt.outcome != "judged"
+            else "judged",
+        )
 
     # Uncertain/failed relevance is an audit item, not a costly analysis ticket.
     # Do not let an archive/blocker recheck bypass that gate later in this run.

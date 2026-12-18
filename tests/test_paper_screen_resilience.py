@@ -1003,7 +1003,7 @@ def test_insufficient_material_feedback_is_structured_and_retry_bounded(
 def test_production_policy_and_model_binding_are_frozen():
     assert contract.POLICY_VERSION == "paper-high-value-v5-inference-core"
     assert (
-        contract.POLICY_SHA256 == "907d6d83133680c5403823dc39480c41d4f0abf2653d936fd8e6722868006d79"
+        contract.POLICY_SHA256 == "6195bcde7dc21eb5983cb1ef21404ab812d08b57cc63463cc5c1299c7e1472b9"
     )
     config = ModelConfig(BACKENDS["opencode-go"], "deepseek-v4.1-flash", provider="opencode-go")
     assert (
