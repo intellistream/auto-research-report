@@ -10,7 +10,7 @@
 | [日报批次](daily-batch.md) | dict、Snapshot、RawEvent；pipeline.py、schemas.py |
 | [单卡消息](card-message.md) | CardBatch、CardMessage、EmptyBatch；runtime/card.py，review/graph.py 保留兼容导出 |
 | [证据与审查](evidence-and-review.md) | v1/v2卡、ReviewState、问题/结果、预算配置；schemas.py、evidence.py |
-| [报告与产物](report-and-artifacts.md) | StructuredReport、栏目/条目、运行文件；reporting.py、pipeline.py |
+| [报告与产物](report-and-artifacts.md) | StructuredReport、栏目/条目、运行文件及成功收尾结果索引 daily-report-result/1；reporting.py、orchestration/daily.py |
 | [采集与检查点](collection.md) | RetrievalRequest、CollectionBundle、CollectionCheckpoint；retrieval/contracts.py、contracts/research.py |
 | [单条写作约束](../editorial-entry.md) | SourceCatalog、ExperimentRecord、CoverageRequirement、EditorialDocument、ScopedPatch；contracts/editorial.py。仅用于 opt-in write-entry，不改变默认阶段协议 |
 

@@ -136,6 +136,15 @@ CLI 在**整批** publication 为 `ready` 时返回 **0**；`partial / blocked` 
 
 ## 输出、失败与检查边界
 
+下表中的 `manifest.json` 是组稿输出目录内的**子清单**。
+完整 `run --daily-report` 成功收尾还会在其上一级运行目录写 `daily-report-result.json`，
+并把原父级四项收尾字段迁入该索引，父分析清单不再为登记成功结果而改写。
+两个固定相对路径、完整字节摘要、局部合成示例与只读核对方法见
+[结果索引契约](contracts/report-and-artifacts.md#daily-report-result)。
+
+独立 `assemble-report` 不写这份父级索引。索引仅供定位结果，不取代子清单或原发布门禁；
+旧档不自动改写，失败路径仍可能改父状态并抛出异常，不能据索引缺失推定可重跑或可发布。
+
 | 文件 | 用途 |
 | --- | --- |
 | input.json / normalized-cards.json | 原始 Card 全量与只用于组装的集中投影 |

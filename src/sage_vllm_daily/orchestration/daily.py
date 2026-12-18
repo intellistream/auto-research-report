@@ -158,6 +158,35 @@ def _validate_selection_analysis_resume(
     return binding
 
 
+def _record_daily_report_result(destination: Path) -> None:
+    """Record delivery after export without changing the hash-bound analysis parent."""
+    from sage_vllm_daily.orchestration.daily_report import write_json
+
+    parent_raw = (destination / "manifest.json").read_bytes()
+    report_raw = (destination / "daily-report" / "manifest.json").read_bytes()
+    report = json.loads(report_raw)
+    # The result is downstream of both manifests: neither upstream manifest
+    # refers to it, so there is no self-reference or circular digest.
+    write_json(
+        destination / "daily-report-result.json",
+        {
+            "schema_version": "daily-report-result/1",
+            "parent_manifest": {
+                "path": "manifest.json",
+                "sha256": hashlib.sha256(parent_raw).hexdigest(),
+            },
+            "report_manifest": {
+                "path": "daily-report/manifest.json",
+                "sha256": hashlib.sha256(report_raw).hexdigest(),
+            },
+            "daily_report_path": "daily-report",
+            "daily_report_status": report["status"],
+            "daily_report_delivery_result": report.get("delivery_result"),
+            "publication_ready": False,
+        },
+    )
+
+
 def run_pipeline(
     snapshot_path: Path | None,
     day: date,
@@ -717,20 +746,7 @@ def run_pipeline(
                 )
             if paper_selection_checkpoint is not None:
                 check_selection()
-            daily_manifest = json.loads(
-                (destination / "daily-report" / "manifest.json").read_text(encoding="utf-8")
-            )
-            manifest_path = destination / "manifest.json"
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            manifest.update(
-                daily_report_path="daily-report",
-                daily_report_status=daily_manifest["status"],
-                daily_report_delivery_result=daily_manifest.get("delivery_result"),
-                publication_ready=False,
-            )
-            manifest_path.write_text(
-                json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-            )
+            _record_daily_report_result(destination)
         except Exception as error:
             manifest_path = destination / "manifest.json"
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))

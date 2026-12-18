@@ -47,6 +47,8 @@ flowchart TB
 
 2026-12-04 接线核对：启用 `--paper-high-value-screen` 时，论文在 `AnalyzeEvents` 前经独立高价值算子，PR 原样透传；未启用时沿原分析链。已有卡片的恢复沿同一算子生成独立选稿记录，不重跑采集、INITIAL 或来源审核。筛选只决定发表取材，不改变相关性或既有审核结论。
 
+2026-12-18 收尾产物核对：完整 `run --daily-report` 成功返回前另写 `daily-report-result.json`，绑定父、子清单的原始字节摘要并登记四项导出结果，成功路径不再回写父清单。这是既有组稿后的结果索引，不新增 SAGE 节点、连接或并行度，也不替代发布校验；两份算子图保持原接线。[契约与最小只读示例](docs/contracts/report-and-artifacts.md#daily-report-result)。
+
 检索与筛选按运行影响、证据和往期增量决定完整取材名单。分析与审查以归档绑定的 PR 版本或 arXiv 版本为依据，需返工的卡片走定向补查。论文首次分析以归档摘要为必需证据：问题写成陈述句，优化方法按 `Key idea` 与编号 `Design` 组织，效果只引用实验或结论材料。组稿读取卡片和同批归档，独立核对实际入稿文字，再按入稿条目写首章。
 
 Reader 合同以来源、最终四字段和历史告警绑定的 `ReaderReceipt / PublicationDecision` 记录发布资格，输出 `reader-receipts.json / publication-decisions.json`。直接读者写作达到完整草稿率门槛（默认 85%）即可交付全部已写草稿和四件套；未通过审读的完整草稿保留待审标记，原收据不升级。待核项统一列入 `review-checklist.json`，交付 `complete_with_pending`，不自动发布。`assemble-from-checkpoint` 可在新目录零模型调用续装失败检查点。指定 PR 的轻量复审仍使用 `validate-reader-once`；[合同与离线样例](docs/daily-report-assembly.md)。这些是既有阶段内部守卫和独立工具，图中节点、连接与算子类计数不变，维护职责沿用原登记。
