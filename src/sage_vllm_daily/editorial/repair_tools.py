@@ -44,6 +44,9 @@ _SECRET_TEXT = re.compile(r"(?i)Bearer\s+[A-Za-z0-9._~+/=-]+|\bsk-[A-Za-z0-9_-]{
 _SECRET_ASSIGNMENT = re.compile(
     r"(?im)\b(?:api[_-]?key|access[_-]?token|password|authorization|secret)\s*[:=]\s*[^\r\n,;]+"
 )
+_FIELD_ASSIGNMENT = re.compile(
+    r"""(?P<key>"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z_][A-Za-z0-9_-]*)\s*[:=]\s*"""
+)
 _IDENTITY = {
     "id",
     "entry_id",
@@ -176,12 +179,45 @@ def _redact(value):
     if isinstance(value, (list, tuple)):
         return [_redact(child) for child in value]
     if isinstance(value, str):
-        return _SECRET_ASSIGNMENT.sub("[redacted]", _SECRET_TEXT.sub("[redacted]", value))
+        return _redact_text(value)
     return value
 
 
-def _preview(value):
-    data = _json(_redact(value))
+def _redact_text(text):
+    """Handle quoted/structured credential values in otherwise plain text too."""
+    fragments, consumed = [], 0
+    decoder = json.JSONDecoder()
+    for match in _FIELD_ASSIGNMENT.finditer(text):
+        if match.start() < consumed:
+            continue
+        key = match["key"]
+        key = json.loads(key) if key.startswith('"') else key.strip("'")
+        if not _SECRET_KEY.search(key):
+            continue
+        start = match.end()
+        _check(start < len(text), "unsafe_credential_format")
+        if text[start] in '"[{':
+            try:
+                _, end = decoder.raw_decode(text, start)
+            except ValueError:
+                raise RepairToolError("unsafe_credential_format") from None
+        elif text[start] == "'":
+            value = re.match(r"'(?:\\.|[^'\\])*'", text[start:], re.S)
+            _check(value is not None, "unsafe_credential_format")
+            end = start + value.end()
+        else:
+            boundary = re.search(r"[\r\n,;\f]", text[start:])
+            end = start + boundary.start() if boundary else len(text)
+        # Keep source line/page boundaries even when a structured value spans them.
+        separators = "".join(char for char in text[start:end] if char in "\r\n\f")
+        fragments.extend((text[consumed:start], '"[redacted]"' + separators))
+        consumed = end
+    redacted = "".join(fragments) + text[consumed:]
+    return _SECRET_ASSIGNMENT.sub("[redacted]", _SECRET_TEXT.sub("[redacted]", redacted))
+
+
+def _preview(value, *, already_redacted=False):
+    data = _json(value if already_redacted else _redact(value))
     if len(data) > 11500:
         size = 8500
         full = data
@@ -503,11 +539,32 @@ class EditorialWorkspace:
         _write(path, data + _json(record) + b"\n")
 
 
+def _slot_nonempty(value):
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, dict):
+        content = [
+            child
+            for key, child in value.items()
+            if key
+            not in _IDENTITY | {"source_refs", "source_id", "source_ref", "span_id", "content_hash"}
+            and child is not None
+            and child not in ([], {})
+        ]
+        return bool(content) and all(_slot_nonempty(child) for child in content)
+    if isinstance(value, list):
+        return bool(value) and all(_slot_nonempty(child) for child in value)
+    return value is not None
+
+
 def _preserve(old, new, policy, path=""):
     if old is not None:
         _check(type(old) is type(new), "schema_type_changed")
+    if isinstance(old, str) and old.strip():
+        _check(bool(new.strip()), "empty_fact")
     if isinstance(old, dict):
         _check(isinstance(new, dict), "protected_structure")
+        _check(old.keys() <= new.keys(), "structured_key_dropped")
         if old.get("kind") == "repeated_comparison":
             _check(new == old, "protected_measurement")
         for key in set(old) | set(new):
@@ -534,10 +591,20 @@ def _preserve(old, new, policy, path=""):
                 _preserve(old[key], new[key], policy, pointer)
     elif isinstance(old, list) and isinstance(new, list):
         _check(len(new) >= len(old), "accepted_item_dropped")
+        if path.rsplit("/", 1)[-1] not in {
+            "source_refs",
+            "citation_bindings",
+            "sources",
+            "source_ids",
+        }:
+            _check(all(_slot_nonempty(slot) for slot in new), "empty_fact_slot")
         if path.rsplit("/", 1)[-1] in {"units", "mechanisms"}:
             _check(len(new) == len(old), "unit_identity_changed")
         for index, (before, after) in enumerate(zip(old, new)):
             _preserve(before, after, policy, path + f"/{index}")
+        if old:
+            for index in range(len(old), len(new)):
+                _preserve(old[0], new[index], policy, path + f"/{index}")
 
 
 class RepairToolExecutor:
@@ -610,12 +677,12 @@ class RepairToolExecutor:
                 error_code=code,
             )
 
-    def _result(self, call, value, *, source_ref=None, **fields):
+    def _result(self, call, value, *, source_ref=None, already_redacted=False, **fields):
         return ToolResult(
             call_id=call.call_id,
             name=call.name,
             status=ItemStatus.OK,
-            preview=_preview(value),
+            preview=_preview(value, already_redacted=already_redacted),
             source_ref=source_ref or self.entry.working_ref,
             **fields,
         )
@@ -631,8 +698,12 @@ class RepairToolExecutor:
         _check(len(ranges) == 1, "invalid_source_range")
         kind = next(iter(ranges))
         context = {}
+        try:
+            document, is_json = _redact(json.loads(raw)), True
+        except (json.JSONDecodeError, UnicodeError):
+            document, is_json = None, False
         if kind == "json_pointer":
-            document = json.loads(raw)
+            _check(is_json, "invalid_source_json")
             parts = _pointer(args[kind])
             _check(not any(_SECRET_KEY.search(part) for part in parts), "credential_denied")
             value = _at(document, parts)
@@ -641,7 +712,7 @@ class RepairToolExecutor:
                 context = {key: value for key, value in document.items() if key in _QUALIFIERS}
         else:
             bounds = args[kind]
-            text = raw.decode("utf-8")
+            text = _json(document).decode() if is_json else _redact_text(raw.decode("utf-8"))
             chunks = text.split("\f") if kind == "page_range" else text.splitlines(keepends=True)
             _check(
                 isinstance(bounds, list)
@@ -687,9 +758,10 @@ class RepairToolExecutor:
             call,
             {"fragment": text[offset:end], "context": context, "truncated": cursor is not None},
             content_hash=expected,
-            range_spec=f"{kind}={json.dumps(args[kind], ensure_ascii=False)};redacted_chars={offset}:{end}",
+            range_spec=f"{kind}={json.dumps(args[kind], ensure_ascii=False)};redacted_chars={offset}:{end};view={'json' if is_json else 'text'}",
             next_cursor=cursor,
             source_ref=identifier,
+            already_redacted=True,  # full source and context were sanitized before slicing
         )
 
     def _patch(self, call, args):
@@ -731,6 +803,8 @@ class RepairToolExecutor:
                 and (not isinstance(op["value"], str) or bool(op["value"].strip())),
                 "empty_patch",
             )
+            if parts[-1] not in {"source_refs", "citation_bindings"}:
+                _check(_slot_nonempty(op["value"]), "empty_fact_slot")
             _check(_redact(op["value"]) == op["value"], "credential_denied")
             parent = _at(updated, parts[:-1])
             if isinstance(parent, list):

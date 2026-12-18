@@ -412,6 +412,189 @@ def test_credentials_redacted_before_chunking(tmp_path):
     assert "[redacted]" in "".join(pieces)
 
 
+@pytest.mark.parametrize("selection", ["object", "array", "line_range", "page_range"])
+def test_structured_source_credentials_removed_before_serialization(tmp_path, selection):
+    sources = tmp_path / "sources"
+    sources.mkdir()
+    payload = {
+        "padding": "public evidence " * 30,
+        "token": "TOKEN_CANARY with spaces !",
+        "nested": [
+            {
+                "password": "PASSWORD_CANARY,; quote text",
+                "api_key": {"value": "OBJECT_SECRET_CANARY"},
+                "facts": "preserve public facts",
+            }
+        ],
+        "secret": ["ARRAY_SECRET_CANARY"],
+    }
+    document = {"object": payload, "array": [payload], "baseline": "public baseline"}
+    raw = encoded(document)
+    (sources / "structured.json").write_bytes(raw)
+    ws = workspace(tmp_path, source_files={"source-a": "structured.json"}, page_chars=64)
+    backend = build_repair_tool_executor(ws, "a")
+    selector = (
+        {"json_pointer": "/" + selection}
+        if selection in {"object", "array"}
+        else {selection: [1, 1]}
+    )
+    args = {"source_id": "source-a", "content_hash": sha(raw), **selector}
+    fragments, cursor = [], None
+    while True:
+        result = call(
+            backend, "read_source_evidence", {**args, **({"cursor": cursor} if cursor else {})}
+        )
+        assert result.status is ItemStatus.OK
+        assert result.content_hash == sha(raw)
+        assert "redacted_chars=" in result.range_spec
+        fragments.append(json.loads(result.preview)["fragment"])
+        cursor = result.next_cursor
+        if cursor is None:
+            break
+    combined = "".join(fragments)
+    assert len(fragments) > 1
+    assert "preserve public facts" in combined
+    assert all(
+        marker not in combined
+        for marker in (
+            "TOKEN_CANARY",
+            "PASSWORD_CANARY",
+            "OBJECT_SECRET_CANARY",
+            "ARRAY_SECRET_CANARY",
+        )
+    )
+    assert ws.verify_originals_unchanged()
+
+
+@pytest.mark.parametrize("malformed", [False, True])
+def test_plain_source_quoted_credentials_redacted_or_refused(tmp_path, malformed):
+    sources = tmp_path / "sources"
+    sources.mkdir()
+    secret = 'prefix "private_key": {"data": "PLAIN_KEY_CANARY"}'
+    if malformed:
+        secret = 'prefix "private_key": {"data": "PLAIN_KEY_CANARY"'
+    raw = ("public evidence\n" + secret + "\npublic baseline\n").encode()
+    (sources / "plain.txt").write_bytes(raw)
+    ws = workspace(tmp_path, source_files={"source-a": "plain.txt"}, page_chars=64)
+    backend = build_repair_tool_executor(ws, "a")
+    args = {"source_id": "source-a", "content_hash": sha(raw), "line_range": [1, 3]}
+    parts, cursor = [], None
+    while True:
+        result = call(
+            backend, "read_source_evidence", {**args, **({"cursor": cursor} if cursor else {})}
+        )
+        assert "PLAIN_KEY_CANARY" not in result.preview
+        if malformed:
+            assert result.status is ItemStatus.FAILED
+            break
+        assert result.status is ItemStatus.OK
+        parts.append(json.loads(result.preview)["fragment"])
+        cursor = result.next_cursor
+        if cursor is None:
+            break
+    assert "PLAIN_KEY_CANARY" not in "".join(parts)
+
+
+@pytest.mark.parametrize(
+    "updated",
+    [
+        {
+            "after": {"source_refs": ["source-a"]},
+            "conditions": [{"text": "valid condition"}],
+            "detail": "valid detail",
+        },
+        {"after": {}, "conditions": [{"text": "valid condition"}], "detail": "valid detail"},
+        {
+            "after": {"text": "  ", "source_refs": ["source-a"]},
+            "conditions": [{"text": "valid condition"}],
+            "detail": "valid detail",
+        },
+        {
+            "after": {"text": "valid behavior", "source_refs": ["source-a"]},
+            "conditions": ["  "],
+            "detail": "valid detail",
+        },
+        {
+            "after": {"text": "valid behavior", "source_refs": ["source-a"]},
+            "conditions": [{"text": " "}],
+            "detail": "valid detail",
+        },
+        {
+            "after": {"text": "valid behavior", "source_refs": ["source-a"]},
+            "conditions": [{}],
+            "detail": "valid detail",
+        },
+        {
+            "after": {"text": "valid behavior", "source_refs": ["source-a"]},
+            "conditions": [{"text": "valid condition"}],
+            "detail": "\n\t",
+        },
+        {
+            "after": {"text": "valid behavior", "source_refs": ["source-a"]},
+            "conditions": [{"text": "valid condition"}],
+        },
+    ],
+)
+def test_nested_fact_slots_reject_empty_shell_without_any_writes(tmp_path, updated):
+    original = {
+        "after": {"text": "valid behavior", "source_refs": ["source-a"]},
+        "conditions": [{"text": "valid condition"}],
+        "detail": "valid detail",
+    }
+    policy = EntryPolicy(
+        ("/technical_details",),
+        ("body_invalid",),
+        ("source-a",),
+        correctable_qualifiers=("/technical_details/conditions",),
+    )
+    ws = workspace(
+        tmp_path, entries={"a": {**DOCUMENT, "technical_details": original}}, policy=policy
+    )
+    backend = build_repair_tool_executor(ws, "a")
+    before = ws._entry_path("a").read_bytes()
+    audit = (ws.root / "EDITOR-CHANGES.jsonl").read_bytes()
+    args = patch_args(ws)
+    args["ops"] = [{"op": "replace", "path": "/technical_details", "value": updated}]
+    result = call(backend, "patch_entry_json", args)
+    assert result.status is ItemStatus.FAILED
+    assert ws._entry_path("a").read_bytes() == before
+    assert (ws.root / "EDITOR-CHANGES.jsonl").read_bytes() == audit
+    assert ws.verify_originals_unchanged()
+
+
+def test_nested_fact_and_correctable_condition_can_change_without_emptying(tmp_path):
+    before = {
+        "before": {"text": "accepted baseline"},
+        "after": {"text": "behavior to correct", "source_refs": ["source-a"]},
+        "conditions": [{"text": "condition to correct"}],
+        "detail": "detail to correct",
+    }
+    policy = EntryPolicy(
+        ("/technical_details",),
+        ("body_invalid",),
+        ("source-a",),
+        frozen_fields=("/technical_details/before/text",),
+        correctable_qualifiers=("/technical_details/conditions",),
+    )
+    ws = workspace(
+        tmp_path, entries={"a": {**DOCUMENT, "technical_details": before}}, policy=policy
+    )
+    backend = build_repair_tool_executor(ws, "a")
+    updated = {
+        **before,
+        "after": {"text": "corrected behavior", "source_refs": ["source-a"]},
+        "conditions": [{"text": "corrected condition"}],
+        "detail": "corrected detail",
+    }
+    args = patch_args(ws)
+    args["ops"] = [{"op": "replace", "path": "/technical_details", "value": updated}]
+    result = call(backend, "patch_entry_json", args)
+    assert result.status is ItemStatus.OK
+    assert ws.read_entry("a")["technical_details"] == updated
+    assert json.loads((ws.root / "EDITOR-CHANGES.jsonl").read_text())["outcome"] == "applied"
+    assert ws.verify_originals_unchanged()
+
+
 def test_original_and_external_source_tamper_detected(tmp_path):
     ws = workspace(tmp_path)
     (tmp_path / "sources/evidence.json").write_text("changed")
