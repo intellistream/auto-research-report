@@ -39,6 +39,17 @@ from .contracts import (
     validate_run_continuation,
     validate_sequence,
 )
+from .loop import (
+    LoopPolicy,
+    LoopResult,
+    LoopTurn,
+    ModelReply,
+    ModelRequest,
+    ModelRoute,
+    Verification,
+    run_tool_loop,
+)
+from .stage import LinearStageResult, PythonStageRunner, measure_stage
 
 __all__ = [
     "CONTRACT_VERSION",
@@ -60,6 +71,14 @@ __all__ = [
     "ItemOutcome",
     "ItemStatus",
     "JSONValue",
+    "LinearStageResult",
+    "LoopPolicy",
+    "LoopResult",
+    "LoopTurn",
+    "ModelReply",
+    "ModelRequest",
+    "ModelRoute",
+    "PythonStageRunner",
     "RunEnvelope",
     "RunEvent",
     "RunnerBackend",
@@ -72,9 +91,12 @@ __all__ = [
     "ToolResult",
     "ToolSpec",
     "TrackKind",
+    "Verification",
     "advance_budget",
     "evaluate_sage_chat_gate",
+    "measure_stage",
     "record_call_outcome",
+    "run_tool_loop",
     "validate_resume",
     "validate_run_continuation",
     "validate_sequence",
