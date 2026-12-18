@@ -49,7 +49,7 @@ def write_json(path, value):
     temporary = path.with_name(f".{path.name}.{uuid4().hex}.pending")
     try:
         temporary.write_text(
-            json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n"
+            json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
         for delay in (0.05, 0.10, 0.20, None):
             try:
@@ -163,7 +163,7 @@ def export_report(report, output, manifest, stage, *, font_files=None):
         output / "flow.svg", output / "flow.png", font_files=font_files
     )
     stage("markdown")
-    (output / "report.md").write_text(markdown(report), encoding="utf-8", newline="\n")
+    (output / "report.md").write_text(markdown(report), encoding="utf-8")
     stage("word")
     word(report, output / "report.docx", output / "flow.png")
     stage("export_checks")
@@ -1208,7 +1208,6 @@ def run_daily_report(
             + json.dumps(diagnostics, ensure_ascii=False, indent=2)
             + "\n```\n",
             encoding="utf-8",
-            newline="\n",
         )
 
     def save_pending_papers(batch):
@@ -1460,7 +1459,6 @@ def run_daily_report(
                 (output / events_path.name).write_text(
                     "".join(event.model_dump_json() + "\n" for _, event in failed_events),
                     encoding="utf-8",
-                    newline="\n",
                 )
             paper_selection = None
             paper_coverage = None
