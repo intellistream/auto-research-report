@@ -8,7 +8,13 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from sage_vllm_daily.agents.harness import Budget, BudgetExceeded, HarnessError, run_structured
+from sage_vllm_daily.agents.harness import (
+    Budget,
+    BudgetExceeded,
+    HarnessError,
+    ModelRequestError,
+    run_structured,
+)
 from sage_vllm_daily.agents.tools import untrusted_source
 from sage_vllm_daily.daily_report.prose import PROSE_FIELDS
 from sage_vllm_daily.review.rules import extract_numbers
@@ -47,6 +53,8 @@ def failure_diagnostic(error, stage, *, attempt=1):
         code = "step_timeout" if error.resource == "seconds" else "step_token_budget"
     elif isinstance(error, ResearchDeadline):
         code = "deadline"
+    elif isinstance(error, ModelRequestError):
+        code = "model_request_rejected"
     elif isinstance(error, HarnessError) and error.details:
         code = "model_schema_error"
     elif isinstance(error, CitationError):

@@ -3,7 +3,12 @@
 import json
 import time
 
-from sage_vllm_daily.agents.harness import BudgetExceeded, HarnessError, ModelTransportError
+from sage_vllm_daily.agents.harness import (
+    BudgetExceeded,
+    HarnessError,
+    ModelRequestError,
+    ModelTransportError,
+)
 
 READING_STAGE_TOKENS = 320000
 
@@ -178,6 +183,9 @@ class CountedModel:
             # A card's tokens/timeout do not exhaust this query's attempts or
             # deadline. Retain the local failure and let later stages proceed.
             record.update(status="budget_exhausted", resource=error.resource)
+            raise
+        except ModelRequestError:
+            record.update(status="request_rejected")
             raise
         except ModelTransportError as error:
             record.update(status=error.code, usage_unknown=True)
