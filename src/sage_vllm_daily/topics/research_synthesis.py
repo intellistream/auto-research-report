@@ -727,12 +727,12 @@ def _supported_claim(claim, context, sentence):
                 return True
             # Literal implementation sizes/counts can bind without a performance
             # metric, but only to the same named structural fact and value order.
-            structural = r"\blines?(?:\s+of\s+code)?\b|\b(?:LOC|RPCs?)\b|代码行|行\s*(?:[A-Za-z][\w+/-]*|代码)"
+            structural = _structural_counts(claim)
             if (
-                re.search(structural, claim, re.I)
-                and re.search(structural, source, re.I)
-                and numbers == [(n.value, n.unit) for n in _numbers(source)]
-                and (exact or _technical_entities(claim) & _technical_entities(source))
+                structural
+                and structural == _structural_counts(source)
+                and _technical_entities(claim, structural=True)
+                <= _technical_entities(source, structural=True)
                 and not _GAIN.search(claim)
             ):
                 return True
@@ -814,7 +814,10 @@ def _requires_measurement_binding(claim, context, *, path):
         if _metrics(remaining) and _RESULT_ASSERTION.search(remaining):
             return True
         return bool(_GAIN.search(remaining) and not _PLAN_OPERATION.search(remaining))
-    return bool(_numbers(claim) or _CHINESE_QUANTITY.search(claim) or _GAIN.search(claim))
+    table_hardware = re.fullmatch(r"comparisonTables\.\d+\.title", path) and _HARDWARE.search(claim)
+    return bool(
+        _numbers(claim) or _CHINESE_QUANTITY.search(claim) or _GAIN.search(claim) or table_hardware
+    )
 
 
 def _research_bindings(candidate, readings, papers, pull_requests=(), *, allow_local=False):
@@ -839,6 +842,20 @@ def _research_bindings(candidate, readings, papers, pull_requests=(), *, allow_l
             (f"{kind}.{index}.", row)
             for kind in ("sections", "taxonomy", "gaps")
             for index, row in enumerate(body[kind])
+        ),
+        *(
+            (
+                f"comparisonTables.{i}.",
+                {
+                    "title": table["title"],
+                    "sourceIds": list(
+                        dict.fromkeys(
+                            source_id for row in table["rows"] for source_id in row["sourceIds"]
+                        )
+                    ),
+                },
+            )
+            for i, table in enumerate(body["comparisonTables"])
         ),
         *(
             (f"comparisonTables.{i}.rows.{j}.", row)
@@ -933,16 +950,60 @@ def _ensure_comparison_tables(body, plan, bound):
     return body
 
 
-def _technical_entities(text):
+def _structural_counts(text):
+    """Bind every structural value to its own counter, never a bag of units."""
+    objects = []
+    for kind, pattern in (
+        ("rpc", r"\bRPCs?(?:\s+calls?)?\b|远程(?:过程|函数)调用"),
+        ("calls", r"\bcalls?\b|调用(?:次数|数)|次调用"),
+        ("code_lines", r"\b(?:lines?|LOC)\b|代码行|行数|(?<=\d)\s*行|行(?=\s*(?:[A-Za-z]|代码))"),
+    ):
+        for match in re.finditer(pattern, text, re.I):
+            if kind == "calls" and any(
+                start <= match.start() < end for start, end, label in objects if label == "rpc"
+            ):
+                continue
+            objects.append((*match.span(), kind))
+    numbers = _numbers(text)
+    signature = []
+    for index, number in enumerate(numbers):
+        previous = numbers[index - 1].end if index else 0
+        following = numbers[index + 1].start if index + 1 < len(numbers) else len(text)
+        after = [
+            (start - number.end, kind)
+            for start, end, kind in objects
+            if number.end <= start < following
+        ]
+        before = [
+            (number.start - end, kind)
+            for start, end, kind in objects
+            if previous <= end <= number.start
+        ]
+        nearest = sorted([*after, *before])
+        if (
+            not nearest
+            or len({kind for distance, kind in nearest if distance == nearest[0][0]}) != 1
+        ):
+            return []
+        signature.append((number.value, number.unit, nearest[0][1]))
+    return signature
+
+
+def _technical_entities(text, *, structural=False):
     # Preserve identifiers/method names while excluding generic prose and digits.
-    words = re.findall(r"[A-Za-z][A-Za-z0-9_]*(?:[-.][A-Za-z0-9_]+)*", text.casefold())
+    words = re.findall(r"[A-Za-z][A-Za-z0-9_]*(?:\+\+|#)?(?:[-.][A-Za-z0-9_]+)*", text.casefold())
     generic = set(
         "the a an on at in of to is are was were and or for with by from this that "
         "it its under when while using use uses value values set mode size batch "
         "latency throughput speedup result results increases decreases reduces "
-        "improves baseline compared tokens token ms gpu npu".split()
+        "improves baseline compared tokens token ms gpu npu "
+        "implementation implementations contains contain has have had includes include including code codebase line lines loc rpc rpcs call calls "
+        "different approximately about around implemented written comprises comprise consists consist "
+        "patch size total roughly approximately".split()
     )
-    return {word for word in words if len(word) > 2 and word not in generic}
+    if structural:
+        generic -= {"gpu", "npu"}  # Hardware classes qualify implementation counts too.
+    return {word for word in words if word not in generic}
 
 
 def _matched_numeric_source(claim, context, excerpts, numbers):
@@ -957,6 +1018,13 @@ def _matched_numeric_source(claim, context, excerpts, numbers):
             ):
                 continue
             source_entities = _technical_entities(part)
+            structural = _structural_counts(claim)
+            if structural and (
+                structural != _structural_counts(part)
+                or not _technical_entities(claim, structural=True)
+                <= _technical_entities(part, structural=True)
+            ):
+                continue
             overlap = entities & source_entities
             # Configuration names are binding even for small integers. Hardware
             # differences can instead be the very condition failure being

@@ -10,7 +10,7 @@ import pytest
 import test_topic_research_synthesis as fixture
 from test_topic_research_quality import research_report
 
-from sage_vllm_daily.agents.harness import Budget, LLMClient
+from sage_vllm_daily.agents.harness import Budget, HarnessError, LLMClient
 from sage_vllm_daily.config import ModelConfig
 from sage_vllm_daily.topics import evidence_reading as reader
 from sage_vllm_daily.topics import query, query_plan
@@ -118,6 +118,155 @@ def test_scope_metric_and_value_order_stay_strict():
     assert not synthesis._supported_claim(
         "ITL is 13.18–12.65 ms", "ITL is 13.18–12.65 ms", {"text": source, "context": source}
     )
+
+
+@pytest.mark.parametrize(
+    "source,claim",
+    [
+        (
+            "The implementation contains 19,000 lines of Python code.",
+            "The implementation contains 19,000 lines of Rust code.",
+        ),
+        (
+            "The implementation contains 19,000 lines of Python code.",
+            "A different implementation contains 19,000 RPCs.",
+        ),
+        (
+            "The implementation contains 19,000 lines of Python code.",
+            "实现包含 19,000 行 Python/Rust 代码。",
+        ),
+        (
+            "The implementation contains 19,000 lines of Python code.",
+            "实现包含 19,000 行 C++ 代码。",
+        ),
+        ("The implementation contains 19,000 lines of C++ code.", "实现包含 19,000 行 C 代码。"),
+        (
+            "The implementation contains 19,000 lines of Python code.",
+            "CUDA 实现包含 19,000 行 Python 代码。",
+        ),
+        (
+            "The CPU implementation contains 19,000 lines of Python code.",
+            "GPU 实现包含 19,000 行 Python 代码。",
+        ),
+        (
+            "The implementation contains 19,000 lines of Python code.",
+            "实现包含 19,000 行 Python/CuTe DSL 代码。",
+        ),
+        (
+            "Alpha implementation contains 19,000 lines of Python code.",
+            "Beta implementation contains 19,000 lines of Python code.",
+        ),
+        (
+            "The implementation contains 19,000 RPCs.",
+            "The implementation contains 19,000 function calls.",
+        ),
+        (
+            "The implementation contains 19,000 lines of Python code and 3,559 RPCs.",
+            "The implementation contains 19,000 RPCs and 3,559 lines of Python code.",
+        ),
+    ],
+)
+def test_structural_counts_cannot_swap_counter_language_or_implementation(source, claim):
+    paper = {"id": "paper-1", "summary": source}
+    with pytest.raises(CitationError):
+        synthesis.validate_research_bindings(draft(claim), [fixture.reading(paper)], [paper])
+    _, warnings = synthesis._research_bindings(draft(claim), [fixture.reading(paper)], [paper])
+    assert warnings and all(w["matchedSourceId"] is None for w in warnings)
+
+
+@pytest.mark.parametrize(
+    "source,claim",
+    [
+        (
+            "The implementation contains 19,000 lines of Python code.",
+            "The implementation contains 19,000 lines of Python code.",
+        ),
+        (
+            "The implementation contains 19,000 lines of Python code.",
+            "The implementation has 19,000 LOC of Python code.",
+        ),
+        (
+            "The implementation contains about 19,000 lines of Python/CuTe DSL code.",
+            "实现约为 19,000 行 Python/CuTe DSL 代码。",
+        ),
+        ("The implementation contains 19,000 lines of C++ code.", "实现包含 19,000 行 C++ 代码。"),
+        ("The implementation contains 19,000 lines of Go code.", "实现包含 19,000 行 Go 代码。"),
+        (
+            "The CUDA implementation contains 19,000 lines of Python code.",
+            "CUDA 实现包含 19,000 行 Python 代码。",
+        ),
+        (
+            "The GPU implementation contains 19,000 lines of Python code.",
+            "GPU 实现包含 19,000 行 Python 代码。",
+        ),
+        (
+            "The implementation contains 19,000 RPC calls.",
+            "The implementation contains 19,000 RPCs.",
+        ),
+        (
+            "The implementation contains 19,000 function calls.",
+            "The implementation contains 19,000 function calls.",
+        ),
+    ],
+)
+def test_faithful_structural_counts_keep_object_and_explicit_entities(source, claim):
+    paper = {"id": "paper-1", "summary": source}
+    assert synthesis.validate_research_bindings(draft(claim), [fixture.reading(paper)], [paper])
+
+
+def table_draft(title):
+    body = draft("机制复用缓存状态。")
+    body["comparisonTables"] = comparison_report()["comparisonTables"]
+    body["comparisonTables"][0]["title"] = title
+    body["comparisonTables"][0]["rows"][0]["sourceIds"] = ["paper-1"]
+    return body
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "吞吐提升 999%，已在 A100 实测",
+        "已在 A100 实测",
+        "Throughput improves 999% over Other baseline.",
+    ],
+)
+def test_unbound_table_title_has_precise_diagnostic_and_stops_all_exports(title, tmp_path):
+    paper = {"id": "paper-1", "summary": "The mechanism reuses cache state."}
+    body = table_draft(title)
+    readings = [fixture.reading(paper)]
+    _, warnings = synthesis._research_bindings(body, readings, [paper])
+    assert warnings and {w["path"] for w in warnings} == {"comparisonTables.0.title"}
+    outputs = {
+        "html": html_report,
+        "md": lambda report: render_agent_markdown(
+            report, job_id="offline", source_commit="frozen"
+        ),
+        "pdf": lambda report: render_pdf(report, tmp_path / "unsafe.pdf"),
+    }
+    for kind, render in outputs.items():
+        with pytest.raises(CitationError):
+            checked = synthesis.validate_research_bindings(body, readings, [paper])
+            render({**comparison_report(), **checked})
+        assert not (tmp_path / f"unsafe.{kind}").exists()
+
+
+@pytest.mark.parametrize("title", ["方法与工程边界", "On A100, throughput increases by 19.9%."])
+def test_structure_only_or_same_source_factual_table_titles_pass(title):
+    paper = {"id": "paper-1", "summary": "On A100, throughput increases by 19.9%."}
+    assert synthesis.validate_research_bindings(
+        table_draft(title), [fixture.reading(paper)], [paper]
+    )
+
+
+def test_table_title_cannot_borrow_an_unreferenced_source():
+    paper = {"id": "paper-1", "summary": "The mechanism reuses cache state."}
+    unrelated = {"id": "other", "summary": "On A100, throughput increases by 19.9%."}
+    with pytest.raises(CitationError):
+        synthesis.validate_research_bindings(
+            table_draft(unrelated["summary"]),
+            [fixture.reading(paper), fixture.reading(unrelated)],
+            [paper, unrelated],
+        )
 
 
 def test_withdrawal_keeps_complete_prose_and_relocates_current_diagnostics():
@@ -242,7 +391,9 @@ def sources():
     return papers, prs
 
 
-@pytest.mark.parametrize("failure", ["schema", "unknown", "timeout", "unavailable"])
+@pytest.mark.parametrize(
+    "failure", ["schema", "unknown", "valueerror", "timeout", "unavailable", "not_sent"]
+)
 def test_pr_reserved_pool_survives_two_failures_and_paper_pressure(monkeypatch, failure):
     papers, prs = sources()
     stage = Budget("topic-evidence-reading", max_tokens=180000, max_seconds=120)
@@ -250,6 +401,9 @@ def test_pr_reserved_pool_survives_two_failures_and_paper_pressure(monkeypatch, 
     monkeypatch.setattr(deadline, "budget", lambda *args: stage)
     monkeypatch.setattr(reader, "READING_STAGE_TOKENS", 180000)
     sent = []
+
+    class ModelRequestRejected(httpx.LocalProtocolError):
+        delivery_state = {"stage": "not_sent", "usage": "none", "retry_safe": False}
 
     def respond(request):
         _, payload = fixture.unpack(request)
@@ -260,8 +414,12 @@ def test_pr_reserved_pool_survives_two_failures_and_paper_pressure(monkeypatch, 
                 raise httpx.RemoteProtocolError("synthetic unknown response", request=request)
             if failure == "timeout":
                 raise httpx.ReadTimeout("synthetic timeout", request=request)
+            if failure == "valueerror":
+                raise ValueError("synthetic ambiguous send failure")
             if failure == "unavailable":
                 return httpx.Response(503)
+            if failure == "not_sent":
+                raise ModelRequestRejected("synthetic local admission rejection", request=request)
             return fixture.response({"readings": []})
         data = fixture.response(
             {"readings": [fixture.reading(s) for s in payload["sources"]]}
@@ -284,14 +442,51 @@ def test_pr_reserved_pool_survives_two_failures_and_paper_pressure(monkeypatch, 
             pr_decisions=[{"sourceId": p["id"], "relevance": "direct"} for p in prs],
         )
         assert raw.trace.records[0].get("usage_unknown") is (
-            True if failure in {"unknown", "timeout"} else None
+            True if failure in {"unknown", "timeout", "valueerror"} else None
         )
+        if failure in {"unknown", "timeout", "valueerror", "unavailable"}:
+            assert stage.tokens == 90000
+        if failure == "not_sent":
+            assert stage.tokens == 60000
+            assert all(
+                row["tokens"] == 0 and row["status"] == "request_rejected"
+                for row in raw.trace.records[:2]
+            )
+            assert all(
+                row["delivery_state"] == ModelRequestRejected.delivery_state
+                and row["error_context"]["send_started"] is False
+                for row in raw.trace.records[:2]
+            )
     by_id = {r["sourceId"]: r for r in rows}
     assert all(by_id[f"pr{i}"]["readStatus"] == "read" for i in range(2, 6))
     assert all(sent.count(f"pr{i}") == 1 for i in range(6))
     assert any(by_id[p["id"]]["readStatus"] == "read" for p in papers[:6])
     assert stage.tokens <= stage.max_tokens
     assert reader.validate_excerpt_bindings(rows, papers, prs) == rows
+
+
+@pytest.mark.parametrize(
+    "state,records,unknown",
+    [
+        ({"stage": "not_sent", "usage": "none"}, [{"usage_unknown": True}], False),
+        ({"stage": "sent_or_unknown"}, [], True),
+        (
+            {"stage": "server_rejected", "usage": "unknown"},
+            [{"tokens": 0, "usage_estimated": False}],
+            True,
+        ),
+        (None, [{"tokens": 1000, "usage_estimated": False, "status": "validation_error"}], False),
+        (None, [{"tokens": 1000, "usage_estimated": True}], True),
+        (None, [], False),
+    ],
+)
+def test_local_reservation_uses_authoritative_state_not_zero_or_estimated_counters(
+    state, records, unknown
+):
+    assert (
+        reader._unknown_reading_usage(HarnessError("offline", delivery_state=state), records)
+        is unknown
+    )
 
 
 def test_relevant_background_survives_candidate_and_reading_caps(monkeypatch):

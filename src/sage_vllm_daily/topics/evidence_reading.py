@@ -12,7 +12,6 @@ from sage_vllm_daily.agents.harness import (
     Budget,
     BudgetExceeded,
     HarnessError,
-    ModelTransportError,
     run_structured,
 )
 from sage_vllm_daily.agents.tools import untrusted_source
@@ -39,6 +38,21 @@ limitations 说明实际阅读范围能与不能支持什么；不因未提及�
 READING_CALL_TOKENS = 48000
 READING_CONTEXT_TOKENS = 64000
 READING_OUTPUT_RESERVE = 8192
+
+
+def _unknown_reading_usage(error, records):
+    """Use host delivery/usage receipts; zero counters on an error prove nothing."""
+    receipt = records[-1] if records else {}
+    state = getattr(error, "delivery_state", None) or receipt.get("delivery_state") or {}
+    if state.get("stage") == "not_sent" and state.get("usage") == "none":
+        return False
+    if state.get("usage") == "unknown" or receipt.get("usage_unknown") is True:
+        return True
+    tokens = receipt.get("tokens")
+    if type(tokens) is int and tokens > 0 and receipt.get("usage_estimated") is False:
+        return False  # Already charged authoritative usage, including invalid output.
+    context = getattr(error, "error_context", None) or receipt.get("error_context") or {}
+    return bool(state or receipt or context.get("send_started") or context.get("body_started"))
 
 
 def _reading_payload(batch, query_plan, catalogs):
@@ -543,6 +557,9 @@ def read_evidence(
     reserved = 4 if remaining is not None and remaining >= 5 else 2
 
     def read_batch(batch, budget, *, repair=False):
+        trace = getattr(getattr(model, "trace", None), "records", [])
+        trace_start = len(trace)
+        call_started = False
         try:
             deadline.check()
             budget.check()
@@ -565,6 +582,7 @@ def read_evidence(
                     )
                 return
             payload = _reading_payload(batch, query_plan, catalogs)
+            call_started = True
             result = run_structured(
                 "research",
                 READING_PROMPT,
@@ -575,7 +593,8 @@ def read_evidence(
                 max_retries=0,
             ).model_dump()["readings"]
         except (HarnessError, httpx.HTTPError, ValueError, ResearchDeadline) as error:
-            if isinstance(error, ModelTransportError) and not error.retry_safe:
+            unknown_usage = call_started and _unknown_reading_usage(error, trace[trace_start:])
+            if unknown_usage:
                 # Unknown usage remains reserved locally as well as in the site
                 # wallet. Never retry or release it just because no tokens arrived.
                 budget.add_tokens(max(0, budget.max_tokens - budget.tokens))
@@ -592,6 +611,7 @@ def read_evidence(
             )
             if (
                 not repair
+                and not unknown_usage
                 and repairable
                 and budget.remaining_seconds >= 5
                 and deadline.remaining >= 5
