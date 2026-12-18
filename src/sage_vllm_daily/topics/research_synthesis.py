@@ -11,6 +11,7 @@ from sage_vllm_daily.agents.harness import HarnessError, run_structured
 from sage_vllm_daily.agents.tools import untrusted_source
 
 from .evidence_reading import excerpt_sentences, validate_excerpt_bindings
+from .model_budget import ResearchContextOptions, research_context_model
 from .quantities import extract_numbers, normalize_quantities
 from .query_plan import needs_method_comparison
 from .verification import CitationError, ResearchDeadline, ReviewIssue, StrictResult
@@ -2221,7 +2222,13 @@ def synthesize_research(
     previous=None,
     review=None,
     progress=None,
+    research_context_options=None,
 ):
+    context_options = (
+        ResearchContextOptions() if research_context_options is None else research_context_options
+    )
+    if not isinstance(context_options, ResearchContextOptions):
+        raise ValueError("research_context_options must be ResearchContextOptions")
     if progress:
         progress()
     deadline.check()
@@ -2254,7 +2261,7 @@ def synthesize_research(
         untrusted_source(json.dumps(payload, ensure_ascii=False), "research-evidence"),
         ResearchBody,
         budget,
-        client=model,
+        client=research_context_model(model, payload, "research-evidence", context_options),
         max_retries=1,
         retry_truncated=True,
     ).model_dump()
@@ -2293,7 +2300,9 @@ def synthesize_research(
                 untrusted_source(json.dumps(repair_payload, ensure_ascii=False), "local-repair"),
                 LocalRepairs,
                 repair_budget,
-                client=model,
+                client=research_context_model(
+                    model, repair_payload, "local-repair", context_options
+                ),
                 max_retries=0,
             ).model_dump()["repairs"]
             allowed_paths = {row["path"] for row in repairable}
