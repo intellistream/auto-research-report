@@ -129,41 +129,94 @@ def _research_wire(client, role, messages, budget, kwargs):
 
 
 def _repair_targets(payload):
-    """Only explicit paths/indexes authorize omission of other draft sections."""
-    draft = payload.get("previousDraft") or {}
-    paths = set()
-    source_ids = set()
-    review = payload.get("review") or {}
-    rows = [
-        *payload.get("bindingWarnings", []),
-        *review.get("issues", []),
-        *draft.get("needsReview", []),
-    ]
-    for row in rows:
-        if isinstance(row.get("path"), str):
-            paths.add(row["path"])
-        source_ids.update(row.get("sourceIds", []))
-        if not row.get("path"):
-            # A source-bound review without a paragraph locator protects every
-            # section citing that source; an unlocated issue protects all prose.
-            paths.update(
-                f"sections.{index}"
-                for index, section in enumerate(draft.get("sections", []))
-                if not row.get("sourceIds")
-                or set(row["sourceIds"]) & set(section.get("sourceIds", []))
-            )
-    for key in ("questionAssessments", "requirementAssessments"):
-        for row in review.get(key, []):
-            if row.get("verdict") != "supported":
-                paths.update(f"sections.{index}" for index in row.get("sectionIndexes", []))
-                source_ids.update(row.get("sourceIds", []))
-    targets = set()
-    for index, section in enumerate(draft.get("sections", [])):
-        prefix = f"sections.{index}"
-        if any(path == prefix or path.startswith(prefix + ".") for path in paths):
-            targets.add(index)
-            source_ids.update(section.get("sourceIds", []))
-    return targets, source_ids
+    """Return validated local targets, or None to prohibit every omission.
+
+    Ambiguity in ANY row dominates all other located issues. Source locators
+    must resolve to one evidence row and every chapter citing that source;
+    booleans, stale indexes, unknown IDs and malformed containers are not hints.
+    """
+
+    def require(condition):
+        if not condition:
+            raise ValueError("ambiguous repair locator")
+
+    try:
+        draft = payload.get("previousDraft")
+        review = payload.get("review")
+        review = {} if review is None else review
+        require(type(draft) is dict and type(review) is dict)
+        sections, readings = draft.get("sections", []), payload.get("readings", [])
+        require(type(sections) is list and type(readings) is list)
+        evidence_counts = {}
+        for reading in readings:
+            identity = reading["sourceId"]
+            require(type(identity) is str and bool(identity.strip()))
+            evidence_counts[identity] = evidence_counts.get(identity, 0) + 1
+
+        def checked_sources(value):
+            require(type(value) is list)
+            require(all(type(identity) is str and bool(identity.strip()) for identity in value))
+            require(len(set(value)) == len(value))
+            require(all(evidence_counts.get(identity) == 1 for identity in value))
+            return set(value)
+
+        source_sections = {}
+        section_sources = []
+        for index, section in enumerate(sections):
+            refs = checked_sources(section["sourceIds"])
+            require(bool(refs))
+            section_sources.append(refs)
+            for identity in refs:
+                source_sections.setdefault(identity, set()).add(index)
+
+        rows = []
+        for container, key, assessment in (
+            (payload, "bindingWarnings", False),
+            (draft, "needsReview", False),
+            (review, "issues", False),
+            (review, "questionAssessments", True),
+            (review, "requirementAssessments", True),
+        ):
+            entries = container.get(key, [])
+            require(type(entries) is list)
+            rows.extend((row, assessment) for row in entries)
+
+        targets, source_ids = set(), set()
+        for row, assessment in rows:
+            require(type(row) is dict)
+            indexes = row.get("sectionIndexes", [])
+            require(type(indexes) is list)
+            require(all(type(index) is int and 0 <= index < len(sections) for index in indexes))
+            require(len(set(indexes)) == len(indexes))
+            refs = checked_sources(row.get("sourceIds", []))
+            require(all(identity in source_sections for identity in refs))
+            if assessment and row.get("verdict") == "supported":
+                continue
+            located = set(indexes)
+            for identity in refs:
+                located.update(source_sections[identity])
+            if not assessment and "path" in row:
+                # Path-only binding warnings are legitimate local locators, but
+                # stale/malformed paths cannot be rescued by another good row.
+                path = row["path"]
+                require(type(path) is str and bool(path))
+                parts, value = path.split("."), draft
+                for part in parts:
+                    if isinstance(value, dict):
+                        value = value[part]
+                    else:
+                        require(type(value) is list and part.isascii() and part.isdecimal())
+                        value = value[int(part)]
+                if len(parts) >= 2 and parts[0] == "sections":
+                    located.add(int(parts[1]))
+            require(bool(located))
+            targets.update(located)
+            source_ids.update(refs)
+            for index in located:
+                source_ids.update(section_sources[index])
+        return targets, source_ids
+    except (ValueError, TypeError, KeyError, AttributeError, IndexError):
+        return None, set()
 
 
 def _context_packet(payload, core, cap):
@@ -175,6 +228,8 @@ def _context_packet(payload, core, cap):
     """
     packet = deepcopy(payload)
     targets, source_ids = _repair_targets(payload)
+    if targets is None:
+        return packet
     draft = packet.get("previousDraft") or {}
     previews = []
 
@@ -272,6 +327,8 @@ class ResearchContextModel:
                 self.measurements.append(measured)
                 return messages
             if self.payload.get("previousDraft") is not None:
+                if _repair_targets(self.payload)[0] is None:
+                    raise ModelRequestRejected(measured.error_code)
                 for cap in (4096, 2048, 1024, 512):
                     packet = _context_packet(self.payload, self.core, cap)
                     prepared = deepcopy(messages)

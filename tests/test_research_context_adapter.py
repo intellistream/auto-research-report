@@ -427,6 +427,276 @@ def test_unlocated_review_never_silently_omits_unknown_required_prose():
     assert not calls and data == before and budget.reservations == 0
 
 
+def assert_unlocated_refusal(data, context_options=None):
+    before = json.dumps(data, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    calls = []
+    with client_for(calls) as client:
+        model = adapter.CountedModel(client, Deadline(1800))
+        wrapped = adapter.ResearchContextModel(
+            model, data, "local-repair", context_options or options(128 * 1024)
+        )
+        budget = ReservationProbe("topic-research-local-repair", max_tokens=96000)
+        assert adapter._repair_targets(data)[0] is None
+        assert wrapped._measure("research", messages(data, budget), budget, {}).admitted is False
+        assert adapter._context_packet(data, wrapped.core, 512) == data
+        with pytest.raises(adapter.ModelRequestRejected) as caught:
+            wrapped.complete("research", messages(data, budget), budget)
+        assert not calls and not model.attempts and budget.reservations == budget.tokens == 0
+        assert caught.value.delivery_state == {
+            "stage": "not_sent",
+            "usage": "none",
+            "retry_safe": False,
+        }
+        assert caught.value.usage_state == "none" and caught.value.retry_safe is False
+        assert before == json.dumps(data, ensure_ascii=False, sort_keys=True).encode("utf-8")
+
+
+def pending_assessment(**kwargs):
+    return {
+        "verdict": "needs_evidence",
+        "reason": "仍需对照完整证据。",
+        "sectionIndexes": [],
+        "sourceIds": [],
+        **kwargs,
+    }
+
+
+@pytest.mark.parametrize("constraint", ["fits", "bytes", "tokens"])
+def test_valid_review_mixed_with_unlocated_question_preserves_everything(constraint):
+    data = payload(3000 if constraint == "bytes" else 1)
+    data["queryPlan"] = {
+        "questions": [{"id": "q1", "text": "吞吐如何？"}, {"id": "q2", "text": "边界如何？"}],
+        "requestedOutputs": ["mechanism"],
+    }
+    review = {
+        "approved": False,
+        "questionAssessments": [
+            pending_assessment(
+                questionId="q1", verdict="supported", sourceIds=["paper-1"], sectionIndexes=[0]
+            ),
+            pending_assessment(questionId="q2"),
+        ],
+        "requirementAssessments": [
+            pending_assessment(
+                requirementId="mechanism",
+                verdict="supported",
+                sourceIds=["paper-1"],
+                sectionIndexes=[0],
+            ),
+        ],
+        "issues": [
+            {
+                "kind": "scope_mismatch",
+                "claim": EVIDENCE,
+                "reason": "核实本节适用条件。",
+                "sourceIds": ["paper-1"],
+            }
+        ],
+    }
+    data["review"] = synthesis.ResearchReview.model_validate(review).model_dump()
+    assert {row["questionId"] for row in data["review"]["questionAssessments"]} == {
+        row["id"] for row in data["queryPlan"]["questions"]
+    }
+    assert {row["requirementId"] for row in data["review"]["requirementAssessments"]} == {
+        "mechanism"
+    }
+    if constraint != "fits":
+        context_options = options(128 * 1024)
+        if constraint == "tokens":
+            context_options = replace(context_options, context_window_tokens=6000)
+        assert_unlocated_refusal(data, context_options)
+    else:
+        calls = []
+        before = deepcopy(data)
+        with client_for(calls) as client:
+            budget = ReservationProbe("topic-research-local-repair", max_tokens=96000)
+            wrapped = adapter.ResearchContextModel(
+                client, data, "local-repair", options(128 * 1024)
+            )
+            assert adapter._repair_targets(data)[0] is None
+            assert adapter._context_packet(data, wrapped.core, 512) == before
+            wrapped.complete("research", messages(data, budget), budget)
+        assert len(calls) == budget.reservations == 1
+        assert unpack(calls[0]) == data == before
+
+
+@pytest.mark.parametrize(
+    "kind", ["questionAssessments", "requirementAssessments"], ids=["question", "requirement"]
+)
+@pytest.mark.parametrize("mixed", [False, True], ids=["alone", "mixed"])
+@pytest.mark.parametrize(
+    "verdict",
+    ["needs_evidence", "partial", "unsupported", "unknown", None],
+    ids=["needs", "partial", "unsupported", "unknown", "missing"],
+)
+def test_any_non_supported_unlocated_assessment_blocks_omission(kind, mixed, verdict):
+    data = payload(3000)
+    row = pending_assessment()
+    if verdict is None:
+        row.pop("verdict")
+    else:
+        row["verdict"] = verdict
+    data["review"][kind] = [
+        *([pending_assessment(sectionIndexes=[0], sourceIds=["paper-1"])] if mixed else []),
+        row,
+    ]
+    if not mixed:
+        data["bindingWarnings"] = []
+        data["previousDraft"]["needsReview"] = []
+    assert_unlocated_refusal(data)
+
+
+@pytest.mark.parametrize(
+    "kind", ["questionAssessments", "requirementAssessments"], ids=["question", "requirement"]
+)
+@pytest.mark.parametrize("locator", ["sources", "indexes"], ids=["source-only", "multi-index"])
+def test_reliable_assessments_keep_all_related_chapters_and_evidence(kind, locator):
+    data = payload(3000)
+    data["readings"][1]["excerpts"] = [{"text": "完整的背景条件与基线。"}]
+    data["previousDraft"]["sections"].extend(
+        [
+            {
+                "title": "同一来源的另一节",
+                "paragraphs": ["原有完整条件。"],
+                "sourceIds": ["background"],
+            },
+            {"title": "无关材料", "paragraphs": ["不相关的背景。" * 100], "sourceIds": ["other"]},
+        ]
+    )
+    data["readings"].append(
+        {
+            "sourceId": "other",
+            "readDepth": "full_text_sections",
+            "relevance": "related",
+            "excerpts": [{"text": "无关背景。" * 10000}],
+        }
+    )
+    data["allowedSourceIds"].append("other")
+    row = pending_assessment(
+        sourceIds=["background"] if locator == "sources" else [],
+        sectionIndexes=[] if locator == "sources" else [1, 2],
+    )
+    data["review"][kind] = [row]
+    before = deepcopy(data)
+    calls = []
+    with client_for(calls) as client:
+        budget = ReservationProbe("topic-research-local-repair", max_tokens=96000)
+        wrapped = adapter.ResearchContextModel(client, data, "local-repair", options(128 * 1024))
+        assert adapter._repair_targets(data) == ({0, 1, 2}, {"paper-1", "background"})
+        wrapped.complete("research", messages(data, budget), budget)
+    packet = unpack(calls[0])
+    assert data == before and len(calls) == budget.reservations == 1
+    assert len(calls[0]) <= 128 * 1024
+    assert packet["previousDraft"]["sections"][:3] == before["previousDraft"]["sections"][:3]
+    assert packet["readings"][:2] == before["readings"][:2]
+    assert packet["review"] == before["review"]
+    assert packet["readings"][2]["evidenceOmitted"] is True
+    assert "contextPreview" in packet["previousDraft"]["sections"][3]["paragraphs"]
+
+
+@pytest.mark.parametrize(
+    "kind", ["questionAssessments", "requirementAssessments"], ids=["question", "requirement"]
+)
+@pytest.mark.parametrize(
+    "indexes",
+    [
+        [2],
+        [-1],
+        [True],
+        ["1"],
+        [1.0],
+        [0, 2],
+        [0, 0],
+        None,
+        "1",
+        1,
+        {},
+    ],
+    ids=[
+        "oob",
+        "negative",
+        "boolean",
+        "string-item",
+        "float",
+        "mixed-oob",
+        "duplicate",
+        "null",
+        "string",
+        "scalar",
+        "object",
+    ],
+)
+@pytest.mark.parametrize("verdict", ["needs_evidence", "supported"], ids=["pending", "supported"])
+def test_invalid_assessment_indexes_override_other_valid_locations(kind, indexes, verdict):
+    data = payload(3000)
+    data["review"][kind] = [
+        pending_assessment(sectionIndexes=indexes, sourceIds=["paper-1"], verdict=verdict)
+    ]
+    assert_unlocated_refusal(data)
+
+
+@pytest.mark.parametrize(
+    "kind", ["questionAssessments", "requirementAssessments"], ids=["question", "requirement"]
+)
+@pytest.mark.parametrize(
+    "source_ids",
+    [
+        ["missing"],
+        ["paper-1", "missing"],
+        [True],
+        [{}],
+        ["paper-1", "paper-1"],
+        None,
+        "paper-1",
+    ],
+    ids=["unknown", "mixed-unknown", "boolean", "object-item", "duplicate", "null", "string"],
+)
+def test_invalid_assessment_sources_override_even_valid_indexes(kind, source_ids):
+    data = payload(3000)
+    data["review"][kind] = [pending_assessment(sectionIndexes=[0], sourceIds=source_ids)]
+    assert_unlocated_refusal(data)
+
+
+@pytest.mark.parametrize("container", ["issues", "bindingWarnings", "needsReview"])
+@pytest.mark.parametrize(
+    "bad_row",
+    [
+        {},
+        {"sectionIndexes": [99], "sourceIds": ["paper-1"]},
+        {"sourceIds": ["missing"], "path": "sections.0.paragraphs.0"},
+        {"sourceIds": ["paper-1"], "path": "sections.99.paragraphs.0"},
+        {"sectionIndexes": [True], "sourceIds": ["paper-1"]},
+    ],
+    ids=["unlocated", "bad-index", "unknown-source", "stale-path", "boolean-index"],
+)
+def test_issue_and_warning_ambiguity_also_dominates_located_rows(container, bad_row):
+    data = payload(3000)
+    target = (
+        data["review"]
+        if container == "issues"
+        else data["previousDraft"]
+        if container == "needsReview"
+        else data
+    )
+    target[container] = [*target.get(container, []), bad_row]
+    assert_unlocated_refusal(data)
+
+
+@pytest.mark.parametrize(
+    "kind", ["questionAssessments", "requirementAssessments"], ids=["question", "requirement"]
+)
+def test_duplicate_or_unreferenced_source_cannot_authorize_omission(kind):
+    for duplicate in (False, True):
+        data = payload(3000)
+        data["review"][kind] = [pending_assessment(sourceIds=["extra"])]
+        extra = deepcopy(data["readings"][0])
+        extra["sourceId"] = "extra"
+        data["readings"].append(extra)
+        if duplicate:
+            data["readings"].append(deepcopy(extra))
+        assert_unlocated_refusal(data)
+
+
 @pytest.mark.parametrize("mode", ["CORE", "", "invalid"])
 def test_invalid_mode_is_explicitly_refused(mode, monkeypatch):
     monkeypatch.setenv("SAGE_RESEARCH_CONTEXT_MODE", mode)
