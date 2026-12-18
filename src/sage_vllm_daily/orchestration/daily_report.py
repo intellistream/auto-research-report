@@ -13,6 +13,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from types import MappingProxyType
 from uuid import uuid4
 
 from sage_vllm_daily.agents.harness import HarnessError
@@ -172,6 +173,239 @@ def export_report(report, output, manifest, stage, *, font_files=None):
     manifest["checks"]["page_layout"] = "not_checked_by_runtime"
 
 
+def export_editorial_report(report, output, *, font_files=None):
+    """Export a review-only bundle with its own current, atomic website manifest."""
+    write_json(output / "report.json", report.model_dump(mode="json"))
+    manifest = {
+        "schema_version": "daily-report-run/0.1",
+        "day": report.day.isoformat(),
+        "report_date": report.day.isoformat(),
+        "status": "complete_with_pending",
+        "synthetic": report.synthetic,
+        "candidate_editorial": True,
+        "publication_ready": False,
+        "human_signoff_required": True,
+        "review_status": "awaiting_human_signoff",
+        "checks": {},
+    }
+    export_report(report, output, manifest, lambda stage: None, font_files=font_files)
+    artifacts, sizes = {}, {}
+    for path in sorted(output.rglob("*")):
+        if path.is_symlink():
+            raise ValueError("editorial export symlink rejected")
+        if path.is_file() and path != output / "manifest.json":
+            data = path.read_bytes()
+            name = path.relative_to(output).as_posix()
+            artifacts[name], sizes[name] = hashlib.sha256(data).hexdigest(), len(data)
+    manifest.update(artifacts=artifacts, artifact_bytes=sizes)
+    write_json(output / "manifest.json", manifest)
+    with (output / "manifest.json").open("rb") as stream:
+        os.fsync(stream.fileno())
+
+
+def _archive_file(root, relative):
+    relative = Path(relative)
+    if relative.is_absolute() or ".." in relative.parts or "\\" in str(relative):
+        raise ValueError("archive path denied")
+    path = root
+    for part in relative.parts:
+        path = path / part
+        if path.is_symlink():
+            raise ValueError("archive symlink denied")
+    if not path.resolve().is_relative_to(root):
+        raise ValueError("archive path denied")
+    return path
+
+
+@dataclass(frozen=True)
+class RepairArchiveSources:
+    """Frozen extracts and file provenance; carries no approval or model receipts."""
+
+    root: Path
+    report_date: str
+    input_relative: str
+    originals: tuple
+    sources: Mapping
+    source_bindings: Mapping
+    file_hashes: Mapping
+    issues: Mapping
+
+    def verify_unchanged(self):
+        for relative, digest in self.file_hashes.items():
+            if (
+                hashlib.sha256(_archive_file(self.root, relative).read_bytes()).hexdigest()
+                != digest
+            ):
+                raise ValueError("archive source changed")
+        return True
+
+
+def load_repair_archive_sources(
+    root,
+    *,
+    input_path,
+    cards_path=None,
+    collection_path=None,
+    keep_dispatch=False,
+    keep_limit_context=False,
+):
+    """Read a transferred archive without fetching missing raw bodies or approvals.
+
+    Paths are relative to root. Collection extracts must match their declared hash;
+    absent HTTP bodies are not reconstructed or claimed as acquisition validation.
+    Paper snapshots supply version-pinned text, never verified reader receipts.
+    """
+    from sage_vllm_daily.contracts.reader_sources import select_paper_reader_blocks
+    from sage_vllm_daily.daily_report.reader import archived_reader_sources, reader_sources
+    from sage_vllm_daily.retrieval.contracts import CollectionBundle
+    from sage_vllm_daily.schemas import EvidenceCard, EvidenceCardV2, EvidenceItem, card_paper
+
+    root, files = Path(root).resolve(), {}
+
+    def read(relative):
+        relative = Path(relative).as_posix()
+        data = _archive_file(root, relative).read_bytes()
+        files[relative] = hashlib.sha256(data).hexdigest()
+        return data
+
+    batch = DailyReportInput.model_validate_json(read(input_path))
+    native_path = (
+        Path(cards_path) if cards_path is not None else Path(input_path).with_name("cards.jsonl")
+    )
+    if _archive_file(root, native_path).is_file():
+        values = [
+            json.loads(row)
+            for row in read(native_path).decode("utf-8-sig").splitlines()
+            if row.strip()
+        ]
+        pointers = [f"line:{index + 1}" for index in range(len(values))]
+    else:
+        values, native_path = batch.cards, Path(input_path)
+        pointers = [f"/cards/{index}" for index in range(len(values))]
+    cards, refs = {}, {}
+    for value, pointer in zip(values, pointers):
+        cls = EvidenceCardV2 if "origin" in value else EvidenceCard
+        card = cls.model_validate(
+            {key: val for key, val in value.items() if key in cls.model_fields}
+        )
+        if card.card_id in cards:
+            raise ValueError("duplicate archive card")
+        cards[card.card_id] = card
+        refs[card.card_id] = {
+            item.item_id: (native_path.as_posix(), pointer) for item in card.evidence_items
+        }
+
+    collection = None
+    candidates = sorted(root.glob(f"collections/{batch.day.isoformat()}/*/collection.json"))
+    if collection_path is not None:
+        candidates = [_archive_file(root, Path(collection_path) / "collection.json")]
+    if len(candidates) > 1:
+        raise ValueError("choose one archive collection explicitly")
+    material_refs = {}
+    if candidates:
+        relative = candidates[0].relative_to(root)
+        raw = read(relative)
+        manifest = json.loads(read(relative.with_name("manifest.json")))
+        if manifest.get("files", {}).get("collection.json") != hashlib.sha256(raw).hexdigest():
+            raise ValueError("archive collection hash mismatch")
+        collection = CollectionBundle.model_validate_json(raw)
+        for index, material in enumerate(collection.materials):
+            if hashlib.sha256(material.content.encode()).hexdigest() != material.sha256:
+                raise ValueError("archive material hash mismatch")
+            material_refs[material.material_id] = (
+                relative.as_posix(),
+                f"/materials/{index}/content",
+            )
+        material_file = relative.with_name("materials.jsonl")
+        if _archive_file(root, material_file).is_file():
+            if hashlib.sha256(read(material_file)).hexdigest() != manifest.get("files", {}).get(
+                "materials.jsonl"
+            ):
+                raise ValueError("archive materials hash mismatch")
+
+    issues = {}
+    for path in sorted(
+        root.glob(
+            f"model-routing/paper-screening/{batch.day.isoformat()}/sources/*/fixed-source-*.json"
+        )
+    ):
+        relative = path.relative_to(root)
+        snapshot = json.loads(read(relative))
+        cid = snapshot.get("card_id")
+        if cid not in cards:
+            continue
+        identity = card_paper(cards[cid])
+        if (
+            snapshot.get("schema_version") != "paper-screen-source-snapshot/1"
+            or not identity
+            or snapshot.get("source_version") != identity[1]
+            or snapshot.get("title") != cards[cid].event.title
+        ):
+            raise ValueError("archive paper identity mismatch")
+        select_paper_reader_blocks(snapshot["items"], *identity)
+        existing = {item.item_id: item for item in cards[cid].evidence_items}
+        for index, value in enumerate(snapshot["items"]):
+            item = EvidenceItem.model_validate(value)
+            if item.item_id in existing and (
+                existing[item.item_id].text != item.text
+                or existing[item.item_id].locator != item.locator
+            ):
+                issues[cid] = "frozen_source_conflict"
+                continue
+            existing[item.item_id] = item
+            refs[cid][item.item_id] = (relative.as_posix(), f"/items/{index}/text")
+        cards[cid] = cards[cid].model_copy(update={"evidence_items": list(existing.values())})
+
+    archived = archived_reader_sources(
+        collection,
+        batch.day,
+        cards,
+        keep_dispatch=keep_dispatch,
+        keep_limit_context=keep_limit_context,
+    )
+    texts, bindings = {}, {}
+    for cid, card in cards.items():
+        try:
+            sources = reader_sources(card, archived.get(cid, {})) if cid not in issues else {}
+        except (ValueError, TypeError, KeyError) as error:
+            issues[cid], sources = type(error).__name__, {}
+        texts[cid], bindings[cid] = MappingProxyType(dict(sources)), {}
+        for label, text in sources.items():
+            item_id = label.split(" | ", 1)[0]
+            reference = refs[cid].get(item_id)
+            if reference is None:
+                reference = next(
+                    (ref for key, ref in material_refs.items() if label.startswith(key)), None
+                )
+            if reference is None and candidates:
+                reference = (candidates[0].relative_to(root).as_posix(), "/materials")
+            if reference is None:
+                raise ValueError("archive source provenance missing")
+            relative, pointer = reference
+            bindings[cid][label] = MappingProxyType(
+                {
+                    "relative_path": relative,
+                    "sha256": files[relative],
+                    "pointer": pointer,
+                    "text_sha256": hashlib.sha256(text.encode()).hexdigest(),
+                    "projection": "native_reader_sources",
+                }
+            )
+        bindings[cid] = MappingProxyType(bindings[cid])
+    result = RepairArchiveSources(
+        root,
+        batch.day.isoformat(),
+        Path(input_path).as_posix(),
+        tuple(cards.values()),
+        MappingProxyType(texts),
+        MappingProxyType(bindings),
+        MappingProxyType(files),
+        MappingProxyType(issues),
+    )
+    result.verify_unchanged()
+    return result
+
+
 @dataclass(frozen=True)
 class RepairDeliveryOptions:
     """Trusted host bindings; no live model or inspector is selected implicitly.
@@ -190,10 +424,15 @@ class RepairDeliveryOptions:
     inspect: Callable | None = None
     limits: object | None = None
     io_timeout_seconds: float = 30.0
+    archive_sources: RepairArchiveSources | None = None
 
     def __post_init__(self):
         if not math.isfinite(self.io_timeout_seconds) or not 0 < self.io_timeout_seconds <= 90:
             raise ValueError("repair I/O timeout must be within 90 seconds")
+        if self.archive_sources is not None and not isinstance(
+            self.archive_sources, RepairArchiveSources
+        ):
+            raise ValueError("archive_sources must be loaded frozen archive sources")
 
 
 def _validate_repair_configuration(mode, options):
@@ -280,6 +519,16 @@ def _editorial_delivery(
     seed = output / "editorial" / (run_id + "-inputs")
     seed.mkdir(parents=True, exist_ok=False, mode=0o700)
     native = {card.card_id: card for card in originals or ()}
+    archive = options.archive_sources
+    if archive is not None:
+        archive.verify_unchanged()
+        if (
+            archive.report_date != batch.day.isoformat()
+            or hashlib.sha256(Path(diagnostics["source_input_path"]).read_bytes()).hexdigest()
+            != archive.file_hashes[archive.input_relative]
+        ):
+            raise ValueError("editorial archive does not match this input/date")
+        native = {card.card_id: card for card in archive.originals} | native
     displays = {card.card_id: card for card in adapt_cards(batch)}
     # Only the existing selection may supply pending drafts, never excluded work.
     excluded = {
@@ -299,7 +548,9 @@ def _editorial_delivery(
     for cid, display in displays.items():
         key = key_for(cid)
         texts = dict(sources.get(cid, {}))
-        if not texts and cid in native:
+        if not texts and archive is not None:
+            texts = dict(archive.sources.get(cid, {}))
+        if not texts and cid in native and not (archive is not None and cid in archive.issues):
             try:
                 texts = reader_sources(native[cid], {})
             except (ValueError, TypeError, KeyError):
@@ -308,7 +559,10 @@ def _editorial_delivery(
         granted = []
         for label, text in texts.items():
             source_id = "source-" + hashlib.sha256((cid + ":" + label).encode()).hexdigest()[:24]
-            write_json(seed / (source_id + ".json"), {"text": text, "source_label": label})
+            payload = {"text": text, "source_label": label}
+            if archive is not None and label in archive.source_bindings.get(cid, {}):
+                payload["archive_ref"] = dict(archive.source_bindings[cid][label])
+            write_json(seed / (source_id + ".json"), payload)
             source_files[source_id] = source_id + ".json"
             granted.append(source_id)
         row_sources[key] = granted
@@ -338,6 +592,21 @@ def _editorial_delivery(
         source_files=source_files,
         scope_ref=run_id,
     )
+    if archive is not None:
+        write_json(
+            ws.root / "archive-source-bindings.json",
+            {
+                "report_date": archive.report_date,
+                "input_sha256": archive.file_hashes[archive.input_relative],
+                "files": dict(archive.file_hashes),
+                "sources": {
+                    cid: {label: dict(ref) for label, ref in refs.items()}
+                    for cid, refs in archive.source_bindings.items()
+                },
+                "issues": dict(archive.issues),
+                "approval_receipts_loaded": False,
+            },
+        )
     journal = ws.root / "MODEL-EVENTS.jsonl"
 
     def durable(event):
@@ -355,6 +624,8 @@ def _editorial_delivery(
 
     def checked(key, document):
         cid, display, _, _ = rows[key]
+        if archive is not None and cid in archive.issues:
+            raise ValueError("archive source needs review")
         content = ReportContent.model_validate(plain(document["body"]), strict=True)
         if (
             content.chapter != display.content.chapter
@@ -471,9 +742,9 @@ def _editorial_delivery(
         program = (
             "import json,sys; from pathlib import Path; "
             "from sage_vllm_daily.contracts.daily_report import DailyReport; "
-            "from sage_vllm_daily.orchestration.daily_report import export_report; "
+            "from sage_vllm_daily.orchestration.daily_report import export_editorial_report; "
             "p=Path.cwd(); r=DailyReport.model_validate_json((p/'report.json').read_bytes()); "
-            "export_report(r,p,{'checks':{}},lambda stage:None,font_files=json.loads(sys.argv[1]))"
+            "export_editorial_report(r,p,font_files=json.loads(sys.argv[1]))"
         )
         subprocess.run(
             [
@@ -750,6 +1021,8 @@ def _editorial_delivery(
                 before = hashes()
                 check = inspect(directory)
                 after = hashes()
+                if archive is not None:
+                    archive.verify_unchanged()
                 if check.exit_code or before != after or snapshot.bundle_hash != ws.bundle_hash():
                     raise ValueError("editorial final native gate failed")
                 qualifications = {
@@ -798,6 +1071,8 @@ def _editorial_delivery(
         ],
     )
     ws.verify_originals_unchanged()
+    if archive is not None:
+        archive.verify_unchanged()
     if (output / "report.json").read_bytes() != baseline:
         raise ValueError("editorial baseline changed")
     write_json(ws.root / "result.json", summary)
