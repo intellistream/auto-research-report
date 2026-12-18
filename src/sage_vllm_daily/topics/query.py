@@ -742,6 +742,9 @@ def _search_terms(query: str, model: LLMClient | None, deadline=None) -> list[st
     return [concept.terms[0] for concept in plan.concepts[:2]]
 
 
+_deep_stage_session = ContextVar("deep_stage_session", default=None)
+
+
 def _request(
     client: httpx.Client,
     url: str,
@@ -751,7 +754,34 @@ def _request(
     deadline=None,
     budget=None,
     progress=None,
+    _deep_bypass=False,
 ) -> bytes:
+    session = _deep_stage_session.get()
+    if session is not None and not _deep_bypass:
+
+        def replay():
+            if progress:
+                progress()
+            if deadline:
+                deadline.check()
+            if budget:
+                budget.request()
+
+        return session.retrieve_request(
+            url,
+            params,
+            lambda: _request(
+                client,
+                url,
+                params=params,
+                headers=headers,
+                deadline=deadline,
+                budget=budget,
+                progress=progress,
+                _deep_bypass=True,
+            ),
+            replay,
+        )
     if url not in {API_URL, "https://api.github.com/search/issues"} and not re.fullmatch(
         r"https://api\.github\.com/repos/vllm-project/(?:vllm|vllm-ascend)/pulls/[1-9]\d{0,7}", url
     ):
@@ -2403,6 +2433,18 @@ class _ResearchWorkflow:
                 return self._publish_supported(*self.last_reviewed)
             return None
 
+    def _read_evidence(self):
+        return read_evidence(
+            self.papers,
+            self.pull_requests,
+            self.plan.model_dump(),
+            self.model,
+            self.deadline,
+            pr_decisions=self.pr_decisions,
+            progress=self._checkpoint,
+            client=self.client,
+        )
+
     def run(self):
         published = self._run_pr()
         pr_gaps = deepcopy((published or {}).get("gaps", []))
@@ -2418,16 +2460,7 @@ class _ResearchWorkflow:
             )
         plan = self.plan.model_dump()
         self._notify("reading_evidence")
-        self.evidence_readings = read_evidence(
-            self.papers,
-            self.pull_requests,
-            plan,
-            self.model,
-            self.deadline,
-            pr_decisions=self.pr_decisions,
-            progress=self._checkpoint,
-            client=self.client,
-        )
+        self.evidence_readings = self._read_evidence()
         self._save_stage("evidence_reading", published)
         if self.model.blocked or not self.deadline.remaining:
             return self._interrupted(self.model.stop_reason or "deadline")
@@ -2782,8 +2815,17 @@ def run_query(
     transport: httpx.BaseTransport | None = None,
     model: LLMClient | None = None,
     max_seconds: float = WORKFLOW_SECONDS,
+    deep_stage_backend: str | None = None,
+    deep_stage_options=None,
 ) -> dict:
     """Run bounded public retrieval and optional synthesis. Upstream errors stay local."""
+    selected_stage_backend = (
+        os.getenv("SAGE_DEEP_STAGE_BACKEND", "python")
+        if deep_stage_backend is None
+        else deep_stage_backend
+    )
+    if type(selected_stage_backend) is not str or selected_stage_backend not in {"python", "sage"}:
+        raise ValueError("deep_stage_backend must be python or sage")
     deadline = Deadline(max_seconds)
     original_query = query
     query = normalize_query(query)
@@ -2798,15 +2840,48 @@ def run_query(
     end = (now or datetime.now(timezone.utc)).astimezone(BEIJING)
     start = datetime.combine(end.date() - timedelta(days=days - 1), clock_time.min, BEIJING)
 
-    if progress:
-        progress("searching")
-    owned_model = None
-    if model is None:
+    stage_session = None
+    stage_token = None
+    workflow_type = _ResearchWorkflow
+    if selected_stage_backend == "sage" or deep_stage_options is not None:
         try:
-            config = ModelConfig.for_report(backend or os.getenv("SAGE_DAILY_BACKEND"))
-            owned_model = model = LLMClient(replace(config, timeout_seconds=65, max_tokens=5000))
-        except ValueError:
-            pass
+            from sage_vllm_daily.operators.research.stages import (
+                PublicResearchStages,
+                staged_workflow,
+            )
+        except ImportError:
+            raise RuntimeError(
+                "public SAGE stages require installed optional dependencies"
+            ) from None
+        stage_session = PublicResearchStages(
+            selected_stage_backend,
+            {
+                "query": original_query,
+                "start": _stamp(start),
+                "end": _stamp(end),
+                "repositories": repositories,
+            },
+            deep_stage_options,
+            deadline=time.time() + deadline.remaining,
+        )
+        workflow_type = staged_workflow(_ResearchWorkflow, stage_session)
+
+    owned_model = None
+    try:
+        if progress:
+            progress("searching")
+        if model is None:
+            try:
+                config = ModelConfig.for_report(backend or os.getenv("SAGE_DAILY_BACKEND"))
+                owned_model = model = LLMClient(
+                    replace(config, timeout_seconds=65, max_tokens=5000)
+                )
+            except ValueError:
+                pass
+    except BaseException:
+        if stage_session is not None:
+            stage_session.close()
+        raise
 
     try:
         if model and token:
@@ -2818,7 +2893,9 @@ def run_query(
             transport=transport,
             headers={"User-Agent": "auto-research-report/2.0 (topic query)"},
         ) as client:
-            workflow = _ResearchWorkflow(
+            if stage_session is not None:
+                stage_token = _deep_stage_session.set(stage_session)
+            workflow = workflow_type(
                 query,
                 model,
                 client,
@@ -2866,11 +2943,17 @@ def run_query(
             progress=workflow._checkpoint,
         )
         report["researchProcess"] = workflow.receipts()["researchProcess"]
+        if stage_session is not None:
+            report["deepStages"] = stage_session.summary()
         report["version"] = digest(
             {key: value for key, value in report.items() if key != "version"}
         )
         return report
     finally:
+        if stage_token is not None:
+            _deep_stage_session.reset(stage_token)
+        if stage_session is not None:
+            stage_session.close()
         if owned_model is not None:
             owned_model.close()
 
