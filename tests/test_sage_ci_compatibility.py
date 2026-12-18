@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from pathlib import Path
 
 import pytest
+from packaging.requirements import Requirement
 
 
 def test_installed_core_is_declared_and_comes_from_this_checkout():
@@ -20,7 +21,15 @@ def test_installed_core_is_declared_and_comes_from_this_checkout():
     assert (
         Path(contracts.__file__).resolve().is_relative_to(root / "packages/research-agent-core/src")
     )
-    assert "research-agent-core==1.0.0" in importlib.metadata.requires("auto-research-report")
+    requirement = next(
+        Requirement(value)
+        for value in importlib.metadata.requires("auto-research-report")
+        if Requirement(value).name == "research-agent-core"
+    )
+    assert str(requirement.specifier) == "==1.0.0"
+    assert requirement.marker is not None
+    assert requirement.marker.evaluate({"extra": "repair"})
+    assert not requirement.marker.evaluate({"extra": ""})
 
 
 def test_daily_report_off_import_needs_neither_sage_nor_core(tmp_path):

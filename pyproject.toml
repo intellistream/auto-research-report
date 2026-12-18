@@ -11,7 +11,6 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
-  "research-agent-core==1.0.0",
   "isage==0.3.2.4",
   "pydantic==2.14.1",
   "httpx==0.28.1",
@@ -20,6 +19,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+repair = ["research-agent-core==1.0.0"]
 report = ["python-docx==1.2.0", "resvg-py==0.5.0", "Pillow==13.0.0", "reportlab==4.4.3", "pypdf==6.21.4"]
 api = ["fastapi==0.163.1", "uvicorn==0.54.0", "reportlab==4.4.3"]
 dev = ["pytest==9.1.1", "pytest-xdist==3.8.0", "ruff==0.14.14"]
