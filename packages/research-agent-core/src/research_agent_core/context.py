@@ -46,7 +46,7 @@ _SPAN_PRIVATE_FIELDS = {
     "locationId",
     "evidenceId",
 }
-# Explicit transport/output controls; every other request field is charged.
+# Only these controls and the validated inline fields below are supported.
 _NON_CONTEXT_FIELDS = {
     "model",
     "max_tokens",
@@ -60,15 +60,23 @@ _NON_CONTEXT_FIELDS = {
     "metadata",
 }
 _STANDARD_ROLES = {"system", "developer", "user", "assistant", "tool", "function"}
-_UNMAPPED_MEDIA_TYPES = {
-    "image",
-    "image_url",
-    "input_image",
-    "audio",
-    "input_audio",
-    "video",
-    "input_video",
+_INLINE_REQUEST_FIELDS = {"instructions", "tools", "functions"}
+_TEXT_PART_FIELDS = {
+    "text": "text",
+    "input_text": "text",
+    "output_text": "text",
+    "refusal": "refusal",
 }
+_CHAT_MESSAGE_FIELDS = {
+    "role",
+    "content",
+    "name",
+    "tool_call_id",
+    "tool_calls",
+    "function_call",
+    "refusal",
+}
+_FUNCTION_DEFINITION_FIELDS = {"name", "description", "parameters", "strict"}
 
 
 def estimate_tokens(text: str) -> int:
@@ -271,11 +279,157 @@ class ContextLimitError(ValueError):
         super().__init__(measurement.error_code)
 
 
+def _protocol_object(
+    value: JSONValue, allowed: set[str], required: set[str]
+) -> Mapping[str, JSONValue]:
+    _require(isinstance(value, Mapping), "unsupported_protocol_shape")
+    _require(required <= value.keys() and value.keys() <= allowed, "unsupported_protocol_fields")
+    return value
+
+
+def _protocol_strings(value: Mapping[str, JSONValue], fields: set[str]) -> None:
+    _require(
+        all(isinstance(value[key], str) for key in fields if key in value),
+        "unsupported_protocol_string",
+    )
+
+
+def _inline_content(value: JSONValue, *, nullable: bool = True) -> None:
+    if isinstance(value, str) or (nullable and value is None):
+        return
+    _require(isinstance(value, list), "unsupported_inline_content")
+    for part in value:
+        _require(isinstance(part, Mapping), "unsupported_text_part")
+        kind = part.get("type")
+        _require(isinstance(kind, str) and kind in _TEXT_PART_FIELDS, "unsupported_text_part_type")
+        field = _TEXT_PART_FIELDS[kind]
+        _protocol_object(part, {"type", field}, {"type", field})
+        _protocol_strings(part, {field})
+
+
+def _inline_function_call(value: JSONValue) -> None:
+    function = _protocol_object(value, {"name", "arguments"}, {"name", "arguments"})
+    _protocol_strings(function, {"name", "arguments"})
+
+
+def _inline_message(value: JSONValue, *, responses: bool) -> None:
+    fields = {"role", "content", "type", "name"} if responses else _CHAT_MESSAGE_FIELDS
+    message = _protocol_object(value, fields, {"role"})
+    _require(
+        isinstance(message["role"], str) and message["role"] in _STANDARD_ROLES,
+        "unsupported_message_role",
+    )
+    if responses and "type" in message:
+        _require(message["type"] == "message", "unsupported_response_item_type")
+    _require(
+        "content" in message
+        or (not responses and bool(message.keys() & {"tool_calls", "function_call", "refusal"})),
+        "missing_inline_content",
+    )
+    _inline_content(message.get("content"))
+    _protocol_strings(message, {"name", "tool_call_id"})
+    if "refusal" in message:
+        _require(
+            message["refusal"] is None or isinstance(message["refusal"], str),
+            "unsupported_inline_refusal",
+        )
+    if "function_call" in message:
+        _inline_function_call(message["function_call"])
+    if "tool_calls" in message:
+        _require(isinstance(message["tool_calls"], list), "unsupported_tool_calls")
+        for call in message["tool_calls"]:
+            call = _protocol_object(call, {"id", "type", "function"}, {"id", "type", "function"})
+            _require(call["type"] == "function", "unsupported_tool_call_type")
+            _protocol_strings(call, {"id"})
+            _inline_function_call(call["function"])
+
+
+def _inline_response_item(item: JSONValue) -> None:
+    _require(isinstance(item, Mapping), "unsupported_response_item")
+    kind = item.get("type")
+    if kind is None or kind == "message":
+        _inline_message(item, responses=True)
+    elif kind == "function_call":
+        call = _protocol_object(
+            item,
+            {"type", "name", "arguments", "call_id", "id", "status"},
+            {"type", "name", "arguments", "call_id"},
+        )
+        _protocol_strings(call, {"name", "arguments", "call_id", "id", "status"})
+    elif kind == "function_call_output":
+        output = _protocol_object(
+            item, {"type", "call_id", "output", "id", "status"}, {"type", "call_id", "output"}
+        )
+        _protocol_strings(output, {"call_id", "id", "status"})
+        _inline_content(output["output"], nullable=False)
+    else:
+        raise ValueError("unsupported_response_item_type")
+
+
+def _inline_function_definition(value: JSONValue) -> None:
+    function = _protocol_object(value, _FUNCTION_DEFINITION_FIELDS, {"name"})
+    _protocol_strings(function, {"name", "description"})
+    if "parameters" in function:
+        _require(isinstance(function["parameters"], Mapping), "unsupported_function_schema")
+    if "strict" in function:
+        _require(type(function["strict"]) is bool, "unsupported_function_strict")
+    # Parameters are literal inline JSON schema, not input items to dereference.
+
+
+def _inline_declarations(value: JSONValue, *, tools: bool) -> None:
+    if value is None:
+        return
+    _require(isinstance(value, list), "unsupported_function_declarations")
+    for declaration in value:
+        _require(isinstance(declaration, Mapping), "unsupported_function_declaration")
+        if tools and "type" in declaration:
+            _require(declaration["type"] == "function", "unsupported_tool_type")
+            if "function" in declaration:
+                _protocol_object(declaration, {"type", "function"}, {"type", "function"})
+                _inline_function_definition(declaration["function"])
+            else:
+                _inline_function_definition(
+                    {key: item for key, item in declaration.items() if key != "type"}
+                )
+        else:
+            _inline_function_definition(declaration)
+
+
+def _request_fields(payload: Mapping[str, JSONValue], input_key: str) -> None:
+    _require(
+        payload.keys() <= _NON_CONTEXT_FIELDS | _INLINE_REQUEST_FIELDS | {input_key},
+        "unsupported_request_fields",
+    )
+    if "instructions" in payload:
+        _require(
+            payload["instructions"] is None or isinstance(payload["instructions"], str),
+            "unsupported_inline_instructions",
+        )
+    for field in ("tools", "functions"):
+        if field in payload:
+            _inline_declarations(payload[field], tools=field == "tools")
+    for field, value in payload.items():
+        if field in {"model"}:
+            _require(isinstance(value, str), "unsupported_transport_field")
+        elif field in {"max_tokens", "max_completion_tokens", "max_output_tokens"}:
+            _integer(value, field, 1)
+        elif field in {"temperature", "top_p"}:
+            _require(type(value) in (int, float), "unsupported_transport_field")
+        elif field in {"stream", "store"}:
+            _require(type(value) is bool, "unsupported_transport_field")
+        elif field == "metadata":
+            _require(isinstance(value, Mapping), "unsupported_transport_metadata")
+        elif field == "stream_options":
+            options = _protocol_object(value, {"include_usage"}, set())
+            _require(
+                all(type(item) is bool for item in options.values()), "unsupported_stream_options"
+            )
+
+
 def _visible_value_tokens(value: JSONValue, *, depth: int = 0) -> int:
-    """Count visible leaves and conservatively bound unfamiliar JSON structures.
+    """Count values only after protocol validation; schema/argument text is data.
 
     These are decoded model-visible values, not the HTTP body's escaped bytes.
-    Opaque media/server-side history need a provider mapping and are rejected.
     """
     _require(depth <= 64, "context_structure_too_deep")
     if value is None:
@@ -283,11 +437,6 @@ def _visible_value_tokens(value: JSONValue, *, depth: int = 0) -> int:
     if isinstance(value, str):
         return content_tokens(value)
     if isinstance(value, Mapping):
-        kind = value.get("type")
-        _require(
-            not isinstance(kind, str) or kind not in _UNMAPPED_MEDIA_TYPES,
-            "unsupported_nontext_context",
-        )
         leaves = sum(
             content_tokens(key) + _visible_value_tokens(child, depth=depth + 1)
             for key, child in value.items()
@@ -299,15 +448,12 @@ def _visible_value_tokens(value: JSONValue, *, depth: int = 0) -> int:
     return max(leaves, content_tokens(_json(value)))
 
 
-def _native_message_tokens(messages: Sequence[Mapping[str, JSONValue]]) -> int:
+def _native_message_tokens(messages: Sequence[Mapping[str, JSONValue]] | str) -> int:
+    if isinstance(messages, str):
+        return FRAME_TOKENS + content_tokens(messages)
     estimated = framing = 0
     for message in messages:
         _require(isinstance(message, Mapping), "unsupported_message_shape")
-        kind = message.get("type")
-        _require(
-            not isinstance(kind, str) or kind not in _UNMAPPED_MEDIA_TYPES,
-            "unsupported_nontext_context",
-        )
         for key, value in message.items():
             if key == "content":
                 estimated += _visible_value_tokens(value)
@@ -323,40 +469,60 @@ def _native_message_tokens(messages: Sequence[Mapping[str, JSONValue]]) -> int:
 
 
 def measure_context(
-    messages: Sequence[Mapping[str, JSONValue]],
+    messages: Sequence[Mapping[str, JSONValue]] | str,
     payload: JSONValue | bytes,
     plan: ContextPlan,
     *,
     ensure_ascii: bool = False,
 ) -> PayloadMeasurement:
+    """Admit only explicit inline Chat/Responses text and function protocols.
+
+    A trusted adapter must authorize and expand files, stored items, templates or
+    other opaque context into checkable inline text first. IDs/URLs cannot prove
+    its token bound. Unknown protocol fields fail closed; arguments and schemas
+    remain literal data. `messages` may be a string for Responses `input` text.
+    """
     body = serialize_payload(payload, ensure_ascii=ensure_ascii)
 
     def invalid_constant(value):
         raise ValueError("payload contains a non-finite JSON number")
 
-    parsed = json.loads(body, parse_constant=invalid_constant)
+    def unique_fields(pairs):
+        _require(len({key for key, value in pairs}) == len(pairs), "duplicate_context_field")
+        return dict(pairs)
+
+    parsed = json.loads(body, parse_constant=invalid_constant, object_pairs_hook=unique_fields)
     input_key = None
     if isinstance(parsed, dict):
         inputs = [key for key in ("messages", "input") if key in parsed]
         _require(len(inputs) == 1, "unsupported_or_ambiguous_context_input")
         input_key = inputs[0]
+        _request_fields(parsed, input_key)
         actual_messages = parsed[input_key]
     else:
         actual_messages = parsed if isinstance(parsed, list) else None
-    _require(
-        isinstance(actual_messages, list) and actual_messages == json.loads(_json(messages)),
-        "payload_messages_mismatch",
-    )
+    expected = json.loads(_json(messages))
+    if input_key == "input" and isinstance(actual_messages, str):
+        _require(
+            expected == actual_messages
+            or expected == [{"role": "user", "content": actual_messages}],
+            "payload_messages_mismatch",
+        )
+    else:
+        _require(
+            isinstance(actual_messages, list) and actual_messages == expected,
+            "payload_messages_mismatch",
+        )
+        for item in actual_messages:
+            if input_key == "input":
+                _inline_response_item(item)
+            else:
+                _inline_message(item, responses=False)
     estimated = _native_message_tokens(actual_messages)
     if isinstance(parsed, dict):
         for key, value in parsed.items():
             if key == input_key or key in _NON_CONTEXT_FIELDS:
                 continue
-            _require(
-                key not in {"previous_response_id", "conversation", "conversation_id"}
-                or value in (None, ""),
-                "unsupported_server_context",
-            )
             estimated += _visible_value_tokens({key: value})
     return PayloadMeasurement(
         estimated_tokens=estimated,
@@ -368,7 +534,7 @@ def measure_context(
 
 
 def build_context_plan(
-    messages: Sequence[Mapping[str, JSONValue]],
+    messages: Sequence[Mapping[str, JSONValue]] | str,
     payload: JSONValue | bytes,
     *,
     limits: ContextLimits,

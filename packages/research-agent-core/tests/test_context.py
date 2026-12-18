@@ -130,8 +130,8 @@ def test_pinned_extra_read_planning_uses_separate_wire_capacity(request_bytes, e
 @pytest.mark.parametrize("byte_limit", [128 * 1024, 1024 * 1024])
 def test_wire_byte_boundary_is_inclusive_and_does_not_change_token_window(byte_limit):
     messages = [{"role": "user", "content": "公开材料"}]
-    # Explicit provider metadata is transport-only. Unknown request extensions
-    # are conservatively model-visible, so padding must not use an unknown key.
+    # Explicit provider metadata is transport-only; undeclared request fields
+    # are rejected by the inline protocol profile.
     payload = {"messages": messages, "metadata": {"padding": ""}}
     payload["metadata"]["padding"] = "x" * (byte_limit - core.measure_payload_bytes(payload))
     plan = core.build_context_plan(
@@ -644,7 +644,11 @@ def test_all_native_message_fields_and_nested_extensions_are_charged(field):
     else:
         message[field] = arguments
     messages = [message]
-    assert_context_rejected(messages, {"messages": messages})
+    if field in {"unknown_extension", "structured_type"}:
+        with pytest.raises(ValueError, match="unsupported_protocol_fields"):
+            core.measure_context(messages, {"messages": messages}, admission_plan())
+    else:
+        assert_context_rejected(messages, {"messages": messages})
 
 
 @pytest.mark.parametrize(
@@ -716,8 +720,16 @@ def test_short_native_calls_are_admitted_with_nonzero_protocol_cost(protocol):
 @pytest.mark.parametrize("field", ["tools", "functions", "instructions", "unmapped_extension"])
 def test_top_level_model_fields_and_unknown_extensions_are_not_ignored(field):
     messages = [{"role": "user", "content": "goal"}]
-    value = {"nested": [{"text": large_arguments()}]}
-    assert_context_rejected(messages, {"messages": messages, field: value})
+    value = (
+        large_arguments()
+        if field == "instructions"
+        else [{"name": "read", "description": large_arguments()}]
+    )
+    if field == "unmapped_extension":
+        with pytest.raises(ValueError, match="unsupported_request_fields"):
+            core.measure_context(messages, {"messages": messages, field: value}, admission_plan())
+    else:
+        assert_context_rejected(messages, {"messages": messages, field: value})
 
 
 def test_native_json_arguments_tokens_are_independent_of_outer_http_escaping():
@@ -737,7 +749,7 @@ def test_native_json_arguments_tokens_are_independent_of_outer_http_escaping():
     "payload",
     [
         {"messages": [], "input": []},
-        {"input": "unmapped direct input string"},
+        {"input": {"id": "unmapped-direct-item"}},
         {"messages": [], "previous_response_id": "server-history"},
         {"messages": [], "conversation": {"id": "server-history"}},
         {
@@ -767,3 +779,288 @@ def test_many_empty_messages_cannot_hide_in_the_fixed_text_frame_allowance():
             limits=limits(context_window_tokens=4000, output_reserve_tokens=500),
             history_revision=0,
         )
+
+
+def assert_protocol_rejected(items, payload):
+    for prepare in (
+        lambda: core.measure_context(items, payload, admission_plan()),
+        lambda: core.build_context_plan(
+            items, payload, limits=limits(context_window_tokens=1_000_000), history_revision=0
+        ),
+    ):
+        with pytest.raises(ValueError) as error:
+            prepare()
+        assert not isinstance(error.value, core.ContextLimitError)
+        assert "fixture" not in str(error.value)
+
+
+@pytest.mark.parametrize("file_field", ["file_id", "file_url", "file_data"])
+@pytest.mark.parametrize("position", ["content", "item", "output"])
+def test_responses_input_file_is_rejected_at_every_protocol_position(file_field, position):
+    file = {"type": "input_file", file_field: "file-fixture"}
+    if position == "content":
+        items = [{"role": "user", "content": [file]}]
+    elif position == "output":
+        items = [{"type": "function_call_output", "call_id": "call-1", "output": [file]}]
+    else:
+        items = [file]
+    assert_protocol_rejected(items, {"input": items})
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        {"type": "item_reference", "id": "msg-fixture"},
+        {"id": "msg-fixture"},
+        {"type": "message", "id": "msg-fixture"},
+        {"type": "message", "role": "user", "id": "msg-fixture", "content": "inline"},
+        {"role": "unknown", "content": "inline"},
+        {"role": "user"},
+        {"type": "function_call", "id": "fc-fixture"},
+        {
+            "type": "function_call",
+            "name": "read",
+            "call_id": "call-1",
+            "arguments": {"file_id": "file-fixture"},
+        },
+        {
+            "type": "function_call_output",
+            "call_id": "call-1",
+            "output": {"file_id": "file-fixture"},
+        },
+        {"type": "function_call_output", "call_id": "call-1", "output": None},
+    ],
+)
+def test_responses_requires_a_complete_whitelisted_inline_shape(item):
+    items = [item]
+    assert_protocol_rejected(items, {"input": items})
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "item_reference",
+        "message_reference",
+        "reasoning",
+        "web_search_call",
+        "code_interpreter_call",
+        "custom_future_type",
+    ],
+)
+def test_responses_unknown_item_types_fail_closed(kind):
+    items = [{"type": kind, "id": "msg-fixture", "role": "user", "content": "inline"}]
+    assert_protocol_rejected(items, {"input": items})
+
+
+@pytest.mark.parametrize(
+    "kind", ["file", "input_file", "image_url", "input_image", "input_audio", "custom_future_type"]
+)
+@pytest.mark.parametrize("protocol", ["messages", "input"])
+def test_chat_and_responses_unknown_content_part_types_fail_closed(kind, protocol):
+    items = [
+        {"role": "user", "content": [{"type": kind, "text": "inline", "file_id": "file-fixture"}]}
+    ]
+    assert_protocol_rejected(items, {protocol: items})
+
+
+@pytest.mark.parametrize(
+    "field", ["file_id", "file_url", "file_data", "vector_store_ids", "container_id", "annotations"]
+)
+def test_even_known_text_parts_cannot_carry_opaque_extra_fields(field):
+    items = [
+        {
+            "role": "user",
+            "content": [{"type": "input_text", "text": "inline", field: "file-fixture"}],
+        }
+    ]
+    assert_protocol_rejected(items, {"input": items})
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "file_id",
+        "file_url",
+        "file_data",
+        "vector_store_ids",
+        "container_id",
+        "attachments",
+        "id",
+        "unknown_extension",
+    ],
+)
+def test_chat_message_protocol_fields_are_an_allowlist(field):
+    items = [{"role": "user", "content": "inline", field: "file-fixture"}]
+    assert_protocol_rejected(items, {"messages": items})
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "prompt",
+        "prompt_id",
+        "previous_response_id",
+        "conversation",
+        "conversation_id",
+        "vector_store_ids",
+        "container_id",
+        "unknown_input",
+    ],
+)
+@pytest.mark.parametrize("value", [None, {"id": "reference-fixture"}])
+def test_unmapped_top_level_fields_are_rejected_even_without_large_inline_text(field, value):
+    items = [{"role": "user", "content": "inline"}]
+    assert_protocol_rejected(items, {"input": items, field: value})
+
+
+@pytest.mark.parametrize("role", ["system", "developer", "user", "assistant", "tool", "function"])
+@pytest.mark.parametrize(
+    "content",
+    [
+        None,
+        "inline text",
+        [{"type": "text", "text": "inline text"}],
+        [{"type": "input_text", "text": "inline text"}],
+        [{"type": "output_text", "text": "inline text"}],
+        [{"type": "refusal", "refusal": "inline refusal"}],
+    ],
+)
+def test_whitelisted_chat_roles_and_text_contents_remain_supported(role, content):
+    items = [{"role": role, "content": content}]
+    payload = {"messages": items}
+    plan = core.build_context_plan(items, payload, limits=limits(), history_revision=0)
+    assert core.measure_context(items, payload, plan).admitted
+
+
+@pytest.mark.parametrize("explicit_type", [False, True])
+@pytest.mark.parametrize("role", ["system", "developer", "user", "assistant", "tool", "function"])
+def test_whitelisted_responses_inline_messages_are_supported(explicit_type, role):
+    item = {"role": role, "content": [{"type": "input_text", "text": "inline text"}]}
+    if explicit_type:
+        item["type"] = "message"
+    items = [item]
+    payload = {"input": items, "instructions": "Use only inline text", "store": False}
+    assert core.build_context_plan(items, payload, limits=limits(), history_revision=0)
+
+
+@pytest.mark.parametrize("projection", ["literal", "canonical_chat"])
+def test_responses_string_input_is_explicit_inline_text(projection):
+    text = 'literal data {"id":"msg-fixture","file_id":"file-fixture"}'
+    supplied = text if projection == "literal" else [{"role": "user", "content": text}]
+    payload = {"input": text, "instructions": "Inline text only"}
+    plan = core.build_context_plan(supplied, payload, limits=limits(), history_revision=0)
+    measured = core.measure_context(supplied, payload, plan)
+    assert (
+        measured.admitted
+        and measured.estimated_tokens >= core.FRAME_TOKENS + core.content_tokens(text)
+    )
+
+
+@pytest.mark.parametrize("kind", ["text", "input_text", "output_text", "refusal"])
+def test_responses_function_outputs_accept_only_real_inline_text_parts(kind):
+    key = "refusal" if kind == "refusal" else "text"
+    items = [
+        {
+            "type": "function_call",
+            "id": "fc-1",
+            "name": "read",
+            "arguments": '{"page":1}',
+            "call_id": "call-1",
+            "status": "completed",
+        },
+        {
+            "type": "function_call_output",
+            "call_id": "call-1",
+            "output": [{"type": kind, key: "inline result"}],
+        },
+    ]
+    assert core.build_context_plan(items, {"input": items}, limits=limits(), history_revision=0)
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        {
+            "type": "function",
+            "function": {
+                "name": "read",
+                "description": "Read inline text",
+                "parameters": {"type": "object", "properties": {"file_id": {"type": "string"}}},
+                "strict": True,
+            },
+        },
+        {"type": "function", "name": "read", "parameters": {"type": "object"}},
+        {"name": "read", "description": "legacy inline function"},
+    ],
+)
+def test_inline_function_declarations_and_literal_schema_keys_are_supported(declaration):
+    items = [{"role": "user", "content": "inline"}]
+    assert core.build_context_plan(
+        items, {"messages": items, "tools": [declaration]}, limits=limits(), history_revision=0
+    )
+    assert core.build_context_plan(
+        items,
+        {"messages": items, "functions": [{"name": "read", "parameters": {"type": "object"}}]},
+        limits=limits(),
+        history_revision=0,
+    )
+
+
+@pytest.mark.parametrize(
+    "tool",
+    [
+        {"type": "file_search", "vector_store_ids": ["store-fixture"]},
+        {"type": "code_interpreter", "container_id": "container-fixture"},
+        {"type": "function", "function": {"name": "read", "file_id": "file-fixture"}},
+        {"type": "future_builtin", "name": "read"},
+    ],
+)
+def test_opaque_or_unmapped_tool_declarations_are_not_inline_functions(tool):
+    items = [{"role": "user", "content": "inline"}]
+    assert_protocol_rejected(items, {"messages": items, "tools": [tool]})
+
+
+def test_duplicate_protocol_keys_cannot_hide_a_reference_from_the_validator():
+    items = [{"role": "user", "content": "inline"}]
+    body = b'{"input":[{"type":"item_reference","id":"msg-fixture"}],"input":[{"role":"user","content":"inline"}]}'
+    with pytest.raises(ValueError, match="duplicate_context_field"):
+        core.measure_context(items, body, admission_plan())
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        {},
+        {"content": "inline"},
+        {"role": None, "content": "inline"},
+        {"role": "custom_future_role", "content": "inline"},
+        {"role": "user", "content": {"type": "text", "text": "inline"}},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "type": "function",
+                    "id": "call-1",
+                    "function": {"name": "read", "arguments": "{}"},
+                    "file_id": "file-fixture",
+                }
+            ],
+        },
+    ],
+)
+def test_chat_roles_and_inline_shapes_are_mandatory(message):
+    messages = [message]
+    assert_protocol_rejected(messages, {"messages": messages})
+
+
+@pytest.mark.parametrize("value", [42, {"file_id": "file-fixture"}, [{"text": "inline"}]])
+def test_text_parts_require_actual_strings_not_nested_reference_shapes(value):
+    messages = [{"role": "user", "content": [{"type": "text", "text": value}]}]
+    assert_protocol_rejected(messages, {"messages": messages})
+
+
+def test_long_responses_string_input_is_counted_before_admission():
+    text = "中" * 10000
+    measurement = assert_context_rejected(text, {"input": text})
+    assert measurement.estimated_tokens == core.FRAME_TOKENS + core.content_tokens(text)
