@@ -45,7 +45,26 @@ def evidence_range(page=1):
     )
 
 
-@pytest.mark.parametrize("text,estimate,bound,content", PINNED_TOKENS)
+@pytest.mark.parametrize(
+    "text,estimate,bound,content",
+    PINNED_TOKENS,
+    ids=[
+        "empty",
+        "english",
+        "chinese",
+        "mixed",
+        "table",
+        "escapes",
+        "literal-escapes",
+        "punctuation",
+        "emoji-accents",
+        "identifier",
+        "cjk",
+        "non-bmp",
+        "ascii-500",
+        "controls",
+    ],
+)
 def test_pinned_98e702dc_token_vectors(text, estimate, bound, content):
     # Expected values were evaluated from the pinned upstream AST, not this package.
     assert core.estimate_tokens(text) == estimate
@@ -231,6 +250,7 @@ def check_partition(index, preview):
         "开头" + "中😀" * 1000 + "结尾",
         json.dumps({"values": ['中文"\\\n' * 30] * 100}, ensure_ascii=False),
     ],
+    ids=["unicode-emoji", "escaped-json"],
 )
 def test_utf8_and_json_previews_are_bounded_and_omissions_exact(text):
     index = core.index_source(text, "source:fixture", "lines:1")

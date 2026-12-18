@@ -103,6 +103,12 @@ python -m pip install -e ".[report,api]"
 
 Linux / macOS 激活虚拟环境使用 `source .venv/bin/activate`。Linux 生成中文图和报告需安装 Noto CJK 字体，例如 Debian / Ubuntu 的 `fonts-noto-cjk`。私有仓库需先配置 GitHub 访问权限。
 
+日报修稿默认关闭。使用隔离修稿时，显式安装同仓共享核心包：
+
+```powershell
+python -m pip install -e ./packages/research-agent-core -e ".[repair,report,api]"
+```
+
 先用合成数据离线试跑，无需密钥、不调用模型：
 
 ```powershell
@@ -224,7 +230,7 @@ npm run dev -- --host 127.0.0.1 --port 5178
 安装全部开发依赖后，在仓库根目录执行检查。测试与默认演示使用离线样例和模拟响应，不需要个人密钥。
 
 ```powershell
-python -m pip install -e ".[dev,report,api]"
+python -m pip install -e ./packages/research-agent-core -e ".[dev,report,api,repair]"
 python -m pytest
 ruff check .
 ruff format --check .

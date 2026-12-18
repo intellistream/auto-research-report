@@ -1,12 +1,20 @@
-"""Executable report-only chain for already delivered Cards, without review loops."""
+"""Report-only chain with an explicit, isolated editorial continuation."""
 
 import hashlib
 import json
+import math
 import os
 import re
+import shutil
+import stat
+import subprocess
+import sys
 import time
 import xml.etree.ElementTree as ET
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from types import MappingProxyType
 from uuid import uuid4
 
 from sage_vllm_daily.agents.harness import HarnessError
@@ -166,6 +174,927 @@ def export_report(report, output, manifest, stage, *, font_files=None):
     manifest["checks"]["page_layout"] = "not_checked_by_runtime"
 
 
+def export_editorial_report(report, output, *, font_files=None):
+    """Export a review-only bundle with its own current, atomic website manifest."""
+    write_json(output / "report.json", report.model_dump(mode="json"))
+    manifest = {
+        "schema_version": "daily-report-run/0.1",
+        "day": report.day.isoformat(),
+        "report_date": report.day.isoformat(),
+        "status": "complete_with_pending",
+        "synthetic": report.synthetic,
+        "candidate_editorial": True,
+        "publication_ready": False,
+        "human_signoff_required": True,
+        "review_status": "awaiting_human_signoff",
+        "checks": {},
+    }
+    export_report(report, output, manifest, lambda stage: None, font_files=font_files)
+    artifacts, sizes = {}, {}
+    for path in sorted(output.rglob("*")):
+        if _editorial_link(path):
+            raise ValueError("editorial export symlink rejected")
+        if path.is_file() and path != output / "manifest.json":
+            data = path.read_bytes()
+            name = path.relative_to(output).as_posix()
+            artifacts[name], sizes[name] = hashlib.sha256(data).hexdigest(), len(data)
+    manifest.update(artifacts=artifacts, artifact_bytes=sizes)
+    write_json(output / "manifest.json", manifest)
+    with (output / "manifest.json").open("r+b") as stream:
+        os.fsync(stream.fileno())
+
+
+def _editorial_link(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
+def _archive_file(root, relative):
+    # Host-computed Path values use platform separators; archive strings must be
+    # portable relative POSIX paths, including on Windows.
+    value = relative.as_posix() if isinstance(relative, Path) else relative
+    if not isinstance(value, str) or "\\" in value or ":" in value:
+        raise ValueError("archive path denied")
+    relative = Path(value)
+    if relative.is_absolute() or ".." in relative.parts:
+        raise ValueError("archive path denied")
+    path = root
+    for part in relative.parts:
+        path = path / part
+        if _editorial_link(path):
+            raise ValueError("archive symlink denied")
+    if not path.resolve().is_relative_to(root):
+        raise ValueError("archive path denied")
+    return path
+
+
+@dataclass(frozen=True)
+class RepairArchiveSources:
+    """Frozen extracts and file provenance; carries no approval or model receipts."""
+
+    root: Path
+    report_date: str
+    input_relative: str
+    originals: tuple
+    sources: Mapping
+    source_bindings: Mapping
+    file_hashes: Mapping
+    issues: Mapping
+
+    def verify_unchanged(self):
+        for relative, digest in self.file_hashes.items():
+            if (
+                hashlib.sha256(_archive_file(self.root, relative).read_bytes()).hexdigest()
+                != digest
+            ):
+                raise ValueError("archive source changed")
+        return True
+
+
+def load_repair_archive_sources(
+    root,
+    *,
+    input_path,
+    cards_path=None,
+    collection_path=None,
+    keep_dispatch=False,
+    keep_limit_context=False,
+):
+    """Read a transferred archive without fetching missing raw bodies or approvals.
+
+    Paths are relative to root. Collection extracts must match their declared hash;
+    absent HTTP bodies are not reconstructed or claimed as acquisition validation.
+    Paper snapshots supply version-pinned text, never verified reader receipts.
+    """
+    from sage_vllm_daily.contracts.reader_sources import select_paper_reader_blocks
+    from sage_vllm_daily.daily_report.reader import archived_reader_sources, reader_sources
+    from sage_vllm_daily.retrieval.contracts import CollectionBundle
+    from sage_vllm_daily.schemas import EvidenceCard, EvidenceCardV2, EvidenceItem, card_paper
+
+    root, files = Path(root).resolve(), {}
+
+    def read(relative):
+        relative = Path(relative).as_posix()
+        data = _archive_file(root, relative).read_bytes()
+        files[relative] = hashlib.sha256(data).hexdigest()
+        return data
+
+    batch = DailyReportInput.model_validate_json(read(input_path))
+    native_path = (
+        Path(cards_path) if cards_path is not None else Path(input_path).with_name("cards.jsonl")
+    )
+    if _archive_file(root, native_path).is_file():
+        values = [
+            json.loads(row)
+            for row in read(native_path).decode("utf-8-sig").splitlines()
+            if row.strip()
+        ]
+        pointers = [f"line:{index + 1}" for index in range(len(values))]
+    else:
+        values, native_path = batch.cards, Path(input_path)
+        pointers = [f"/cards/{index}" for index in range(len(values))]
+    cards, refs = {}, {}
+    for value, pointer in zip(values, pointers):
+        cls = EvidenceCardV2 if "origin" in value else EvidenceCard
+        card = cls.model_validate(
+            {key: val for key, val in value.items() if key in cls.model_fields}
+        )
+        if card.card_id in cards:
+            raise ValueError("duplicate archive card")
+        cards[card.card_id] = card
+        refs[card.card_id] = {
+            item.item_id: (native_path.as_posix(), pointer) for item in card.evidence_items
+        }
+
+    collection = None
+    candidates = sorted(root.glob(f"collections/{batch.day.isoformat()}/*/collection.json"))
+    if collection_path is not None:
+        candidates = [_archive_file(root, Path(collection_path) / "collection.json")]
+    if len(candidates) > 1:
+        raise ValueError("choose one archive collection explicitly")
+    material_refs = {}
+    if candidates:
+        relative = candidates[0].relative_to(root)
+        raw = read(relative)
+        manifest = json.loads(read(relative.with_name("manifest.json")))
+        if manifest.get("files", {}).get("collection.json") != hashlib.sha256(raw).hexdigest():
+            raise ValueError("archive collection hash mismatch")
+        collection = CollectionBundle.model_validate_json(raw)
+        for index, material in enumerate(collection.materials):
+            if hashlib.sha256(material.content.encode()).hexdigest() != material.sha256:
+                raise ValueError("archive material hash mismatch")
+            material_refs[material.material_id] = (
+                relative.as_posix(),
+                f"/materials/{index}/content",
+            )
+        material_file = relative.with_name("materials.jsonl")
+        if _archive_file(root, material_file).is_file():
+            if hashlib.sha256(read(material_file)).hexdigest() != manifest.get("files", {}).get(
+                "materials.jsonl"
+            ):
+                raise ValueError("archive materials hash mismatch")
+
+    issues = {}
+    for path in sorted(
+        root.glob(
+            f"model-routing/paper-screening/{batch.day.isoformat()}/sources/*/fixed-source-*.json"
+        )
+    ):
+        relative = path.relative_to(root)
+        snapshot = json.loads(read(relative))
+        cid = snapshot.get("card_id")
+        if cid not in cards:
+            continue
+        identity = card_paper(cards[cid])
+        if (
+            snapshot.get("schema_version") != "paper-screen-source-snapshot/1"
+            or not identity
+            or snapshot.get("source_version") != identity[1]
+            or snapshot.get("title") != cards[cid].event.title
+        ):
+            raise ValueError("archive paper identity mismatch")
+        select_paper_reader_blocks(snapshot["items"], *identity)
+        existing = {item.item_id: item for item in cards[cid].evidence_items}
+        for index, value in enumerate(snapshot["items"]):
+            item = EvidenceItem.model_validate(value)
+            if item.item_id in existing and (
+                existing[item.item_id].text != item.text
+                or existing[item.item_id].locator != item.locator
+            ):
+                issues[cid] = "frozen_source_conflict"
+                continue
+            existing[item.item_id] = item
+            refs[cid][item.item_id] = (relative.as_posix(), f"/items/{index}/text")
+        cards[cid] = cards[cid].model_copy(update={"evidence_items": list(existing.values())})
+
+    archived = archived_reader_sources(
+        collection,
+        batch.day,
+        cards,
+        keep_dispatch=keep_dispatch,
+        keep_limit_context=keep_limit_context,
+    )
+    texts, bindings = {}, {}
+    for cid, card in cards.items():
+        try:
+            sources = reader_sources(card, archived.get(cid, {})) if cid not in issues else {}
+        except (ValueError, TypeError, KeyError) as error:
+            issues[cid], sources = type(error).__name__, {}
+        texts[cid], bindings[cid] = MappingProxyType(dict(sources)), {}
+        for label, text in sources.items():
+            item_id = label.split(" | ", 1)[0]
+            reference = refs[cid].get(item_id)
+            if reference is None:
+                reference = next(
+                    (ref for key, ref in material_refs.items() if label.startswith(key)), None
+                )
+            if reference is None and candidates:
+                reference = (candidates[0].relative_to(root).as_posix(), "/materials")
+            if reference is None:
+                raise ValueError("archive source provenance missing")
+            relative, pointer = reference
+            bindings[cid][label] = MappingProxyType(
+                {
+                    "relative_path": relative,
+                    "sha256": files[relative],
+                    "pointer": pointer,
+                    "text_sha256": hashlib.sha256(text.encode()).hexdigest(),
+                    "projection": "native_reader_sources",
+                }
+            )
+        bindings[cid] = MappingProxyType(bindings[cid])
+    result = RepairArchiveSources(
+        root,
+        batch.day.isoformat(),
+        Path(input_path).as_posix(),
+        tuple(cards.values()),
+        MappingProxyType(texts),
+        MappingProxyType(bindings),
+        MappingProxyType(files),
+        MappingProxyType(issues),
+    )
+    result.verify_unchanged()
+    return result
+
+
+@dataclass(frozen=True)
+class RepairDeliveryOptions:
+    """Trusted host bindings; no live model or inspector is selected implicitly.
+
+    targets maps actual Card IDs to the prose fields requiring source review.
+    frozen_edits contains existing response data for offline shadow/candidate tests.
+    reviews maps Card ID -> reader fields hash -> native, source-bound receipt.
+    Gateways/inspectors must honor the finite timeout_seconds passed by this adapter.
+    """
+
+    targets: Mapping = field(default_factory=dict)
+    frozen_edits: Mapping = field(default_factory=dict)
+    reviews: Mapping = field(default_factory=dict)
+    call_model: Callable | None = None
+    route: object | None = None
+    inspect: Callable | None = None
+    limits: object | None = None
+    io_timeout_seconds: float = 30.0
+    archive_sources: RepairArchiveSources | None = None
+
+    def __post_init__(self):
+        if not math.isfinite(self.io_timeout_seconds) or not 0 < self.io_timeout_seconds <= 90:
+            raise ValueError("repair I/O timeout must be within 90 seconds")
+        if self.archive_sources is not None and not isinstance(
+            self.archive_sources, RepairArchiveSources
+        ):
+            raise ValueError("archive_sources must be loaded frozen archive sources")
+
+
+def _validate_repair_configuration(mode, options):
+    if mode not in ("off", "shadow", "candidate"):
+        raise ValueError("repair_mode must be off, shadow or candidate")
+    if options is not None and not isinstance(options, RepairDeliveryOptions):
+        raise ValueError("repair_options must be RepairDeliveryOptions")
+
+
+def _editorial_delivery(
+    batch,
+    report,
+    output,
+    *,
+    mode,
+    options,
+    originals,
+    sources,
+    responses,
+    diagnostics,
+    font_files=None,
+):
+    """One common post-baseline/pre-export hook. Never mutate report or batch.
+
+    All shared-core/SAGE/editorial imports are lazy: off never enters this function.
+    The only candidate authority is a fresh source-bound check plus final export
+    and inspector checks for the current workspace bundle; no automatic publishing.
+    """
+    from research_agent_core.contracts import (
+        CONTRACT_VERSION,
+        ItemOutcome,
+        ItemStatus,
+        RunEnvelope,
+        RunnerBackend,
+        ToolCall,
+        TrackKind,
+    )
+    from research_agent_core.loop import ModelRoute
+    from sage.foundation import SinkFunction
+    from sage.runtime import LocalEnvironment
+    from sage.runtime.local_backend import get_local_runtime_backend
+
+    from sage_vllm_daily.contracts.daily_report import GroupReply, ReportContent
+    from sage_vllm_daily.daily_report.benchmarks import protected_benchmark
+    from sage_vllm_daily.daily_report.publication import decide_publication
+    from sage_vllm_daily.daily_report.reader import (
+        FIELDS,
+        reader_field,
+        reader_source_hash,
+        reader_sources,
+        repeated_method,
+    )
+    from sage_vllm_daily.daily_report.reader_delivery import replay_reader_review
+    from sage_vllm_daily.editorial.repair_tools import (
+        CheckResult,
+        EditorialWorkspace,
+        EntryPolicy,
+        VerificationCallbacks,
+        build_repair_tool_executor,
+    )
+    from sage_vllm_daily.operators.review.repair import (
+        FrozenTurn,
+        RepairBatchResult,
+        RepairLimits,
+        RepairMode,
+        ReviewRepairExecutor,
+        ReviewRepairOperator,
+    )
+
+    options = options or RepairDeliveryOptions()
+    limits = options.limits or RepairLimits()
+    # Reserve one final local verification inside the eight-tool allowance.
+    limits = replace(limits, max_tools=min(limits.max_tools, 7))
+    stop_at = time.monotonic() + limits.max_seconds
+
+    def io_timeout():
+        remaining = min(options.io_timeout_seconds, stop_at - time.monotonic())
+        if remaining <= 0:
+            raise TimeoutError("editorial active deadline exceeded")
+        return remaining
+
+    baseline = (output / "report.json").read_bytes()
+    run_id = "repair-" + hashlib.sha256(str(output.resolve()).encode() + baseline).hexdigest()[:24]
+    seed = output / "editorial" / (run_id + "-inputs")
+    seed.mkdir(parents=True, exist_ok=False, mode=0o700)
+    native = {card.card_id: card for card in originals or ()}
+    archive = options.archive_sources
+    if archive is not None:
+        archive.verify_unchanged()
+        if (
+            archive.report_date != batch.day.isoformat()
+            or hashlib.sha256(Path(diagnostics["source_input_path"]).read_bytes()).hexdigest()
+            != archive.file_hashes[archive.input_relative]
+        ):
+            raise ValueError("editorial archive does not match this input/date")
+        native = {card.card_id: card for card in archive.originals} | native
+    displays = {card.card_id: card for card in adapt_cards(batch)}
+    # Only the existing selection may supply pending drafts, never excluded work.
+    excluded = {
+        f"github:{row.candidate.repository}#{row.candidate.pr_number}"
+        for row in batch.pr_outcomes or ()
+        if row.status == "excluded"
+    }
+    for card in batch.pending_cards:
+        if card.work_id not in excluded:
+            displays.setdefault(card.card_id, card)
+
+    def key_for(cid):
+        return "entry-" + hashlib.sha256(cid.encode()).hexdigest()[:24]
+
+    source_map, source_files, documents, policies, rows, row_sources = {}, {}, {}, {}, {}, {}
+    allowed = {"title_zh", "body", "problem", "optimization", "effects_and_limits"}
+    for cid, display in displays.items():
+        key = key_for(cid)
+        texts = dict(sources.get(cid, {}))
+        if not texts and archive is not None:
+            texts = dict(archive.sources.get(cid, {}))
+        if not texts and cid in native and not (archive is not None and cid in archive.issues):
+            try:
+                texts = reader_sources(native[cid], {})
+            except (ValueError, TypeError, KeyError):
+                texts = {}
+        source_map[key] = texts
+        granted = []
+        for label, text in texts.items():
+            source_id = "source-" + hashlib.sha256((cid + ":" + label).encode()).hexdigest()[:24]
+            payload = {"text": text, "source_label": label}
+            if archive is not None and label in archive.source_bindings.get(cid, {}):
+                payload["archive_ref"] = dict(archive.source_bindings[cid][label])
+            write_json(seed / (source_id + ".json"), payload)
+            source_files[source_id] = source_id + ".json"
+            granted.append(source_id)
+        row_sources[key] = granted
+        documents[key] = {
+            "entry_id": key,
+            "card_id": cid,
+            "report_date": batch.day.isoformat(),
+            "body": display.content.model_dump(mode="json"),
+        }
+        requested = options.targets.get(cid, ())
+        malformed = not isinstance(requested, (list, tuple)) or not all(
+            isinstance(name, str) and name in allowed for name in requested
+        )
+        fields = tuple(requested) if not malformed else ()
+        policies[key] = EntryPolicy(
+            tuple("/body/" + name for name in fields), ("native_review_required",), tuple(granted)
+        )
+        rows[key] = (cid, display, malformed, fields)
+    ws = EditorialWorkspace(
+        output,
+        run_id,
+        report_date=batch.day.isoformat(),
+        report_file=output / "report.json",
+        entries=documents,
+        policies=policies,
+        source_root=seed,
+        source_files=source_files,
+        scope_ref=run_id,
+    )
+    if archive is not None:
+        write_json(
+            ws.root / "archive-source-bindings.json",
+            {
+                "report_date": archive.report_date,
+                "input_sha256": archive.file_hashes[archive.input_relative],
+                "files": dict(archive.file_hashes),
+                "sources": {
+                    cid: {label: dict(ref) for label, ref in refs.items()}
+                    for cid, refs in archive.source_bindings.items()
+                },
+                "issues": dict(archive.issues),
+                "approval_receipts_loaded": False,
+            },
+        )
+    journal = ws.root / "MODEL-EVENTS.jsonl"
+
+    def durable(event):
+        with journal.open("ab") as stream:
+            stream.write((json.dumps(event.to_dict(), ensure_ascii=False) + "\n").encode())
+            stream.flush()
+            os.fsync(stream.fileno())
+
+    def plain(value):
+        if isinstance(value, Mapping):
+            return {key: plain(child) for key, child in value.items()}
+        if isinstance(value, (tuple, list)):
+            return [plain(child) for child in value]
+        return value
+
+    def checked(key, document):
+        cid, display, _, _ = rows[key]
+        if archive is not None and cid in archive.issues:
+            raise ValueError("archive source needs review")
+        content = ReportContent.model_validate(plain(document["body"]), strict=True)
+        if (
+            content.chapter != display.content.chapter
+            or content.source_links != display.content.source_links
+        ):
+            raise ValueError("editorial identity or sources changed")
+        texts = source_map[key]
+        if content.body is not None:
+            # Existing strict writer qualification is reusable only byte-for-byte.
+            if content != display.content or display.needs_review:
+                raise ValueError("opaque writer edits need a native review adapter")
+            return content
+        fields = {name: getattr(content, name) for name in FIELDS}
+        if (
+            not texts
+            or repeated_method(fields)
+            or not all(reader_field(name, value, texts.values()) for name, value in fields.items())
+        ):
+            raise ValueError("native reader field or numeric boundary failed")
+        benchmark = protected_benchmark(texts)
+        if (
+            benchmark
+            and display.content.effects_and_limits == benchmark.render()
+            and content.effects_and_limits != benchmark.render()
+        ):
+            raise ValueError("protected measurement changed")
+        expected_hash = reader_source_hash(fields)
+        reviews = options.reviews.get(cid, {})
+        if not isinstance(reviews, Mapping):
+            raise ValueError("invalid native review records")
+        receipt = reviews.get(expected_hash)
+        if receipt is None:
+            for kind in ("brief_delivery", "reader_delivery"):
+                record = responses.get(kind, {}).get(cid, {})
+                current = record.get("receipt", {})
+                if current.get("fields_sha256") == expected_hash:
+                    receipt = current
+                    break
+        if not isinstance(receipt, dict) or receipt.get("status") != "verified":
+            raise ValueError("current native reader receipt required")
+        replay_reader_review(receipt, fields, texts, current_provenance_check=True)
+        publication_receipt = receipt_from_native(
+            receipt, fields, texts, upstream_card=native.get(cid)
+        )
+        decision = decide_publication(
+            cid, publication_receipt, fields, texts, upstream_card=native.get(cid)
+        )
+        if decision.status.value != "ready":
+            raise ValueError("native publication qualification rejected")
+        return content
+
+    def eligible(snapshot, *, keys=None):
+        result = {}
+        for key in snapshot.entries if keys is None else keys:
+            try:
+                result[key] = checked(key, snapshot.entries[key])
+            except (ValueError, TypeError, KeyError):
+                pass
+        return result
+
+    class FixedGrouping:
+        def group(self, chapter, cards):
+            return GroupReply(
+                intro="本节列出通过当前原文核验的候选，具体条件与来源见各项正文。",
+                groups=[]
+                if chapter == "papers"
+                else [{"title": "已核验候选", "card_ids": [card["card_id"] for card in cards]}],
+            )
+
+        def summarize(self, entries):
+            return "本候选仅保留通过当前原文核验的条目，所有结论与适用条件均见对应正文和来源。"
+
+    def projected(snapshot, *, keys=None):
+        contents, cards = eligible(snapshot, keys=keys), []
+        if keys is not None and set(contents) != set(keys):
+            raise ValueError("current native receipts do not cover accepted items")
+        for key, content in contents.items():
+            cid, display, _, _ = rows[key]
+            if display.source_type == "paper":
+                origin = {"kind": "paper", "identifier": display.work_id.removeprefix("paper:")}
+            else:
+                repository, number = display.work_id.removeprefix("github:").rsplit("#", 1)
+                origin = {"kind": "github_pr", "repository": repository, "pr_number": int(number)}
+            cards.append(
+                {
+                    "card_id": cid,
+                    "origin": origin,
+                    "display_content": content.model_dump(mode="json"),
+                }
+            )
+        candidate_batch = DailyReportInput(
+            schema_version="daily-report-input/0.2",
+            day=batch.day,
+            synthetic=batch.synthetic,
+            coverage_notice=batch.coverage_notice,
+            cards=cards,
+        )
+        candidate = assemble(candidate_batch, FixedGrouping())
+        validate_report(candidate, adapt_cards(candidate_batch))
+        actual = {
+            entry.card.card_id: entry.card.content
+            for chapter in candidate.chapters
+            for group in chapter.groups
+            for entry in group.entries
+        }
+        if any(actual[rows[key][0]] != value for key, value in contents.items()):
+            raise ValueError("candidate normalization changed reviewed fields")
+        return candidate
+
+    def render(snapshot, directory, *, keys=None):
+        candidate = projected(snapshot, keys=keys)
+        write_json(directory / "report.json", candidate.model_dump(mode="json"))
+        # The renderer has a hard timeout and receives no model credentials/DB handles.
+        program = (
+            "import json,sys; from pathlib import Path; "
+            "from sage_vllm_daily.contracts.daily_report import DailyReport; "
+            "from sage_vllm_daily.orchestration.daily_report import export_editorial_report; "
+            "p=Path.cwd(); r=DailyReport.model_validate_json((p/'report.json').read_bytes()); "
+            "export_editorial_report(r,p,font_files=json.loads(sys.argv[1]))"
+        )
+        subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                "-c",
+                program,
+                json.dumps([str(path) for path in font_files] if font_files else None),
+            ],
+            cwd=directory,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=io_timeout(),
+            check=True,
+            env={
+                "PATH": os.defpath,
+                "PYTHONPATH": str(Path(__file__).resolve().parents[2]),
+                "HOME": str(directory),
+                "PYTHONDONTWRITEBYTECODE": "1",
+            },
+        )
+        return candidate
+
+    def inspect(directory):
+        if options.inspect is None:
+            return CheckResult(1, ("inspect_not_configured",))
+        value = options.inspect(directory, timeout_seconds=io_timeout())
+        if not isinstance(value, CheckResult):
+            raise ValueError("inspect must return CheckResult")
+        return value
+
+    backends = {}
+    for key in rows:
+
+        def schema(snapshot, key=key):
+            try:
+                checked(key, snapshot.entries[key])
+                return CheckResult(0)
+            except (ValueError, TypeError, KeyError):
+                return CheckResult(1, ("native_review_required",))
+
+        backends[key] = build_repair_tool_executor(
+            ws, key, callbacks=VerificationCallbacks(schema, render, inspect), mode=RepairMode(mode)
+        )
+    frozen, entries = {}, []
+    for key, (cid, display, malformed, fields) in rows.items():
+        if malformed:
+            entries.append({"entry_id": key})
+            continue
+        try:
+            checked(key, documents[key])
+            verified = True
+        except (ValueError, TypeError, KeyError):
+            verified = False
+        entries.append(
+            replace(
+                ws.repair_entry(
+                    key,
+                    native_verified=verified,
+                    borderline=bool(fields),
+                    validation_error=not verified,
+                ),
+                native_issues=() if verified and not fields else ("native_review_required",),
+            )
+        )
+        script = []
+        for round_number, edits in enumerate(options.frozen_edits.get(cid, ())[:2], 1):
+            if not isinstance(edits, Mapping) or not set(edits) <= set(fields):
+                break
+            # Placeholder hashes are rebound from the current bundle before execution.
+            before, bundle_hash = entries[-1].original_hash, "0" * 64
+
+            def call(name, args, index):
+                return ToolCall(
+                    call_id=f"repair-{key}-{round_number}-{index}",
+                    name=name,
+                    arguments=args,
+                    permission_scope=run_id,
+                )
+
+            calls = []
+            if round_number == 1:
+                calls.append(
+                    call("read_entry_draft", {"entry_id": key, "expected_hash": before}, 1)
+                )
+                if entries[-1].sources:
+                    source = entries[-1].sources[0]
+                    calls.append(
+                        call(
+                            "read_source_evidence",
+                            {
+                                "source_id": source.source_id,
+                                "content_hash": source.content_hash,
+                                "json_pointer": "/text",
+                            },
+                            2,
+                        )
+                    )
+            calls.extend(
+                (
+                    call(
+                        "patch_entry_json",
+                        {
+                            "entry_id": key,
+                            "target_ref": entries[-1].working_ref,
+                            "expected_hash": before,
+                            "ops": [
+                                {"op": "replace", "path": "/body/" + name, "value": value}
+                                for name, value in edits.items()
+                            ],
+                            "issue_ids": ["native_review_required"],
+                        },
+                        3,
+                    ),
+                    call("run_verify_exports_and_inspect", {"working_bundle_hash": bundle_hash}, 4),
+                )
+            )
+            script.append(FrozenTurn(tool_calls=tuple(calls)))
+        frozen[key] = tuple(script)
+    by_ref = {entry.working_ref: entry for entry in entries if not isinstance(entry, dict)}
+
+    def backend_for(entry, _):
+        # Bind data-only replay calls to current hashes just before this item.
+        # Earlier independent items may have changed the shared bundle already.
+        state = {name: ws.read_entry(name) for name in rows}
+        bound = []
+        for turn in frozen.get(entry.entry_id, ()):
+            calls = []
+            for call in turn.tool_calls:
+                args = call.to_dict()["arguments"]
+                if call.name in {"read_entry_draft", "patch_entry_json"}:
+                    args["expected_hash"] = hashlib.sha256(
+                        json.dumps(
+                            state[entry.entry_id],
+                            sort_keys=True,
+                            ensure_ascii=False,
+                            separators=(",", ":"),
+                        ).encode()
+                    ).hexdigest()
+                if call.name == "patch_entry_json":
+                    for op in args["ops"]:
+                        state[entry.entry_id]["body"][op["path"].removeprefix("/body/")] = op[
+                            "value"
+                        ]
+                if call.name == "run_verify_exports_and_inspect":
+                    hashes = {
+                        name: hashlib.sha256(
+                            json.dumps(
+                                doc, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+                            ).encode()
+                        ).hexdigest()
+                        for name, doc in state.items()
+                    }
+                    args["working_bundle_hash"] = hashlib.sha256(
+                        json.dumps(
+                            {
+                                "run_id": run_id,
+                                "report_date": ws.report_date,
+                                "entries": hashes,
+                                "originals": ws._original_files,
+                            },
+                            sort_keys=True,
+                            ensure_ascii=False,
+                            separators=(",", ":"),
+                        ).encode()
+                    ).hexdigest()
+                calls.append(replace(call, arguments=args))
+            bound.append(replace(turn, tool_calls=tuple(calls)))
+        frozen[entry.entry_id] = tuple(bound)
+        executor.frozen_turns[entry.entry_id] = tuple(bound)
+        return backends[entry.entry_id]
+
+    def model(request):
+        entry = by_ref[request.input_ref]
+        remaining = min(io_timeout(), request.run.deadline_epoch_s - time.time())
+        return options.call_model(
+            request,
+            timeout_seconds=remaining,
+            context={
+                "entry_id": entry.entry_id,
+                "card_id": rows[entry.entry_id][0],
+                "replay_turns": frozen.get(entry.entry_id, ()),
+            },
+        )
+
+    executor = ReviewRepairExecutor(
+        RunEnvelope(
+            contract_version=CONTRACT_VERSION,
+            run_id=run_id,
+            track=TrackKind.DAILY_REPORT,
+            scope_ref=run_id,
+            workflow_version="daily-editorial-v1",
+            backend=RunnerBackend.SAGE_ISOLATED,
+            source_commit="a416f576",
+            input_hash=hashlib.sha256(baseline).hexdigest(),
+            deadline_epoch_s=time.time() + max(0, stop_at - time.monotonic()),
+            max_steps=limits.max_rounds,
+            max_sends=limits.max_sends,
+        ),
+        mode=RepairMode(mode),
+        limits=limits,
+        backend_for=backend_for,
+        call_model=model if options.call_model is not None else None,
+        route=options.route or ModelRoute(reserved_units=100000),
+        frozen_turns=frozen,
+        emit_event=durable,
+    )
+    captured = []
+
+    class Sink(SinkFunction):
+        def execute(self, result):
+            captured.append(result)
+
+    env = LocalEnvironment("daily_editorial_repair")
+    manager, before_jobs = env.jobmanager, set(env.jobmanager.jobs)
+    try:
+        env.from_batch([entries]).map(ReviewRepairOperator, executor, parallelism=1).sink(Sink)
+        env.submit(autostop=True)
+    finally:
+        owned = set(manager.jobs) - before_jobs
+        env.close()
+        for job_id in owned:
+            manager.delete_job(job_id, force=True)
+            manager.deleted_jobs.pop(job_id, None)
+        get_local_runtime_backend().stop()
+    result = captured[0]
+    ws.record_results(result)
+    accepted = [
+        item.outcome.item_id
+        for item in result.items
+        if item.outcome.status is ItemStatus.OK and item.audit.selected
+    ]
+    summary = {
+        "mode": mode,
+        "run_id": run_id,
+        "operator_runs": 1,
+        "items": len(result.items),
+        "pending": len(result.pending_items),
+        "publication_ready": False,
+        "human_signoff_required": True,
+        "workspace": str(ws.root.relative_to(output)),
+        "candidate": None,
+    }
+    if accepted:
+        from types import MappingProxyType
+
+        from sage_vllm_daily.editorial.repair_tools import FrozenBundle
+
+        with ws.locked():
+            snapshot = FrozenBundle(
+                run_id,
+                ws.report_date,
+                MappingProxyType({key: ws.read_entry(key) for key in rows}),
+                ws.bundle_hash(),
+            )
+            directory = ws.root / "exports" / "final"
+            directory.mkdir()
+            try:
+
+                def hashes():
+                    values = {}
+                    for path in directory.rglob("*"):
+                        if _editorial_link(path):
+                            raise ValueError("editorial export symlink rejected")
+                        if path.is_file():
+                            values[path.relative_to(directory).as_posix()] = hashlib.sha256(
+                                path.read_bytes()
+                            ).hexdigest()
+                    return values
+
+                final = render(snapshot, directory, keys=accepted)
+                verify_exports(final, directory)
+                before = hashes()
+                check = inspect(directory)
+                after = hashes()
+                if archive is not None:
+                    archive.verify_unchanged()
+                if check.exit_code or before != after or snapshot.bundle_hash != ws.bundle_hash():
+                    raise ValueError("editorial final native gate failed")
+                qualifications = {
+                    key: {
+                        "entry_hash": ws.entry_hash(key),
+                        "bundle_hash": snapshot.bundle_hash,
+                        "export_hashes": after,
+                    }
+                    for key in accepted
+                }
+                write_json(ws.root / "final-qualifications.json", qualifications)
+                if mode == "candidate":
+                    destination = ws.root / "candidate"
+                    shutil.copytree(directory, destination)
+                    summary["candidate"] = str(destination.relative_to(output))
+                summary["final_checks"] = "passed"
+            except Exception:
+                summary["final_checks"] = "failed"
+                failed = tuple(
+                    replace(
+                        item,
+                        outcome=ItemOutcome(
+                            item_id=item.outcome.item_id,
+                            status=ItemStatus.PENDING,
+                            artifact_ref=item.outcome.artifact_ref,
+                            diagnostic={"reason_code": "final_native_gate_failed"},
+                        ),
+                        audit=replace(
+                            item.audit,
+                            conclusion=ItemStatus.PENDING,
+                            reason_code="final_native_gate_failed",
+                        ),
+                    )
+                    if item.outcome.item_id in accepted
+                    else item
+                    for item in result.items
+                )
+                result = RepairBatchResult(failed)
+                ws.record_results(result)
+                summary["pending"] = len(result.pending_items)
+    write_json(
+        ws.root / "item-results.json",
+        [
+            {"outcome": item.outcome.to_dict(), "audit": item.audit.to_dict()}
+            for item in result.items
+        ],
+    )
+    ws.verify_originals_unchanged()
+    if archive is not None:
+        archive.verify_unchanged()
+    if (output / "report.json").read_bytes() != baseline:
+        raise ValueError("editorial baseline changed")
+    write_json(ws.root / "result.json", summary)
+    return summary
+
+
 def run_daily_report(
     input_path,
     output,
@@ -193,6 +1122,8 @@ def run_daily_report(
     verify_reader=False,
     compact_report=False,
     isolate_reader_failures=False,
+    repair_mode="off",
+    repair_options=None,
 ):
     """No overwrite, no heuristic fallback, no publishing; failures end explicitly."""
     from sage_vllm_daily.contracts.paper_screening import (
@@ -201,6 +1132,7 @@ def run_daily_report(
         selection_readiness,
     )
 
+    _validate_repair_configuration(repair_mode, repair_options)
     completion_readiness(0, 0)  # Validate configuration before any model work.
     completion_readiness(0, 0, kind="screen")
     output = Path(output)
@@ -1886,6 +2818,27 @@ def run_daily_report(
                 raise ValueError("Reader report still contains a diagnostic placeholder")
             manifest["checks"]["reader_placeholders"] = "passed"
         manifest["checks"]["structure_coverage_originals_numbers_intros"] = "passed"
+        if repair_mode != "off":
+            try:
+                manifest["editorial_repair"] = _editorial_delivery(
+                    batch,
+                    report,
+                    output,
+                    mode=repair_mode,
+                    options=repair_options,
+                    originals=originals,
+                    sources=reader_audit_sources,
+                    responses=responses,
+                    diagnostics=diagnostics,
+                    font_files=font_files,
+                )
+            except Exception:
+                # Editorial opt-in failure cannot rewrite or suppress the baseline.
+                manifest["editorial_repair"] = {
+                    "mode": repair_mode,
+                    "status": "failed",
+                    "publication_ready": False,
+                }
         export_report(report, output, manifest, stage, font_files=font_files)
         manifest["status"] = (
             (
