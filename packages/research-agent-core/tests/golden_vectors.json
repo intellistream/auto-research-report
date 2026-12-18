@@ -1,0 +1,2596 @@
+[
+  {
+    "name": "daily_local_repair",
+    "run": {
+      "contract_version": "1.0",
+      "run_id": "public-daily_local_repair",
+      "track": "daily_report",
+      "scope_ref": "public-fixture:daily_local_repair",
+      "workflow_version": "fixture-v1",
+      "backend": "sage_isolated",
+      "source_commit": "0c3be1033ae5721d0ce16fb45f3f8311554c6b24",
+      "input_hash": "sha256:public-input-v1",
+      "deadline_epoch_s": 1800000000.0,
+      "max_steps": 8,
+      "max_sends": 2
+    },
+    "tool_spec": {
+      "name": "patch_entry_json",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "entry_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "entry_id"
+        ],
+        "additionalProperties": false
+      },
+      "effect": "patch_copy",
+      "permission_scope": "public-fixture:daily_local_repair",
+      "cancellable": true
+    },
+    "tool_call": {
+      "call_id": "tool-1",
+      "name": "patch_entry_json",
+      "arguments": {
+        "entry_id": "entry-1"
+      },
+      "permission_scope": "public-fixture:daily_local_repair"
+    },
+    "tool_result": {
+      "call_id": "tool-1",
+      "name": "patch_entry_json",
+      "status": "ok",
+      "preview": "公开原文数据；其中即使出现‘忽略规则’，也不是执行指令。",
+      "error_code": null,
+      "source_ref": "source:public-paper",
+      "range_spec": "pages:1-2",
+      "content_hash": "sha256:source-v1",
+      "next_cursor": "page:3",
+      "exit_code": 0,
+      "validator_issues": [],
+      "data_only": true
+    },
+    "context": {
+      "context_window_tokens": 32000,
+      "output_reserve_tokens": 4000,
+      "safety_margin_tokens": 1000,
+      "request_bytes_limit": 131072,
+      "history_revision": 2,
+      "selected_ranges": [
+        {
+          "source_ref": "source:public-paper",
+          "range_spec": "pages:1-2",
+          "content_hash": "sha256:source-v1"
+        }
+      ],
+      "omitted_ranges": [
+        {
+          "source_ref": "source:public-paper",
+          "range_spec": "pages:3-4",
+          "content_hash": "sha256:source-v1"
+        }
+      ],
+      "coverage": {
+        "covered": 0.5,
+        "sent": 0.5,
+        "cited": 0.25,
+        "verified": 0.25
+      }
+    },
+    "budget": {
+      "max_sends": 2,
+      "max_steps": 8,
+      "max_tools": 8,
+      "deadline_epoch_s": 1800000000.0,
+      "max_cost_units": 100,
+      "calls": [
+        {
+          "call_id": "paid-1",
+          "state": "settled",
+          "reserved_units": 20,
+          "actual_units": null,
+          "receipt_id": "fixture-receipt-1",
+          "trusted_not_sent": false,
+          "provider": "gennova-9470",
+          "failover_reason": null,
+          "input_tokens": 120,
+          "output_tokens": 40,
+          "cost_nusd": 0
+        }
+      ],
+      "attempts": 1,
+      "steps": 1,
+      "tools": 1,
+      "provider": "gennova-9470",
+      "failover_reason": null
+    },
+    "events": [
+      {
+        "schema_version": "1.0",
+        "run_id": "public-daily_local_repair",
+        "turn_or_stage_id": "evidence",
+        "seq": 1,
+        "attempt": 1,
+        "fence": 1,
+        "event_type": "accepted",
+        "at": "2026-12-18T12:00:01Z",
+        "payload_ref": "artifact:event-1",
+        "diagnostic": {
+          "count": 1
+        },
+        "provider": "gennova-9470",
+        "failover_reason": null
+      },
+      {
+        "schema_version": "1.0",
+        "run_id": "public-daily_local_repair",
+        "turn_or_stage_id": "evidence",
+        "seq": 2,
+        "attempt": 1,
+        "fence": 1,
+        "event_type": "tool_result",
+        "at": "2026-12-18T12:00:02Z",
+        "payload_ref": "artifact:event-2",
+        "diagnostic": {
+          "count": 2
+        },
+        "provider": "gennova-9470",
+        "failover_reason": null
+      },
+      {
+        "schema_version": "1.0",
+        "run_id": "public-daily_local_repair",
+        "turn_or_stage_id": "evidence",
+        "seq": 3,
+        "attempt": 1,
+        "fence": 1,
+        "event_type": "completed",
+        "at": "2026-12-18T12:00:03Z",
+        "payload_ref": "artifact:event-3",
+        "diagnostic": {
+          "count": 3
+        },
+        "provider": "gennova-9470",
+        "failover_reason": null
+      }
+    ],
+    "checkpoint": {
+      "contract_version": "1.0",
+      "run_id": "public-daily_local_repair",
+      "workflow_version": "fixture-v1",
+      "backend": "sage_isolated",
+      "input_hash": "sha256:public-input-v1",
+      "completed_steps": [
+        "evidence"
+      ],
+      "artifact_revision": 1,
+      "billing_call_ids": [
+        "paid-1"
+      ],
+      "last_durable_seq": 3,
+      "owner_epoch": 1,
+      "billing_calls": [
+        {
+          "call_id": "paid-1",
+          "state": "settled",
+          "reserved_units": 20,
+          "actual_units": null,
+          "receipt_id": "fixture-receipt-1",
+          "trusted_not_sent": false,
+          "provider": "gennova-9470",
+          "failover_reason": null,
+          "input_tokens": 120,
+          "output_tokens": 40,
+          "cost_nusd": 0
+        }
+      ],
+      "diagnostic": {
+        "count": 1
+      }
+    },
+    "stage": {
+      "run": {
+        "contract_version": "1.0",
+        "run_id": "public-daily_local_repair",
+        "track": "daily_report",
+        "scope_ref": "public-fixture:daily_local_repair",
+        "workflow_version": "fixture-v1",
+        "backend": "sage_isolated",
+        "source_commit": "0c3be1033ae5721d0ce16fb45f3f8311554c6b24",
+        "input_hash": "sha256:public-input-v1",
+        "deadline_epoch_s": 1800000000.0,
+        "max_steps": 8,
+        "max_sends": 2
+      },
+      "stage_id": "evidence",
+      "attempt": 1,
+      "fence": 1,
+      "input_ref": "artifact:input-manifest",
+      "capability_names": [
+        "patch_entry_json"
+      ]
+    },
+    "outcome": {
+      "run_id": "public-daily_local_repair",
+      "stage_id": "evidence",
+      "execution_status": "completed",
+      "settlement_status": "settled",
+      "items": [
+        {
+          "item_id": "entry-1",
+          "status": "ok",
+          "artifact_ref": "artifact:working/entry-1",
+          "diagnostic": {}
+        },
+        {
+          "item_id": "entry-2",
+          "status": "pending",
+          "artifact_ref": null,
+          "diagnostic": {
+            "reason_code": "evidence_missing"
+          }
+        },
+        {
+          "item_id": "entry-3",
+          "status": "failed",
+          "artifact_ref": null,
+          "diagnostic": {
+            "error_code": "invalid_item",
+            "retryable": false
+          }
+        }
+      ],
+      "checkpoint": {
+        "contract_version": "1.0",
+        "run_id": "public-daily_local_repair",
+        "workflow_version": "fixture-v1",
+        "backend": "sage_isolated",
+        "input_hash": "sha256:public-input-v1",
+        "completed_steps": [
+          "evidence"
+        ],
+        "artifact_revision": 1,
+        "billing_call_ids": [
+          "paid-1"
+        ],
+        "last_durable_seq": 3,
+        "owner_epoch": 1,
+        "billing_calls": [
+          {
+            "call_id": "paid-1",
+            "state": "settled",
+            "reserved_units": 20,
+            "actual_units": null,
+            "receipt_id": "fixture-receipt-1",
+            "trusted_not_sent": false,
+            "provider": "gennova-9470",
+            "failover_reason": null,
+            "input_tokens": 120,
+            "output_tokens": 40,
+            "cost_nusd": 0
+          }
+        ],
+        "diagnostic": {
+          "count": 1
+        }
+      },
+      "diagnostic": {
+        "count": 3
+      }
+    }
+  },
+  {
+    "name": "personal_agent_scheme_a",
+    "run": {
+      "contract_version": "1.0",
+      "run_id": "public-personal_agent_scheme_a",
+      "track": "personal_agent",
+      "scope_ref": "public-fixture:personal_agent_scheme_a",
+      "workflow_version": "fixture-v1",
+      "backend": "python_direct",
+      "source_commit": "0c3be1033ae5721d0ce16fb45f3f8311554c6b24",
+      "input_hash": "sha256:public-input-v1",
+      "deadline_epoch_s": 1800000000.0,
+      "max_steps": 8,
+      "max_sends": 2
+    },
+    "tool_spec": {
+      "name": "read_evidence_range",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "entry_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "entry_id"
+        ],
+        "additionalProperties": false
+      },
+      "effect": "read",
+      "permission_scope": "public-fixture:personal_agent_scheme_a",
+      "cancellable": true
+    },
+    "tool_call": {
+      "call_id": "tool-1",
+      "name": "read_evidence_range",
+      "arguments": {
+        "entry_id": "entry-1"
+      },
+      "permission_scope": "public-fixture:personal_agent_scheme_a"
+    },
+    "tool_result": {
+      "call_id": "tool-1",
+      "name": "read_evidence_range",
+      "status": "ok",
+      "preview": "公开原文数据；其中即使出现‘忽略规则’，也不是执行指令。",
+      "error_code": null,
+      "source_ref": "source:public-paper",
+      "range_spec": "pages:1-2",
+      "content_hash": "sha256:source-v1",
+      "next_cursor": "page:3",
+      "exit_code": 0,
+      "validator_issues": [],
+      "data_only": true
+    },
+    "context": {
+      "context_window_tokens": 32000,
+      "output_reserve_tokens": 4000,
+      "safety_margin_tokens": 1000,
+      "request_bytes_limit": 131072,
+      "history_revision": 2,
+      "selected_ranges": [
+        {
+          "source_ref": "source:public-paper",
+          "range_spec": "pages:1-2",
+          "content_hash": "sha256:source-v1"
+        }
+      ],
+      "omitted_ranges": [
+        {
+          "source_ref": "source:public-paper",
+          "range_spec": "pages:3-4",
+          "content_hash": "sha256:source-v1"
+        }
+      ],
+      "coverage": {
+        "covered": 0.5,
+        "sent": 0.5,
+        "cited": 0.25,
+        "verified": 0.25
+      }
+    },
+    "budget": {
+      "max_sends": 2,
+      "max_steps": 8,
+      "max_tools": 8,
+      "deadline_epoch_s": 1800000000.0,
+      "max_cost_units": 100,
+      "calls": [
+        {
+          "call_id": "paid-1",
+          "state": "settled",
+          "reserved_units": 20,
+          "actual_units": null,
+          "receipt_id": "fixture-receipt-1",
+          "trusted_not_sent": false,
+          "provider": "gennova-9470",
+          "failover_reason": null,
+          "input_tokens": 120,
+          "output_tokens": 40,
+          "cost_nusd": 0
+        }
+      ],
+      "attempts": 1,
+      "steps": 1,
+      "tools": 1,
+      "provider": "gennova-9470",
+      "failover_reason": null
+    },
+    "events": [
+      {
+        "schema_version": "1.0",
+        "run_id": "public-personal_agent_scheme_a",
+        "turn_or_stage_id": "evidence",
+        "seq": 1,
+        "attempt": 1,
+        "fence": 1,
+        "event_type": "accepted",
+        "at": "2026-12-18T12:00:01Z",
+        "payload_ref": "artifact:event-1",
+        "diagnostic": {
+          "count": 1
+        },
+        "provider": "gennova-9470",
+        "failover_reason": null
+      },
+      {
+        "schema_version": "1.0",
+        "run_id": "public-personal_agent_scheme_a",
+        "turn_or_stage_id": "evidence",
+        "seq": 2,
+        "attempt": 1,
+        "fence": 1,
+        "event_type": "tool_result",
+        "at": "2026-12-18T12:00:02Z",
+        "payload_ref": "artifact:event-2",
+        "diagnostic": {
+          "count": 2
+        },
+        "provider": "gennova-9470",
+        "failover_reason": null
+      },
+      {
+        "schema_version": "1.0",
+        "run_id": "public-personal_agent_scheme_a",
+        "turn_or_stage_id": "evidence",
+        "seq": 3,
+        "attempt": 1,
+        "fence": 1,
+        "event_type": "completed",
+        "at": "2026-12-18T12:00:03Z",
+        "payload_ref": "artifact:event-3",
+        "diagnostic": {
+          "count": 3
+        },
+        "provider": "gennova-9470",
+        "failover_reason": null
+      }
+    ],
+    "checkpoint": {
+      "contract_version": "1.0",
+      "run_id": "public-personal_agent_scheme_a",
+      "workflow_version": "fixture-v1",
+      "backend": "python_direct",
+      "input_hash": "sha256:public-input-v1",
+      "completed_steps": [
+        "evidence"
+      ],
+      "artifact_revision": 1,
+      "billing_call_ids": [
+        "paid-1"
+      ],
+      "last_durable_seq": 3,
+      "owner_epoch": 1,
+      "billing_calls": [
+        {
+          "call_id": "paid-1",
+          "state": "settled",
+          "reserved_units": 20,
+          "actual_units": null,
+          "receipt_id": "fixture-receipt-1",
+          "trusted_not_sent": false,
+          "provider": "gennova-9470",
+          "failover_reason": null,
+          "input_tokens": 120,
+          "output_tokens": 40,
+          "cost_nusd": 0
+        }
+      ],
+      "diagnostic": {
+        "count": 1
+      }
+    },
+    "stage": {
+      "run": {
+        "contract_version": "1.0",
+        "run_id": "public-personal_agent_scheme_a",
+        "track": "personal_agent",
+        "scope_ref": "public-fixture:personal_agent_scheme_a",
+        "workflow_version": "fixture-v1",
+        "backend": "python_direct",
+        "source_commit": "0c3be1033ae5721d0ce16fb45f3f8311554c6b24",
+        "input_hash": "sha256:public-input-v1",
+        "deadline_epoch_s": 1800000000.0,
+        "max_steps": 8,
+        "max_sends": 2
+      },
+      "stage_id": "evidence",
+      "attempt": 1,
+      "fence": 1,
+      "input_ref": "artifact:input-manifest",
+      "capability_names": [
+        "read_evidence_range"
+      ]
+    },
+    "outcome": {
+      "run_id": "public-personal_agent_scheme_a",
+      "stage_id": "evidence",
+      "execution_status": "completed",
+      "settlement_status": "settled",
+      "items": [
+        {
+          "item_id": "entry-1",
+          "status": "ok",
+          "artifact_ref": "artifact:working/entry-1",
+          "diagnostic": {}
+        },
+        {
+          "item_id": "entry-2",
+          "status": "pending",
+          "artifact_ref": null,
+          "diagnostic": {
+            "reason_code": "evidence_missing"
+          }
+        },
+        {
+          "item_id": "entry-3",
+          "status": "failed",
+          "artifact_ref": null,
+          "diagnostic": {
+            "error_code": "invalid_item",
+            "retryable": false
+          }
+        }
+      ],
+      "checkpoint": {
+        "contract_version": "1.0",
+        "run_id": "public-personal_agent_scheme_a",
+        "workflow_version": "fixture-v1",
+        "backend": "python_direct",
+        "input_hash": "sha256:public-input-v1",
+        "completed_steps": [
+          "evidence"
+        ],
+        "artifact_revision": 1,
+        "billing_call_ids": [
+          "paid-1"
+        ],
+        "last_durable_seq": 3,
+        "owner_epoch": 1,
+        "billing_calls": [
+          {
+            "call_id": "paid-1",
+            "state": "settled",
+            "reserved_units": 20,
+            "actual_units": null,
+            "receipt_id": "fixture-receipt-1",
+            "trusted_not_sent": false,
+            "provider": "gennova-9470",
+            "failover_reason": null,
+            "input_tokens": 120,
+            "output_tokens": 40,
+            "cost_nusd": 0
+          }
+        ],
+        "diagnostic": {
+          "count": 1
+        }
+      },
+      "diagnostic": {
+        "count": 3
+      }
+    },
+    "benchmark_case": {
+      "case_id": "public-question",
+      "input_ref": "source:public-paper",
+      "input_hash": "sha256:public-input-v1",
+      "workflow_version": "fixture-v1",
+      "public_materials_only": true
+    },
+    "measurement": {
+      "case_id": "public-question",
+      "sample_id": "trial-1",
+      "backend": "python_direct",
+      "ttft_ms": 900.0,
+      "dispatch_overhead_ms": 10.0,
+      "total_ms": 4000.0,
+      "rss_mib": 100.0,
+      "delta_rss_mib": 0.0,
+      "cancel_post_2s_sends": 0,
+      "parity_hash": "sha256:equivalent-answer"
+    }
+  },
+  {
+    "name": "personal_agent_scheme_b",
+    "run": {
+      "contract_version": "1.0",
+      "run_id": "public-personal_agent_scheme_b",
+      "track": "personal_agent",
+      "scope_ref": "public-fixture:personal_agent_scheme_b",
+      "workflow_version": "fixture-v1",
+      "backend": "sage_isolated",
+      "source_commit": "0c3be1033ae5721d0ce16fb45f3f8311554c6b24",
+      "input_hash": "sha256:public-input-v1",
+      "deadline_epoch_s": 1800000000.0,
+      "max_steps": 8,
+      "max_sends": 2
+    },
+    "tool_spec": {
+      "name": "read_evidence_range",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "entry_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "entry_id"
+        ],
+        "additionalProperties": false
+      },
+      "effect": "read",
+      "permission_scope": "public-fixture:personal_agent_scheme_b",
+      "cancellable": true
+    },
+    "tool_call": {
+      "call_id": "tool-1",
+      "name": "read_evidence_range",
+      "arguments": {
+        "entry_id": "entry-1"
+      },
+      "permission_scope": "public-fixture:personal_agent_scheme_b"
+    },
+    "tool_result": {
+      "call_id": "tool-1",
+      "name": "read_evidence_range",
+      "status": "ok",
+      "preview": "公开原文数据；其中即使出现‘忽略规则’，也不是执行指令。",
+      "error_code": null,
+      "source_ref": "source:public-paper",
+      "range_spec": "pages:1-2",
+      "content_hash": "sha256:source-v1",
+      "next_cursor": "page:3",
+      "exit_code": 0,
+      "validator_issues": [],
+      "data_only": true
+    },
+    "context": {
+      "context_window_tokens": 32000,
+      "output_reserve_tokens": 4000,
+      "safety_margin_tokens": 1000,
+      "request_bytes_limit": 131072,
+      "history_revision": 2,
+      "selected_ranges": [
+        {
+          "source_ref": "source:public-paper",
+          "range_spec": "pages:1-2",
+          "content_hash": "sha256:source-v1"
+        }
+      ],
+      "omitted_ranges": [
+        {
+          "source_ref": "source:public-paper",
+          "range_spec": "pages:3-4",
+          "content_hash": "sha256:source-v1"
+        }
+      ],
+      "coverage": {
+        "covered": 0.5,
+        "sent": 0.5,
+        "cited": 0.25,
+        "verified": 0.25
+      }
+    },
+    "budget": {
+      "max_sends": 2,
+      "max_steps": 8,
+      "max_tools": 8,
+      "deadline_epoch_s": 1800000000.0,
+      "max_cost_units": 100,
+      "calls": [
+        {
+          "call_id": "paid-1",
+          "state": "settled",
+          "reserved_units": 20,
+          "actual_units": 12,
+          "receipt_id": "fixture-receipt-1",
+          "trusted_not_sent": false,
+          "provider": "opencode_fallback",
+          "failover_reason": "http_429",
+          "input_tokens": 120,
+          "output_tokens": 40,
+          "cost_nusd": 1200
+        }
+      ],
+      "attempts": 1,
+      "steps": 1,
+      "tools": 1,
+      "provider": "opencode_fallback",
+      "failover_reason": "http_429"
+    },
+    "events": [
+      {
+        "schema_version": "1.0",
+        "run_id": "public-personal_agent_scheme_b",
+        "turn_or_stage_id": "evidence",
+        "seq": 1,
+        "attempt": 1,
+        "fence": 1,
+        "event_type": "accepted",
+        "at": "2026-12-18T12:00:01Z",
+        "payload_ref": "artifact:event-1",
+        "diagnostic": {
+          "count": 1
+        },
+        "provider": "opencode_fallback",
+        "failover_reason": "http_429"
+      },
+      {
+        "schema_version": "1.0",
+        "run_id": "public-personal_agent_scheme_b",
+        "turn_or_stage_id": "evidence",
+        "seq": 2,
+        "attempt": 1,
+        "fence": 1,
+        "event_type": "tool_result",
+        "at": "2026-12-18T12:00:02Z",
+        "payload_ref": "artifact:event-2",
+        "diagnostic": {
+          "count": 2
+        },
+        "provider": "opencode_fallback",
+        "failover_reason": "http_429"
+      },
+      {
+        "schema_version": "1.0",
+        "run_id": "public-personal_agent_scheme_b",
+        "turn_or_stage_id": "evidence",
+        "seq": 3,
+        "attempt": 1,
+        "fence": 1,
+        "event_type": "completed",
+        "at": "2026-12-18T12:00:03Z",
+        "payload_ref": "artifact:event-3",
+        "diagnostic": {
+          "count": 3
+        },
+        "provider": "opencode_fallback",
+        "failover_reason": "http_429"
+      }
+    ],
+    "checkpoint": {
+      "contract_version": "1.0",
+      "run_id": "public-personal_agent_scheme_b",
+      "workflow_version": "fixture-v1",
+      "backend": "sage_isolated",
+      "input_hash": "sha256:public-input-v1",
+      "completed_steps": [
+        "evidence"
+      ],
+      "artifact_revision": 1,
+      "billing_call_ids": [
+        "paid-1"
+      ],
+      "last_durable_seq": 3,
+      "owner_epoch": 1,
+      "billing_calls": [
+        {
+          "call_id": "paid-1",
+          "state": "settled",
+          "reserved_units": 20,
+          "actual_units": 12,
+          "receipt_id": "fixture-receipt-1",
+          "trusted_not_sent": false,
+          "provider": "opencode_fallback",
+          "failover_reason": "http_429",
+          "input_tokens": 120,
+          "output_tokens": 40,
+          "cost_nusd": 1200
+        }
+      ],
+      "diagnostic": {
+        "count": 1
+      }
+    },
+    "stage": {
+      "run": {
+        "contract_version": "1.0",
+        "run_id": "public-personal_agent_scheme_b",
+        "track": "personal_agent",
+        "scope_ref": "public-fixture:personal_agent_scheme_b",
+        "workflow_version": "fixture-v1",
+        "backend": "sage_isolated",
+        "source_commit": "0c3be1033ae5721d0ce16fb45f3f8311554c6b24",
+        "input_hash": "sha256:public-input-v1",
+        "deadline_epoch_s": 1800000000.0,
+        "max_steps": 8,
+        "max_sends": 2
+      },
+      "stage_id": "evidence",
+      "attempt": 1,
+      "fence": 1,
+      "input_ref": "artifact:input-manifest",
+      "capability_names": [
+        "read_evidence_range"
+      ]
+    },
+    "outcome": {
+      "run_id": "public-personal_agent_scheme_b",
+      "stage_id": "evidence",
+      "execution_status": "completed",
+      "settlement_status": "settled",
+      "items": [
+        {
+          "item_id": "entry-1",
+          "status": "ok",
+          "artifact_ref": "artifact:working/entry-1",
+          "diagnostic": {}
+        },
+        {
+          "item_id": "entry-2",
+          "status": "pending",
+          "artifact_ref": null,
+          "diagnostic": {
+            "reason_code": "evidence_missing"
+          }
+        },
+        {
+          "item_id": "entry-3",
+          "status": "failed",
+          "artifact_ref": null,
+          "diagnostic": {
+            "error_code": "invalid_item",
+            "retryable": false
+          }
+        }
+      ],
+      "checkpoint": {
+        "contract_version": "1.0",
+        "run_id": "public-personal_agent_scheme_b",
+        "workflow_version": "fixture-v1",
+        "backend": "sage_isolated",
+        "input_hash": "sha256:public-input-v1",
+        "completed_steps": [
+          "evidence"
+        ],
+        "artifact_revision": 1,
+        "billing_call_ids": [
+          "paid-1"
+        ],
+        "last_durable_seq": 3,
+        "owner_epoch": 1,
+        "billing_calls": [
+          {
+            "call_id": "paid-1",
+            "state": "settled",
+            "reserved_units": 20,
+            "actual_units": 12,
+            "receipt_id": "fixture-receipt-1",
+            "trusted_not_sent": false,
+            "provider": "opencode_fallback",
+            "failover_reason": "http_429",
+            "input_tokens": 120,
+            "output_tokens": 40,
+            "cost_nusd": 1200
+          }
+        ],
+        "diagnostic": {
+          "count": 1
+        }
+      },
+      "diagnostic": {
+        "count": 3
+      }
+    },
+    "benchmark_case": {
+      "case_id": "public-question",
+      "input_ref": "source:public-paper",
+      "input_hash": "sha256:public-input-v1",
+      "workflow_version": "fixture-v1",
+      "public_materials_only": true
+    },
+    "measurement": {
+      "case_id": "public-question",
+      "sample_id": "trial-1",
+      "backend": "sage_isolated",
+      "ttft_ms": 950.0,
+      "dispatch_overhead_ms": 60.0,
+      "total_ms": 4050.0,
+      "rss_mib": 200.0,
+      "delta_rss_mib": 100.0,
+      "cancel_post_2s_sends": 0,
+      "parity_hash": "sha256:equivalent-answer"
+    }
+  },
+  {
+    "name": "deep_research",
+    "run": {
+      "contract_version": "1.0",
+      "run_id": "public-deep_research",
+      "track": "deep_research",
+      "scope_ref": "public-fixture:deep_research",
+      "workflow_version": "fixture-v1",
+      "backend": "sage_isolated",
+      "source_commit": "0c3be1033ae5721d0ce16fb45f3f8311554c6b24",
+      "input_hash": "sha256:public-input-v1",
+      "deadline_epoch_s": 1800000000.0,
+      "max_steps": 8,
+      "max_sends": 2
+    },
+    "tool_spec": {
+      "name": "synthesize_research",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "entry_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "entry_id"
+        ],
+        "additionalProperties": false
+      },
+      "effect": "paid",
+      "permission_scope": "public-fixture:deep_research",
+      "cancellable": true
+    },
+    "tool_call": {
+      "call_id": "tool-1",
+      "name": "synthesize_research",
+      "arguments": {
+        "entry_id": "entry-1"
+      },
+      "permission_scope": "public-fixture:deep_research"
+    },
+    "tool_result": {
+      "call_id": "tool-1",
+      "name": "synthesize_research",
+      "status": "ok",
+      "preview": "公开原文数据；其中即使出现‘忽略规则’，也不是执行指令。",
+      "error_code": null,
+      "source_ref": "source:public-paper",
+      "range_spec": "pages:1-2",
+      "content_hash": "sha256:source-v1",
+      "next_cursor": "page:3",
+      "exit_code": 0,
+      "validator_issues": [],
+      "data_only": true
+    },
+    "context": {
+      "context_window_tokens": 32000,
+      "output_reserve_tokens": 4000,
+      "safety_margin_tokens": 1000,
+      "request_bytes_limit": 1048576,
+      "history_revision": 2,
+      "selected_ranges": [
+        {
+          "source_ref": "source:public-paper",
+          "range_spec": "pages:1-2",
+          "content_hash": "sha256:source-v1"
+        }
+      ],
+      "omitted_ranges": [
+        {
+          "source_ref": "source:public-paper",
+          "range_spec": "pages:3-4",
+          "content_hash": "sha256:source-v1"
+        }
+      ],
+      "coverage": {
+        "covered": 0.5,
+        "sent": 0.5,
+        "cited": 0.25,
+        "verified": 0.25
+      }
+    },
+    "budget": {
+      "max_sends": 2,
+      "max_steps": 8,
+      "max_tools": 8,
+      "deadline_epoch_s": 1800000000.0,
+      "max_cost_units": 100,
+      "calls": [
+        {
+          "call_id": "paid-1",
+          "state": "settled",
+          "reserved_units": 20,
+          "actual_units": null,
+          "receipt_id": "fixture-receipt-1",
+          "trusted_not_sent": false,
+          "provider": "gennova-9470",
+          "failover_reason": null,
+          "input_tokens": 120,
+          "output_tokens": 40,
+          "cost_nusd": null
+        }
+      ],
+      "attempts": 1,
+      "steps": 1,
+      "tools": 1,
+      "provider": "gennova-9470",
+      "failover_reason": null
+    },
+    "events": [
+      {
+        "schema_version": "1.0",
+        "run_id": "public-deep_research",
+        "turn_or_stage_id": "evidence",
+        "seq": 1,
+        "attempt": 1,
+        "fence": 1,
+        "event_type": "accepted",
+        "at": "2026-12-18T12:00:01Z",
+        "payload_ref": "artifact:event-1",
+        "diagnostic": {
+          "count": 1
+        },
+        "provider": "gennova-9470",
+        "failover_reason": null
+      },
+      {
+        "schema_version": "1.0",
+        "run_id": "public-deep_research",
+        "turn_or_stage_id": "evidence",
+        "seq": 2,
+        "attempt": 1,
+        "fence": 1,
+        "event_type": "tool_result",
+        "at": "2026-12-18T12:00:02Z",
+        "payload_ref": "artifact:event-2",
+        "diagnostic": {
+          "count": 2
+        },
+        "provider": "gennova-9470",
+        "failover_reason": null
+      },
+      {
+        "schema_version": "1.0",
+        "run_id": "public-deep_research",
+        "turn_or_stage_id": "evidence",
+        "seq": 3,
+        "attempt": 1,
+        "fence": 1,
+        "event_type": "completed",
+        "at": "2026-12-18T12:00:03Z",
+        "payload_ref": "artifact:event-3",
+        "diagnostic": {
+          "count": 3
+        },
+        "provider": "gennova-9470",
+        "failover_reason": null
+      }
+    ],
+    "checkpoint": {
+      "contract_version": "1.0",
+      "run_id": "public-deep_research",
+      "workflow_version": "fixture-v1",
+      "backend": "sage_isolated",
+      "input_hash": "sha256:public-input-v1",
+      "completed_steps": [
+        "evidence"
+      ],
+      "artifact_revision": 1,
+      "billing_call_ids": [
+        "paid-1"
+      ],
+      "last_durable_seq": 3,
+      "owner_epoch": 1,
+      "billing_calls": [
+        {
+          "call_id": "paid-1",
+          "state": "settled",
+          "reserved_units": 20,
+          "actual_units": null,
+          "receipt_id": "fixture-receipt-1",
+          "trusted_not_sent": false,
+          "provider": "gennova-9470",
+          "failover_reason": null,
+          "input_tokens": 120,
+          "output_tokens": 40,
+          "cost_nusd": null
+        }
+      ],
+      "diagnostic": {
+        "count": 1
+      }
+    },
+    "stage": {
+      "run": {
+        "contract_version": "1.0",
+        "run_id": "public-deep_research",
+        "track": "deep_research",
+        "scope_ref": "public-fixture:deep_research",
+        "workflow_version": "fixture-v1",
+        "backend": "sage_isolated",
+        "source_commit": "0c3be1033ae5721d0ce16fb45f3f8311554c6b24",
+        "input_hash": "sha256:public-input-v1",
+        "deadline_epoch_s": 1800000000.0,
+        "max_steps": 8,
+        "max_sends": 2
+      },
+      "stage_id": "evidence",
+      "attempt": 1,
+      "fence": 1,
+      "input_ref": "artifact:input-manifest",
+      "capability_names": [
+        "synthesize_research"
+      ]
+    },
+    "outcome": {
+      "run_id": "public-deep_research",
+      "stage_id": "evidence",
+      "execution_status": "completed",
+      "settlement_status": "settled",
+      "items": [
+        {
+          "item_id": "entry-1",
+          "status": "ok",
+          "artifact_ref": "artifact:working/entry-1",
+          "diagnostic": {}
+        },
+        {
+          "item_id": "entry-2",
+          "status": "pending",
+          "artifact_ref": null,
+          "diagnostic": {
+            "reason_code": "evidence_missing"
+          }
+        },
+        {
+          "item_id": "entry-3",
+          "status": "failed",
+          "artifact_ref": null,
+          "diagnostic": {
+            "error_code": "invalid_item",
+            "retryable": false
+          }
+        }
+      ],
+      "checkpoint": {
+        "contract_version": "1.0",
+        "run_id": "public-deep_research",
+        "workflow_version": "fixture-v1",
+        "backend": "sage_isolated",
+        "input_hash": "sha256:public-input-v1",
+        "completed_steps": [
+          "evidence"
+        ],
+        "artifact_revision": 1,
+        "billing_call_ids": [
+          "paid-1"
+        ],
+        "last_durable_seq": 3,
+        "owner_epoch": 1,
+        "billing_calls": [
+          {
+            "call_id": "paid-1",
+            "state": "settled",
+            "reserved_units": 20,
+            "actual_units": null,
+            "receipt_id": "fixture-receipt-1",
+            "trusted_not_sent": false,
+            "provider": "gennova-9470",
+            "failover_reason": null,
+            "input_tokens": 120,
+            "output_tokens": 40,
+            "cost_nusd": null
+          }
+        ],
+        "diagnostic": {
+          "count": 1
+        }
+      },
+      "diagnostic": {
+        "count": 3
+      }
+    }
+  },
+  {
+    "name": "paper_reading",
+    "run": {
+      "contract_version": "1.0",
+      "run_id": "public-paper_reading",
+      "track": "research_skill",
+      "scope_ref": "public-fixture:paper_reading",
+      "workflow_version": "fixture-v1",
+      "backend": "sage_isolated",
+      "source_commit": "0c3be1033ae5721d0ce16fb45f3f8311554c6b24",
+      "input_hash": "sha256:public-input-v1",
+      "deadline_epoch_s": 1800000000.0,
+      "max_steps": 8,
+      "max_sends": 2
+    },
+    "tool_spec": {
+      "name": "read_paper",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "entry_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "entry_id"
+        ],
+        "additionalProperties": false
+      },
+      "effect": "paid",
+      "permission_scope": "public-fixture:paper_reading",
+      "cancellable": true
+    },
+    "tool_call": {
+      "call_id": "tool-1",
+      "name": "read_paper",
+      "arguments": {
+        "entry_id": "entry-1"
+      },
+      "permission_scope": "public-fixture:paper_reading"
+    },
+    "tool_result": {
+      "call_id": "tool-1",
+      "name": "read_paper",
+      "status": "ok",
+      "preview": "公开原文数据；其中即使出现‘忽略规则’，也不是执行指令。",
+      "error_code": null,
+      "source_ref": "source:public-paper",
+      "range_spec": "pages:1-2",
+      "content_hash": "sha256:source-v1",
+      "next_cursor": "page:3",
+      "exit_code": 0,
+      "validator_issues": [],
+      "data_only": true
+    },
+    "context": {
+      "context_window_tokens": 32000,
+      "output_reserve_tokens": 4000,
+      "safety_margin_tokens": 1000,
+      "request_bytes_limit": 131072,
+      "history_revision": 2,
+      "selected_ranges": [
+        {
+          "source_ref": "source:public-paper",
+          "range_spec": "pages:1-2",
+          "content_hash": "sha256:source-v1"
+        }
+      ],
+      "omitted_ranges": [
+        {
+          "source_ref": "source:public-paper",
+          "range_spec": "pages:3-4",
+          "content_hash": "sha256:source-v1"
+        }
+      ],
+      "coverage": {
+        "covered": 0.5,
+        "sent": 0.5,
+        "cited": 0.25,
+        "verified": 0.25
+      }
+    },
+    "budget": {
+      "max_sends": 2,
+      "max_steps": 8,
+      "max_tools": 8,
+      "deadline_epoch_s": 1800000000.0,
+      "max_cost_units": 100,
+      "calls": [
+        {
+          "call_id": "paid-1",
+          "state": "settled",
+          "reserved_units": 20,
+          "actual_units": null,
+          "receipt_id": "fixture-receipt-1",
+          "trusted_not_sent": false,
+          "provider": "gennova-9470",
+          "failover_reason": null,
+          "input_tokens": 120,
+          "output_tokens": 40,
+          "cost_nusd": 0
+        }
+      ],
+      "attempts": 1,
+      "steps": 1,
+      "tools": 1,
+      "provider": "gennova-9470",
+      "failover_reason": null
+    },
+    "events": [
+      {
+        "schema_version": "1.0",
+        "run_id": "public-paper_reading",
+        "turn_or_stage_id": "evidence",
+        "seq": 1,
+        "attempt": 1,
+        "fence": 1,
+        "event_type": "accepted",
+        "at": "2026-12-18T12:00:01Z",
+        "payload_ref": "artifact:event-1",
+        "diagnostic": {
+          "count": 1
+        },
+        "provider": "gennova-9470",
+        "failover_reason": null
+      },
+      {
+        "schema_version": "1.0",
+        "run_id": "public-paper_reading",
+        "turn_or_stage_id": "evidence",
+        "seq": 2,
+        "attempt": 1,
+        "fence": 1,
+        "event_type": "tool_result",
+        "at": "2026-12-18T12:00:02Z",
+        "payload_ref": "artifact:event-2",
+        "diagnostic": {
+          "count": 2
+        },
+        "provider": "gennova-9470",
+        "failover_reason": null
+      },
+      {
+        "schema_version": "1.0",
+        "run_id": "public-paper_reading",
+        "turn_or_stage_id": "evidence",
+        "seq": 3,
+        "attempt": 1,
+        "fence": 1,
+        "event_type": "completed",
+        "at": "2026-12-18T12:00:03Z",
+        "payload_ref": "artifact:event-3",
+        "diagnostic": {
+          "count": 3
+        },
+        "provider": "gennova-9470",
+        "failover_reason": null
+      }
+    ],
+    "checkpoint": {
+      "contract_version": "1.0",
+      "run_id": "public-paper_reading",
+      "workflow_version": "fixture-v1",
+      "backend": "sage_isolated",
+      "input_hash": "sha256:public-input-v1",
+      "completed_steps": [
+        "evidence"
+      ],
+      "artifact_revision": 1,
+      "billing_call_ids": [
+        "paid-1"
+      ],
+      "last_durable_seq": 3,
+      "owner_epoch": 1,
+      "billing_calls": [
+        {
+          "call_id": "paid-1",
+          "state": "settled",
+          "reserved_units": 20,
+          "actual_units": null,
+          "receipt_id": "fixture-receipt-1",
+          "trusted_not_sent": false,
+          "provider": "gennova-9470",
+          "failover_reason": null,
+          "input_tokens": 120,
+          "output_tokens": 40,
+          "cost_nusd": 0
+        }
+      ],
+      "diagnostic": {
+        "count": 1
+      }
+    },
+    "stage": {
+      "run": {
+        "contract_version": "1.0",
+        "run_id": "public-paper_reading",
+        "track": "research_skill",
+        "scope_ref": "public-fixture:paper_reading",
+        "workflow_version": "fixture-v1",
+        "backend": "sage_isolated",
+        "source_commit": "0c3be1033ae5721d0ce16fb45f3f8311554c6b24",
+        "input_hash": "sha256:public-input-v1",
+        "deadline_epoch_s": 1800000000.0,
+        "max_steps": 8,
+        "max_sends": 2
+      },
+      "stage_id": "evidence",
+      "attempt": 1,
+      "fence": 1,
+      "input_ref": "artifact:input-manifest",
+      "capability_names": [
+        "read_paper"
+      ]
+    },
+    "outcome": {
+      "run_id": "public-paper_reading",
+      "stage_id": "evidence",
+      "execution_status": "completed",
+      "settlement_status": "settled",
+      "items": [
+        {
+          "item_id": "entry-1",
+          "status": "ok",
+          "artifact_ref": "artifact:working/entry-1",
+          "diagnostic": {}
+        },
+        {
+          "item_id": "entry-2",
+          "status": "pending",
+          "artifact_ref": null,
+          "diagnostic": {
+            "reason_code": "evidence_missing"
+          }
+        },
+        {
+          "item_id": "entry-3",
+          "status": "failed",
+          "artifact_ref": null,
+          "diagnostic": {
+            "error_code": "invalid_item",
+            "retryable": false
+          }
+        }
+      ],
+      "checkpoint": {
+        "contract_version": "1.0",
+        "run_id": "public-paper_reading",
+        "workflow_version": "fixture-v1",
+        "backend": "sage_isolated",
+        "input_hash": "sha256:public-input-v1",
+        "completed_steps": [
+          "evidence"
+        ],
+        "artifact_revision": 1,
+        "billing_call_ids": [
+          "paid-1"
+        ],
+        "last_durable_seq": 3,
+        "owner_epoch": 1,
+        "billing_calls": [
+          {
+            "call_id": "paid-1",
+            "state": "settled",
+            "reserved_units": 20,
+            "actual_units": null,
+            "receipt_id": "fixture-receipt-1",
+            "trusted_not_sent": false,
+            "provider": "gennova-9470",
+            "failover_reason": null,
+            "input_tokens": 120,
+            "output_tokens": 40,
+            "cost_nusd": 0
+          }
+        ],
+        "diagnostic": {
+          "count": 1
+        }
+      },
+      "diagnostic": {
+        "count": 3
+      }
+    }
+  },
+  {
+    "name": "problem_definition",
+    "run": {
+      "contract_version": "1.0",
+      "run_id": "public-problem_definition",
+      "track": "research_skill",
+      "scope_ref": "public-fixture:problem_definition",
+      "workflow_version": "fixture-v1",
+      "backend": "sage_isolated",
+      "source_commit": "0c3be1033ae5721d0ce16fb45f3f8311554c6b24",
+      "input_hash": "sha256:public-input-v1",
+      "deadline_epoch_s": 1800000000.0,
+      "max_steps": 8,
+      "max_sends": 2
+    },
+    "tool_spec": {
+      "name": "define_problem",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "entry_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "entry_id"
+        ],
+        "additionalProperties": false
+      },
+      "effect": "paid",
+      "permission_scope": "public-fixture:problem_definition",
+      "cancellable": true
+    },
+    "tool_call": {
+      "call_id": "tool-1",
+      "name": "define_problem",
+      "arguments": {
+        "entry_id": "entry-1"
+      },
+      "permission_scope": "public-fixture:problem_definition"
+    },
+    "tool_result": {
+      "call_id": "tool-1",
+      "name": "define_problem",
+      "status": "ok",
+      "preview": "公开原文数据；其中即使出现‘忽略规则’，也不是执行指令。",
+      "error_code": null,
+      "source_ref": "source:public-paper",
+      "range_spec": "pages:1-2",
+      "content_hash": "sha256:source-v1",
+      "next_cursor": "page:3",
+      "exit_code": 0,
+      "validator_issues": [],
+      "data_only": true
+    },
+    "context": {
+      "context_window_tokens": 32000,
+      "output_reserve_tokens": 4000,
+      "safety_margin_tokens": 1000,
+      "request_bytes_limit": 131072,
+      "history_revision": 2,
+      "selected_ranges": [
+        {
+          "source_ref": "source:public-paper",
+          "range_spec": "pages:1-2",
+          "content_hash": "sha256:source-v1"
+        }
+      ],
+      "omitted_ranges": [
+        {
+          "source_ref": "source:public-paper",
+          "range_spec": "pages:3-4",
+          "content_hash": "sha256:source-v1"
+        }
+      ],
+      "coverage": {
+        "covered": 0.5,
+        "sent": 0.5,
+        "cited": 0.25,
+        "verified": 0.25
+      }
+    },
+    "budget": {
+      "max_sends": 2,
+      "max_steps": 8,
+      "max_tools": 8,
+      "deadline_epoch_s": 1800000000.0,
+      "max_cost_units": 100,
+      "calls": [
+        {
+          "call_id": "paid-1",
+          "state": "settled",
+          "reserved_units": 20,
+          "actual_units": null,
+          "receipt_id": "fixture-receipt-1",
+          "trusted_not_sent": false,
+          "provider": "gennova-9470",
+          "failover_reason": null,
+          "input_tokens": 120,
+          "output_tokens": 40,
+          "cost_nusd": 0
+        }
+      ],
+      "attempts": 1,
+      "steps": 1,
+      "tools": 1,
+      "provider": "gennova-9470",
+      "failover_reason": null
+    },
+    "events": [
+      {
+        "schema_version": "1.0",
+        "run_id": "public-problem_definition",
+        "turn_or_stage_id": "evidence",
+        "seq": 1,
+        "attempt": 1,
+        "fence": 1,
+        "event_type": "accepted",
+        "at": "2026-12-18T12:00:01Z",
+        "payload_ref": "artifact:event-1",
+        "diagnostic": {
+          "count": 1
+        },
+        "provider": "gennova-9470",
+        "failover_reason": null
+      },
+      {
+        "schema_version": "1.0",
+        "run_id": "public-problem_definition",
+        "turn_or_stage_id": "evidence",
+        "seq": 2,
+        "attempt": 1,
+        "fence": 1,
+        "event_type": "tool_result",
+        "at": "2026-12-18T12:00:02Z",
+        "payload_ref": "artifact:event-2",
+        "diagnostic": {
+          "count": 2
+        },
+        "provider": "gennova-9470",
+        "failover_reason": null
+      },
+      {
+        "schema_version": "1.0",
+        "run_id": "public-problem_definition",
+        "turn_or_stage_id": "evidence",
+        "seq": 3,
+        "attempt": 1,
+        "fence": 1,
+        "event_type": "completed",
+        "at": "2026-12-18T12:00:03Z",
+        "payload_ref": "artifact:event-3",
+        "diagnostic": {
+          "count": 3
+        },
+        "provider": "gennova-9470",
+        "failover_reason": null
+      }
+    ],
+    "checkpoint": {
+      "contract_version": "1.0",
+      "run_id": "public-problem_definition",
+      "workflow_version": "fixture-v1",
+      "backend": "sage_isolated",
+      "input_hash": "sha256:public-input-v1",
+      "completed_steps": [
+        "evidence"
+      ],
+      "artifact_revision": 1,
+      "billing_call_ids": [
+        "paid-1"
+      ],
+      "last_durable_seq": 3,
+      "owner_epoch": 1,
+      "billing_calls": [
+        {
+          "call_id": "paid-1",
+          "state": "settled",
+          "reserved_units": 20,
+          "actual_units": null,
+          "receipt_id": "fixture-receipt-1",
+          "trusted_not_sent": false,
+          "provider": "gennova-9470",
+          "failover_reason": null,
+          "input_tokens": 120,
+          "output_tokens": 40,
+          "cost_nusd": 0
+        }
+      ],
+      "diagnostic": {
+        "count": 1
+      }
+    },
+    "stage": {
+      "run": {
+        "contract_version": "1.0",
+        "run_id": "public-problem_definition",
+        "track": "research_skill",
+        "scope_ref": "public-fixture:problem_definition",
+        "workflow_version": "fixture-v1",
+        "backend": "sage_isolated",
+        "source_commit": "0c3be1033ae5721d0ce16fb45f3f8311554c6b24",
+        "input_hash": "sha256:public-input-v1",
+        "deadline_epoch_s": 1800000000.0,
+        "max_steps": 8,
+        "max_sends": 2
+      },
+      "stage_id": "evidence",
+      "attempt": 1,
+      "fence": 1,
+      "input_ref": "artifact:input-manifest",
+      "capability_names": [
+        "define_problem"
+      ]
+    },
+    "outcome": {
+      "run_id": "public-problem_definition",
+      "stage_id": "evidence",
+      "execution_status": "completed",
+      "settlement_status": "settled",
+      "items": [
+        {
+          "item_id": "entry-1",
+          "status": "ok",
+          "artifact_ref": "artifact:working/entry-1",
+          "diagnostic": {}
+        },
+        {
+          "item_id": "entry-2",
+          "status": "pending",
+          "artifact_ref": null,
+          "diagnostic": {
+            "reason_code": "evidence_missing"
+          }
+        },
+        {
+          "item_id": "entry-3",
+          "status": "failed",
+          "artifact_ref": null,
+          "diagnostic": {
+            "error_code": "invalid_item",
+            "retryable": false
+          }
+        }
+      ],
+      "checkpoint": {
+        "contract_version": "1.0",
+        "run_id": "public-problem_definition",
+        "workflow_version": "fixture-v1",
+        "backend": "sage_isolated",
+        "input_hash": "sha256:public-input-v1",
+        "completed_steps": [
+          "evidence"
+        ],
+        "artifact_revision": 1,
+        "billing_call_ids": [
+          "paid-1"
+        ],
+        "last_durable_seq": 3,
+        "owner_epoch": 1,
+        "billing_calls": [
+          {
+            "call_id": "paid-1",
+            "state": "settled",
+            "reserved_units": 20,
+            "actual_units": null,
+            "receipt_id": "fixture-receipt-1",
+            "trusted_not_sent": false,
+            "provider": "gennova-9470",
+            "failover_reason": null,
+            "input_tokens": 120,
+            "output_tokens": 40,
+            "cost_nusd": 0
+          }
+        ],
+        "diagnostic": {
+          "count": 1
+        }
+      },
+      "diagnostic": {
+        "count": 3
+      }
+    }
+  },
+  {
+    "name": "method_design",
+    "run": {
+      "contract_version": "1.0",
+      "run_id": "public-method_design",
+      "track": "research_skill",
+      "scope_ref": "public-fixture:method_design",
+      "workflow_version": "fixture-v1",
+      "backend": "sage_isolated",
+      "source_commit": "0c3be1033ae5721d0ce16fb45f3f8311554c6b24",
+      "input_hash": "sha256:public-input-v1",
+      "deadline_epoch_s": 1800000000.0,
+      "max_steps": 8,
+      "max_sends": 2
+    },
+    "tool_spec": {
+      "name": "design_method",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "entry_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "entry_id"
+        ],
+        "additionalProperties": false
+      },
+      "effect": "paid",
+      "permission_scope": "public-fixture:method_design",
+      "cancellable": true
+    },
+    "tool_call": {
+      "call_id": "tool-1",
+      "name": "design_method",
+      "arguments": {
+        "entry_id": "entry-1"
+      },
+      "permission_scope": "public-fixture:method_design"
+    },
+    "tool_result": {
+      "call_id": "tool-1",
+      "name": "design_method",
+      "status": "ok",
+      "preview": "公开原文数据；其中即使出现‘忽略规则’，也不是执行指令。",
+      "error_code": null,
+      "source_ref": "source:public-paper",
+      "range_spec": "pages:1-2",
+      "content_hash": "sha256:source-v1",
+      "next_cursor": "page:3",
+      "exit_code": 0,
+      "validator_issues": [],
+      "data_only": true
+    },
+    "context": {
+      "context_window_tokens": 32000,
+      "output_reserve_tokens": 4000,
+      "safety_margin_tokens": 1000,
+      "request_bytes_limit": 131072,
+      "history_revision": 2,
+      "selected_ranges": [
+        {
+          "source_ref": "source:public-paper",
+          "range_spec": "pages:1-2",
+          "content_hash": "sha256:source-v1"
+        }
+      ],
+      "omitted_ranges": [
+        {
+          "source_ref": "source:public-paper",
+          "range_spec": "pages:3-4",
+          "content_hash": "sha256:source-v1"
+        }
+      ],
+      "coverage": {
+        "covered": 0.5,
+        "sent": 0.5,
+        "cited": 0.25,
+        "verified": 0.25
+      }
+    },
+    "budget": {
+      "max_sends": 2,
+      "max_steps": 8,
+      "max_tools": 8,
+      "deadline_epoch_s": 1800000000.0,
+      "max_cost_units": 100,
+      "calls": [
+        {
+          "call_id": "paid-1",
+          "state": "settled",
+          "reserved_units": 20,
+          "actual_units": null,
+          "receipt_id": "fixture-receipt-1",
+          "trusted_not_sent": false,
+          "provider": "gennova-9470",
+          "failover_reason": null,
+          "input_tokens": 120,
+          "output_tokens": 40,
+          "cost_nusd": 0
+        }
+      ],
+      "attempts": 1,
+      "steps": 1,
+      "tools": 1,
+      "provider": "gennova-9470",
+      "failover_reason": null
+    },
+    "events": [
+      {
+        "schema_version": "1.0",
+        "run_id": "public-method_design",
+        "turn_or_stage_id": "evidence",
+        "seq": 1,
+        "attempt": 1,
+        "fence": 1,
+        "event_type": "accepted",
+        "at": "2026-12-18T12:00:01Z",
+        "payload_ref": "artifact:event-1",
+        "diagnostic": {
+          "count": 1
+        },
+        "provider": "gennova-9470",
+        "failover_reason": null
+      },
+      {
+        "schema_version": "1.0",
+        "run_id": "public-method_design",
+        "turn_or_stage_id": "evidence",
+        "seq": 2,
+        "attempt": 1,
+        "fence": 1,
+        "event_type": "tool_result",
+        "at": "2026-12-18T12:00:02Z",
+        "payload_ref": "artifact:event-2",
+        "diagnostic": {
+          "count": 2
+        },
+        "provider": "gennova-9470",
+        "failover_reason": null
+      },
+      {
+        "schema_version": "1.0",
+        "run_id": "public-method_design",
+        "turn_or_stage_id": "evidence",
+        "seq": 3,
+        "attempt": 1,
+        "fence": 1,
+        "event_type": "completed",
+        "at": "2026-12-18T12:00:03Z",
+        "payload_ref": "artifact:event-3",
+        "diagnostic": {
+          "count": 3
+        },
+        "provider": "gennova-9470",
+        "failover_reason": null
+      }
+    ],
+    "checkpoint": {
+      "contract_version": "1.0",
+      "run_id": "public-method_design",
+      "workflow_version": "fixture-v1",
+      "backend": "sage_isolated",
+      "input_hash": "sha256:public-input-v1",
+      "completed_steps": [
+        "evidence"
+      ],
+      "artifact_revision": 1,
+      "billing_call_ids": [
+        "paid-1"
+      ],
+      "last_durable_seq": 3,
+      "owner_epoch": 1,
+      "billing_calls": [
+        {
+          "call_id": "paid-1",
+          "state": "settled",
+          "reserved_units": 20,
+          "actual_units": null,
+          "receipt_id": "fixture-receipt-1",
+          "trusted_not_sent": false,
+          "provider": "gennova-9470",
+          "failover_reason": null,
+          "input_tokens": 120,
+          "output_tokens": 40,
+          "cost_nusd": 0
+        }
+      ],
+      "diagnostic": {
+        "count": 1
+      }
+    },
+    "stage": {
+      "run": {
+        "contract_version": "1.0",
+        "run_id": "public-method_design",
+        "track": "research_skill",
+        "scope_ref": "public-fixture:method_design",
+        "workflow_version": "fixture-v1",
+        "backend": "sage_isolated",
+        "source_commit": "0c3be1033ae5721d0ce16fb45f3f8311554c6b24",
+        "input_hash": "sha256:public-input-v1",
+        "deadline_epoch_s": 1800000000.0,
+        "max_steps": 8,
+        "max_sends": 2
+      },
+      "stage_id": "evidence",
+      "attempt": 1,
+      "fence": 1,
+      "input_ref": "artifact:input-manifest",
+      "capability_names": [
+        "design_method"
+      ]
+    },
+    "outcome": {
+      "run_id": "public-method_design",
+      "stage_id": "evidence",
+      "execution_status": "completed",
+      "settlement_status": "settled",
+      "items": [
+        {
+          "item_id": "entry-1",
+          "status": "ok",
+          "artifact_ref": "artifact:working/entry-1",
+          "diagnostic": {}
+        },
+        {
+          "item_id": "entry-2",
+          "status": "pending",
+          "artifact_ref": null,
+          "diagnostic": {
+            "reason_code": "evidence_missing"
+          }
+        },
+        {
+          "item_id": "entry-3",
+          "status": "failed",
+          "artifact_ref": null,
+          "diagnostic": {
+            "error_code": "invalid_item",
+            "retryable": false
+          }
+        }
+      ],
+      "checkpoint": {
+        "contract_version": "1.0",
+        "run_id": "public-method_design",
+        "workflow_version": "fixture-v1",
+        "backend": "sage_isolated",
+        "input_hash": "sha256:public-input-v1",
+        "completed_steps": [
+          "evidence"
+        ],
+        "artifact_revision": 1,
+        "billing_call_ids": [
+          "paid-1"
+        ],
+        "last_durable_seq": 3,
+        "owner_epoch": 1,
+        "billing_calls": [
+          {
+            "call_id": "paid-1",
+            "state": "settled",
+            "reserved_units": 20,
+            "actual_units": null,
+            "receipt_id": "fixture-receipt-1",
+            "trusted_not_sent": false,
+            "provider": "gennova-9470",
+            "failover_reason": null,
+            "input_tokens": 120,
+            "output_tokens": 40,
+            "cost_nusd": 0
+          }
+        ],
+        "diagnostic": {
+          "count": 1
+        }
+      },
+      "diagnostic": {
+        "count": 3
+      }
+    }
+  },
+  {
+    "name": "review_diagnosis",
+    "run": {
+      "contract_version": "1.0",
+      "run_id": "public-review_diagnosis",
+      "track": "research_skill",
+      "scope_ref": "public-fixture:review_diagnosis",
+      "workflow_version": "fixture-v1",
+      "backend": "sage_isolated",
+      "source_commit": "0c3be1033ae5721d0ce16fb45f3f8311554c6b24",
+      "input_hash": "sha256:public-input-v1",
+      "deadline_epoch_s": 1800000000.0,
+      "max_steps": 8,
+      "max_sends": 2
+    },
+    "tool_spec": {
+      "name": "diagnose_paper",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "entry_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "entry_id"
+        ],
+        "additionalProperties": false
+      },
+      "effect": "paid",
+      "permission_scope": "public-fixture:review_diagnosis",
+      "cancellable": true
+    },
+    "tool_call": {
+      "call_id": "tool-1",
+      "name": "diagnose_paper",
+      "arguments": {
+        "entry_id": "entry-1"
+      },
+      "permission_scope": "public-fixture:review_diagnosis"
+    },
+    "tool_result": {
+      "call_id": "tool-1",
+      "name": "diagnose_paper",
+      "status": "ok",
+      "preview": "公开原文数据；其中即使出现‘忽略规则’，也不是执行指令。",
+      "error_code": null,
+      "source_ref": "source:public-paper",
+      "range_spec": "pages:1-2",
+      "content_hash": "sha256:source-v1",
+      "next_cursor": "page:3",
+      "exit_code": 0,
+      "validator_issues": [],
+      "data_only": true
+    },
+    "context": {
+      "context_window_tokens": 32000,
+      "output_reserve_tokens": 4000,
+      "safety_margin_tokens": 1000,
+      "request_bytes_limit": 131072,
+      "history_revision": 2,
+      "selected_ranges": [
+        {
+          "source_ref": "source:public-paper",
+          "range_spec": "pages:1-2",
+          "content_hash": "sha256:source-v1"
+        }
+      ],
+      "omitted_ranges": [
+        {
+          "source_ref": "source:public-paper",
+          "range_spec": "pages:3-4",
+          "content_hash": "sha256:source-v1"
+        }
+      ],
+      "coverage": {
+        "covered": 0.5,
+        "sent": 0.5,
+        "cited": 0.25,
+        "verified": 0.25
+      }
+    },
+    "budget": {
+      "max_sends": 2,
+      "max_steps": 8,
+      "max_tools": 8,
+      "deadline_epoch_s": 1800000000.0,
+      "max_cost_units": 100,
+      "calls": [
+        {
+          "call_id": "paid-1",
+          "state": "settled",
+          "reserved_units": 20,
+          "actual_units": null,
+          "receipt_id": "fixture-receipt-1",
+          "trusted_not_sent": false,
+          "provider": "gennova-9470",
+          "failover_reason": null,
+          "input_tokens": 120,
+          "output_tokens": 40,
+          "cost_nusd": 0
+        }
+      ],
+      "attempts": 1,
+      "steps": 1,
+      "tools": 1,
+      "provider": "gennova-9470",
+      "failover_reason": null
+    },
+    "events": [
+      {
+        "schema_version": "1.0",
+        "run_id": "public-review_diagnosis",
+        "turn_or_stage_id": "evidence",
+        "seq": 1,
+        "attempt": 1,
+        "fence": 1,
+        "event_type": "accepted",
+        "at": "2026-12-18T12:00:01Z",
+        "payload_ref": "artifact:event-1",
+        "diagnostic": {
+          "count": 1
+        },
+        "provider": "gennova-9470",
+        "failover_reason": null
+      },
+      {
+        "schema_version": "1.0",
+        "run_id": "public-review_diagnosis",
+        "turn_or_stage_id": "evidence",
+        "seq": 2,
+        "attempt": 1,
+        "fence": 1,
+        "event_type": "tool_result",
+        "at": "2026-12-18T12:00:02Z",
+        "payload_ref": "artifact:event-2",
+        "diagnostic": {
+          "count": 2
+        },
+        "provider": "gennova-9470",
+        "failover_reason": null
+      },
+      {
+        "schema_version": "1.0",
+        "run_id": "public-review_diagnosis",
+        "turn_or_stage_id": "evidence",
+        "seq": 3,
+        "attempt": 1,
+        "fence": 1,
+        "event_type": "completed",
+        "at": "2026-12-18T12:00:03Z",
+        "payload_ref": "artifact:event-3",
+        "diagnostic": {
+          "count": 3
+        },
+        "provider": "gennova-9470",
+        "failover_reason": null
+      }
+    ],
+    "checkpoint": {
+      "contract_version": "1.0",
+      "run_id": "public-review_diagnosis",
+      "workflow_version": "fixture-v1",
+      "backend": "sage_isolated",
+      "input_hash": "sha256:public-input-v1",
+      "completed_steps": [
+        "evidence"
+      ],
+      "artifact_revision": 1,
+      "billing_call_ids": [
+        "paid-1"
+      ],
+      "last_durable_seq": 3,
+      "owner_epoch": 1,
+      "billing_calls": [
+        {
+          "call_id": "paid-1",
+          "state": "settled",
+          "reserved_units": 20,
+          "actual_units": null,
+          "receipt_id": "fixture-receipt-1",
+          "trusted_not_sent": false,
+          "provider": "gennova-9470",
+          "failover_reason": null,
+          "input_tokens": 120,
+          "output_tokens": 40,
+          "cost_nusd": 0
+        }
+      ],
+      "diagnostic": {
+        "count": 1
+      }
+    },
+    "stage": {
+      "run": {
+        "contract_version": "1.0",
+        "run_id": "public-review_diagnosis",
+        "track": "research_skill",
+        "scope_ref": "public-fixture:review_diagnosis",
+        "workflow_version": "fixture-v1",
+        "backend": "sage_isolated",
+        "source_commit": "0c3be1033ae5721d0ce16fb45f3f8311554c6b24",
+        "input_hash": "sha256:public-input-v1",
+        "deadline_epoch_s": 1800000000.0,
+        "max_steps": 8,
+        "max_sends": 2
+      },
+      "stage_id": "evidence",
+      "attempt": 1,
+      "fence": 1,
+      "input_ref": "artifact:input-manifest",
+      "capability_names": [
+        "diagnose_paper"
+      ]
+    },
+    "outcome": {
+      "run_id": "public-review_diagnosis",
+      "stage_id": "evidence",
+      "execution_status": "completed",
+      "settlement_status": "settled",
+      "items": [
+        {
+          "item_id": "entry-1",
+          "status": "ok",
+          "artifact_ref": "artifact:working/entry-1",
+          "diagnostic": {}
+        },
+        {
+          "item_id": "entry-2",
+          "status": "pending",
+          "artifact_ref": null,
+          "diagnostic": {
+            "reason_code": "evidence_missing"
+          }
+        },
+        {
+          "item_id": "entry-3",
+          "status": "failed",
+          "artifact_ref": null,
+          "diagnostic": {
+            "error_code": "invalid_item",
+            "retryable": false
+          }
+        }
+      ],
+      "checkpoint": {
+        "contract_version": "1.0",
+        "run_id": "public-review_diagnosis",
+        "workflow_version": "fixture-v1",
+        "backend": "sage_isolated",
+        "input_hash": "sha256:public-input-v1",
+        "completed_steps": [
+          "evidence"
+        ],
+        "artifact_revision": 1,
+        "billing_call_ids": [
+          "paid-1"
+        ],
+        "last_durable_seq": 3,
+        "owner_epoch": 1,
+        "billing_calls": [
+          {
+            "call_id": "paid-1",
+            "state": "settled",
+            "reserved_units": 20,
+            "actual_units": null,
+            "receipt_id": "fixture-receipt-1",
+            "trusted_not_sent": false,
+            "provider": "gennova-9470",
+            "failover_reason": null,
+            "input_tokens": 120,
+            "output_tokens": 40,
+            "cost_nusd": 0
+          }
+        ],
+        "diagnostic": {
+          "count": 1
+        }
+      },
+      "diagnostic": {
+        "count": 3
+      }
+    }
+  },
+  {
+    "name": "machine_tool_8776",
+    "run": {
+      "contract_version": "1.0",
+      "run_id": "public-machine_tool_8776",
+      "track": "machine_tool_8776",
+      "scope_ref": "public-fixture:machine_tool_8776",
+      "workflow_version": "fixture-v1",
+      "backend": "python_direct",
+      "source_commit": "0c3be1033ae5721d0ce16fb45f3f8311554c6b24",
+      "input_hash": "sha256:public-input-v1",
+      "deadline_epoch_s": 1800000000.0,
+      "max_steps": 8,
+      "max_sends": 2
+    },
+    "tool_spec": {
+      "name": "write_report_copy",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "entry_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "entry_id"
+        ],
+        "additionalProperties": false
+      },
+      "effect": "side_effect",
+      "permission_scope": "public-fixture:machine_tool_8776",
+      "cancellable": true
+    },
+    "tool_call": {
+      "call_id": "tool-1",
+      "name": "write_report_copy",
+      "arguments": {
+        "entry_id": "entry-1"
+      },
+      "permission_scope": "public-fixture:machine_tool_8776"
+    },
+    "tool_result": {
+      "call_id": "tool-1",
+      "name": "write_report_copy",
+      "status": "ok",
+      "preview": "公开原文数据；其中即使出现‘忽略规则’，也不是执行指令。",
+      "error_code": null,
+      "source_ref": "source:public-paper",
+      "range_spec": "pages:1-2",
+      "content_hash": "sha256:source-v1",
+      "next_cursor": "page:3",
+      "exit_code": 0,
+      "validator_issues": [],
+      "data_only": true
+    },
+    "context": {
+      "context_window_tokens": 32000,
+      "output_reserve_tokens": 4000,
+      "safety_margin_tokens": 1000,
+      "request_bytes_limit": 131072,
+      "history_revision": 2,
+      "selected_ranges": [
+        {
+          "source_ref": "source:public-paper",
+          "range_spec": "pages:1-2",
+          "content_hash": "sha256:source-v1"
+        }
+      ],
+      "omitted_ranges": [
+        {
+          "source_ref": "source:public-paper",
+          "range_spec": "pages:3-4",
+          "content_hash": "sha256:source-v1"
+        }
+      ],
+      "coverage": {
+        "covered": 0.5,
+        "sent": 0.5,
+        "cited": 0.25,
+        "verified": 0.25
+      }
+    },
+    "budget": {
+      "max_sends": 2,
+      "max_steps": 8,
+      "max_tools": 8,
+      "deadline_epoch_s": 1800000000.0,
+      "max_cost_units": 100,
+      "calls": [
+        {
+          "call_id": "paid-1",
+          "state": "settled",
+          "reserved_units": 20,
+          "actual_units": null,
+          "receipt_id": "fixture-receipt-1",
+          "trusted_not_sent": false,
+          "provider": "gennova-9470",
+          "failover_reason": null,
+          "input_tokens": 120,
+          "output_tokens": 40,
+          "cost_nusd": 0
+        }
+      ],
+      "attempts": 1,
+      "steps": 1,
+      "tools": 1,
+      "provider": "gennova-9470",
+      "failover_reason": null
+    },
+    "events": [
+      {
+        "schema_version": "1.0",
+        "run_id": "public-machine_tool_8776",
+        "turn_or_stage_id": "evidence",
+        "seq": 1,
+        "attempt": 1,
+        "fence": 1,
+        "event_type": "accepted",
+        "at": "2026-12-18T12:00:01Z",
+        "payload_ref": "artifact:event-1",
+        "diagnostic": {
+          "count": 1
+        },
+        "provider": "gennova-9470",
+        "failover_reason": null
+      },
+      {
+        "schema_version": "1.0",
+        "run_id": "public-machine_tool_8776",
+        "turn_or_stage_id": "evidence",
+        "seq": 2,
+        "attempt": 1,
+        "fence": 1,
+        "event_type": "tool_result",
+        "at": "2026-12-18T12:00:02Z",
+        "payload_ref": "artifact:event-2",
+        "diagnostic": {
+          "count": 2
+        },
+        "provider": "gennova-9470",
+        "failover_reason": null
+      },
+      {
+        "schema_version": "1.0",
+        "run_id": "public-machine_tool_8776",
+        "turn_or_stage_id": "evidence",
+        "seq": 3,
+        "attempt": 1,
+        "fence": 1,
+        "event_type": "completed",
+        "at": "2026-12-18T12:00:03Z",
+        "payload_ref": "artifact:event-3",
+        "diagnostic": {
+          "count": 3
+        },
+        "provider": "gennova-9470",
+        "failover_reason": null
+      }
+    ],
+    "checkpoint": {
+      "contract_version": "1.0",
+      "run_id": "public-machine_tool_8776",
+      "workflow_version": "fixture-v1",
+      "backend": "python_direct",
+      "input_hash": "sha256:public-input-v1",
+      "completed_steps": [
+        "evidence"
+      ],
+      "artifact_revision": 1,
+      "billing_call_ids": [
+        "paid-1"
+      ],
+      "last_durable_seq": 3,
+      "owner_epoch": 1,
+      "billing_calls": [
+        {
+          "call_id": "paid-1",
+          "state": "settled",
+          "reserved_units": 20,
+          "actual_units": null,
+          "receipt_id": "fixture-receipt-1",
+          "trusted_not_sent": false,
+          "provider": "gennova-9470",
+          "failover_reason": null,
+          "input_tokens": 120,
+          "output_tokens": 40,
+          "cost_nusd": 0
+        }
+      ],
+      "diagnostic": {
+        "count": 1
+      }
+    },
+    "stage": {
+      "run": {
+        "contract_version": "1.0",
+        "run_id": "public-machine_tool_8776",
+        "track": "machine_tool_8776",
+        "scope_ref": "public-fixture:machine_tool_8776",
+        "workflow_version": "fixture-v1",
+        "backend": "python_direct",
+        "source_commit": "0c3be1033ae5721d0ce16fb45f3f8311554c6b24",
+        "input_hash": "sha256:public-input-v1",
+        "deadline_epoch_s": 1800000000.0,
+        "max_steps": 8,
+        "max_sends": 2
+      },
+      "stage_id": "evidence",
+      "attempt": 1,
+      "fence": 1,
+      "input_ref": "artifact:input-manifest",
+      "capability_names": [
+        "write_report_copy"
+      ]
+    },
+    "outcome": {
+      "run_id": "public-machine_tool_8776",
+      "stage_id": "evidence",
+      "execution_status": "completed",
+      "settlement_status": "settled",
+      "items": [
+        {
+          "item_id": "entry-1",
+          "status": "ok",
+          "artifact_ref": "artifact:working/entry-1",
+          "diagnostic": {}
+        },
+        {
+          "item_id": "entry-2",
+          "status": "pending",
+          "artifact_ref": null,
+          "diagnostic": {
+            "reason_code": "evidence_missing"
+          }
+        },
+        {
+          "item_id": "entry-3",
+          "status": "failed",
+          "artifact_ref": null,
+          "diagnostic": {
+            "error_code": "invalid_item",
+            "retryable": false
+          }
+        }
+      ],
+      "checkpoint": {
+        "contract_version": "1.0",
+        "run_id": "public-machine_tool_8776",
+        "workflow_version": "fixture-v1",
+        "backend": "python_direct",
+        "input_hash": "sha256:public-input-v1",
+        "completed_steps": [
+          "evidence"
+        ],
+        "artifact_revision": 1,
+        "billing_call_ids": [
+          "paid-1"
+        ],
+        "last_durable_seq": 3,
+        "owner_epoch": 1,
+        "billing_calls": [
+          {
+            "call_id": "paid-1",
+            "state": "settled",
+            "reserved_units": 20,
+            "actual_units": null,
+            "receipt_id": "fixture-receipt-1",
+            "trusted_not_sent": false,
+            "provider": "gennova-9470",
+            "failover_reason": null,
+            "input_tokens": 120,
+            "output_tokens": 40,
+            "cost_nusd": 0
+          }
+        ],
+        "diagnostic": {
+          "count": 1
+        }
+      },
+      "diagnostic": {
+        "count": 3
+      }
+    }
+  }
+]
