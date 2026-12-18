@@ -89,6 +89,40 @@ class Gennova9470Config:
         )
 
 
+def _model_free_html(text):
+    """Inspect every decoding stage; uncertain or over-nested content is refused."""
+    model_fragment = re.compile(
+        r"""["'](?:choices|usage|output|output_text|reasoning_content|tool_calls|"""
+        r"""content|delta|finish_reason|prompt_tokens|completion_tokens|total_tokens|"""
+        r"""input_tokens|output_tokens)["']|\bdata\s*:""",
+        re.I,
+    )
+    escapes = re.compile(
+        r"""\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|u\{([0-9a-fA-F]{1,6})\}|(["']))"""
+    )
+
+    def decode_escape(match):
+        if match[4] is not None:
+            return match[4]
+        return chr(int(next(value for value in match.groups()[:3] if value is not None), 16))
+
+    for _ in range(5):
+        if model_fragment.search(text):
+            return None
+        try:
+            normalized = escapes.sub(decode_escape, unescape(text))
+            # Join valid JS surrogate pairs; reject broken pairs and invalid codepoints.
+            normalized = normalized.encode("utf-16", "surrogatepass").decode("utf-16")
+        except (ValueError, OverflowError):
+            return None
+        if normalized == text:
+            # Unknown/incomplete JS escapes are not a proven model-free page.
+            return None if re.search(r"\\[xu]", text, re.I) else text
+        text = normalized
+    # Still changing at the limit: never guess what further decoding would reveal.
+    return None
+
+
 def _cloudflare_gateway_reason(response):
     """A bounded exception for our owned primary; its consumption stays unknown."""
     code = response.status_code
@@ -101,25 +135,13 @@ def _cloudflare_gateway_reason(response):
     if response.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "text/html":
         return None
     try:
-        text = unescape(response.content.decode("utf-8")).strip()
+        text = response.content.decode("utf-8").strip()
     except UnicodeError:
         return None
     if not re.fullmatch(r"(?:<!doctype html>\s*)?<html\b[^>]*>.*</html>", text, re.I | re.S):
         return None
-    # Inspect decoded HTML too: entity-encoded or escaped model keys must not
-    # turn an ambiguous generated response into a gateway refusal.
-    normalized = (
-        re.sub(r"\\u([0-9a-f]{4})", lambda match: chr(int(match[1], 16)), text, flags=re.I)
-        .replace('\\"', '"')
-        .replace("\\'", "'")
-    )
-    if re.search(
-        r"""["'](?:choices|usage|output|output_text|reasoning_content|tool_calls|"""
-        r"""content|delta|finish_reason|prompt_tokens|completion_tokens|total_tokens|"""
-        r"""input_tokens|output_tokens)["']|\bdata\s*:""",
-        normalized,
-        re.I,
-    ):
+    text = _model_free_html(text)
+    if text is None:
         return None
     visible = " ".join(re.sub(r"<[^>]*>", " ", text).split())
     error_words = (

@@ -1,6 +1,7 @@
 """Owned-primary gateway failover; all pages, credentials and requests are synthetic."""
 
 import time
+from html import escape
 
 import httpx
 import pytest
@@ -192,6 +193,76 @@ def test_gateway_with_model_or_sse_fragment_is_unknown_and_never_replayed(status
         assert len(requests) == 1
         assert client.trace.records[0]["usage_unknown"] is True
         assert client.trace.records[0]["fallback_used"] is False
+
+
+def nested_entities(text, depth):
+    for _ in range(depth):
+        text = escape(text, quote=True)
+    return text
+
+
+@pytest.mark.parametrize("status", ERRORS)
+@pytest.mark.parametrize(
+    "extra",
+    [
+        r'<script>const receipt={"\x6futput_text":"generated output","\x75sage":{"\x74otal_tokens":13}};</script>',
+        "<pre>{&amp;quot;usage&amp;quot;:{&amp;quot;total_tokens&amp;quot;:13}}</pre>",
+        r"<pre>{\u0026quot;usage\u0026quot;:{\u0026quot;total_tokens\u0026quot;:13}}</pre>",
+        r'<pre>{"\u{75}sage":{"\u{74}otal_tokens":13}}</pre>',
+        r"<pre>\x64\u0061\u{74}a: generated output</pre>",
+        "<pre>" + nested_entities('{"usage":{"total_tokens":13}}', 10) + "</pre>",
+        "<pre>" + nested_entities("ordinary deeply nested text & punctuation", 10) + "</pre>",
+        r'<script>const broken="\u{110000}";</script>',
+        r'<script>const broken="\xGG";</script>',
+    ],
+)
+def test_encoded_receipts_or_unresolved_encoding_never_trigger_fallback(status, extra):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return (
+            gateway(status, page=gateway_page(status, extra)) if len(requests) == 1 else success()
+        )
+
+    with LLMClient(CONFIG, transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(HarnessError):
+            call(client)
+        assert [request.url.host for request in requests] == ["coder-9470.sage.org.ai"]
+        assert len(client.trace.records) == 1
+        record = client.trace.records[0]
+        assert record["usage_unknown"] is True
+        assert record["delivery_state"]["usage"] == "unknown"
+        assert record["delivery_state"]["retry_safe"] is False
+        assert record["fallback_reason"] is None
+        assert record["fallback_used"] is False
+
+
+@pytest.mark.parametrize("status", ERRORS)
+def test_ordinary_cloudflare_inline_script_style_diagnostics_still_fail_over(status):
+    extra = r"""<style>.cf-error-footer { color: #555; }</style>
+<script>document.addEventListener('DOMContentLoaded', function () {
+  const label="Ray\x20ID"; const marker="\u{1f680}"; const quote="\"";
+  const entity="&amp;quot;edge&amp;quot;";
+  document.getElementById('cf-footer-ip-reveal').addEventListener('click', function () {});
+});</script>
+<footer>Cloudflare Ray ID: offline-ray-id <span>Your IP: 192.0.2.1</span></footer>"""
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return (
+            gateway(status, page=gateway_page(status, extra)) if len(requests) == 1 else success()
+        )
+
+    with LLMClient(CONFIG, transport=httpx.MockTransport(handler)) as client:
+        call(client)
+        assert [request.url.host for request in requests] == [
+            "coder-9470.sage.org.ai",
+            "opencode.ai",
+        ]
+        assert client.trace.records[0]["usage_unknown"] is True
+        assert client.trace.records[1]["fallback_reason"] == f"cloudflare_gateway_{status}"
 
 
 @pytest.mark.parametrize(
