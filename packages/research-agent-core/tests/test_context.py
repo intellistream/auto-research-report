@@ -51,6 +51,14 @@ def test_pinned_98e702dc_token_vectors(text, estimate, bound, content):
     assert core.estimate_tokens(text) == estimate
     assert core.token_bound(text) == bound
     assert core.content_tokens(text) == content
+    messages = [{"role": "user", "content": text}]
+    plan = core.build_context_plan(
+        messages, {"messages": messages}, limits=limits(), history_revision=0
+    )
+    assert (
+        core.measure_context(messages, {"messages": messages}, plan).estimated_tokens
+        == core.FRAME_TOKENS + content
+    )
 
 
 def test_pinned_message_window_frame_and_legacy_packet_capacities():
@@ -122,14 +130,16 @@ def test_pinned_extra_read_planning_uses_separate_wire_capacity(request_bytes, e
 @pytest.mark.parametrize("byte_limit", [128 * 1024, 1024 * 1024])
 def test_wire_byte_boundary_is_inclusive_and_does_not_change_token_window(byte_limit):
     messages = [{"role": "user", "content": "公开材料"}]
-    payload = {"messages": messages, "padding": ""}
-    payload["padding"] = "x" * (byte_limit - core.measure_payload_bytes(payload))
+    # Explicit provider metadata is transport-only. Unknown request extensions
+    # are conservatively model-visible, so padding must not use an unknown key.
+    payload = {"messages": messages, "metadata": {"padding": ""}}
+    payload["metadata"]["padding"] = "x" * (byte_limit - core.measure_payload_bytes(payload))
     plan = core.build_context_plan(
         messages, payload, limits=limits(request_bytes_limit=byte_limit), history_revision=1
     )
     assert core.measure_payload_bytes(payload) == byte_limit
     assert plan.context_window_tokens == 11000
-    payload["padding"] += "x"
+    payload["metadata"]["padding"] += "x"
     with pytest.raises(core.ContextLimitError) as error:
         core.build_context_plan(
             messages, payload, limits=limits(request_bytes_limit=byte_limit), history_revision=1
@@ -550,3 +560,210 @@ def test_payload_key_order_does_not_change_semantic_message_validation():
         )
     with pytest.raises(ValueError):
         core.VerifiedExcerpt(location=evidence_range(), text="unverified", verified=False)
+
+
+def admission_plan():
+    return core.ContextPlan(
+        **limits(
+            context_window_tokens=4000, output_reserve_tokens=500, request_bytes_limit=128 * 1024
+        ).to_dict(),
+        history_revision=0,
+        selected_ranges=(),
+        omitted_ranges=(),
+        coverage={},
+    )
+
+
+def large_arguments():
+    return json.dumps({"excerpt": "中" * 10000}, ensure_ascii=False)
+
+
+def assert_context_rejected(messages, payload):
+    measurement = core.measure_context(messages, payload, admission_plan())
+    assert measurement.estimated_tokens >= core.content_tokens(large_arguments())
+    assert not measurement.fits_tokens and measurement.fits_bytes
+    with pytest.raises(core.ContextLimitError, match="context_tokens_exceeded") as error:
+        core.build_context_plan(
+            messages,
+            payload,
+            limits=limits(
+                context_window_tokens=4000,
+                output_reserve_tokens=500,
+                request_bytes_limit=128 * 1024,
+            ),
+            history_revision=0,
+        )
+    assert error.value.measurement == measurement
+    assert error.value.needs_pagination
+    return measurement
+
+
+def test_native_tool_calls_30015_token_arguments_reject_4000_window():
+    arguments = large_arguments()
+    assert core.content_tokens(arguments) == 30015
+    messages = [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "tool-fixture",
+                    "type": "function",
+                    "function": {"name": "read_source", "arguments": arguments},
+                }
+            ],
+        }
+    ]
+    measurement = assert_context_rejected(messages, {"messages": messages})
+    assert measurement.estimated_tokens >= 1024 + 30015
+    assert measurement.serialized_utf8_bytes == 30171
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "function_call",
+        "name",
+        "tool_call_id",
+        "structured_content",
+        "unknown_extension",
+        "structured_type",
+    ],
+)
+def test_all_native_message_fields_and_nested_extensions_are_charged(field):
+    arguments = large_arguments()
+    message = {"role": "assistant", "content": None}
+    if field == "function_call":
+        message[field] = {"name": "read_source", "arguments": arguments}
+    elif field == "structured_content":
+        message["content"] = [{"type": "text", "text": arguments}]
+    elif field == "unknown_extension":
+        message[field] = {"nested": [{"payload": arguments}]}
+    elif field == "structured_type":
+        message["type"] = {"unknown": [arguments]}
+    else:
+        message[field] = arguments
+    messages = [message]
+    assert_context_rejected(messages, {"messages": messages})
+
+
+@pytest.mark.parametrize(
+    "kind", ["function_call", "function_call_output", "structured_function_call_output"]
+)
+def test_responses_native_inputs_and_tool_outputs_reject_oversize(kind):
+    arguments = large_arguments()
+    item = {
+        "type": "function_call_output" if kind == "structured_function_call_output" else kind,
+        "call_id": "call-1",
+    }
+    if kind == "function_call":
+        item.update(name="read_source", arguments=arguments)
+    else:
+        item["output"] = (
+            [{"type": "input_text", "text": arguments}]
+            if kind == "structured_function_call_output"
+            else arguments
+        )
+    items = [item]
+    assert_context_rejected(
+        items, {"input": items, "instructions": "Use the provided tool data", "store": False}
+    )
+
+
+@pytest.mark.parametrize("protocol", ["chat", "legacy_chat", "responses"])
+def test_short_native_calls_are_admitted_with_nonzero_protocol_cost(protocol):
+    if protocol == "responses":
+        items = [
+            {
+                "type": "function_call",
+                "call_id": "call-1",
+                "name": "read",
+                "arguments": '{"page":1}',
+            },
+            {"type": "function_call_output", "call_id": "call-1", "output": "公开证据"},
+        ]
+        payload = {"input": items}
+    elif protocol == "legacy_chat":
+        items = [
+            {
+                "role": "assistant",
+                "content": None,
+                "function_call": {"name": "read", "arguments": '{"page":1}'},
+            }
+        ]
+        payload = {"messages": items}
+    else:
+        items = [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call-1",
+                        "type": "function",
+                        "function": {"name": "read", "arguments": '{"page":1}'},
+                    }
+                ],
+            },
+            {"role": "tool", "content": "公开证据", "tool_call_id": "call-1", "name": "read"},
+        ]
+        payload = {"messages": items}
+    plan = core.build_context_plan(items, payload, limits=limits(), history_revision=0)
+    measurement = core.measure_context(items, payload, plan)
+    assert measurement.admitted and measurement.estimated_tokens > core.FRAME_TOKENS
+
+
+@pytest.mark.parametrize("field", ["tools", "functions", "instructions", "unmapped_extension"])
+def test_top_level_model_fields_and_unknown_extensions_are_not_ignored(field):
+    messages = [{"role": "user", "content": "goal"}]
+    value = {"nested": [{"text": large_arguments()}]}
+    assert_context_rejected(messages, {"messages": messages, field: value})
+
+
+def test_native_json_arguments_tokens_are_independent_of_outer_http_escaping():
+    arguments = json.dumps({"text": '中文"\\\n' * 1200}, ensure_ascii=False)
+    items = [{"type": "function_call", "call_id": "call-1", "name": "read", "arguments": arguments}]
+    body = core.serialize_payload({"input": items})
+    escaped_body = core.serialize_payload({"input": items}, ensure_ascii=True)
+    raw = core.measure_context(items, body, admission_plan())
+    escaped = core.measure_context(items, escaped_body, admission_plan())
+    assert raw.estimated_tokens == escaped.estimated_tokens
+    assert raw.estimated_tokens > core.content_tokens(arguments)
+    assert raw.serialized_utf8_bytes < escaped.serialized_utf8_bytes
+    assert not raw.fits_tokens and not escaped.fits_tokens
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"messages": [], "input": []},
+        {"input": "unmapped direct input string"},
+        {"messages": [], "previous_response_id": "server-history"},
+        {"messages": [], "conversation": {"id": "server-history"}},
+        {
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [{"type": "input_image", "image_url": "opaque://source"}],
+                }
+            ]
+        },
+    ],
+)
+def test_unmapped_or_opaque_context_protocol_is_explicitly_rejected(payload):
+    messages = payload.get("messages", [])
+    with pytest.raises(ValueError):
+        core.measure_context(messages, payload, admission_plan())
+
+
+def test_many_empty_messages_cannot_hide_in_the_fixed_text_frame_allowance():
+    messages = [{"role": "user", "content": ""} for _ in range(1000)]
+    measured = core.measure_context(messages, {"messages": messages}, admission_plan())
+    assert measured.fits_bytes and not measured.fits_tokens
+    with pytest.raises(core.ContextLimitError, match="context_tokens_exceeded"):
+        core.build_context_plan(
+            messages,
+            {"messages": messages},
+            limits=limits(context_window_tokens=4000, output_reserve_tokens=500),
+            history_revision=0,
+        )

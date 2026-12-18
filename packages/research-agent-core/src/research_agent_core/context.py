@@ -46,6 +46,29 @@ _SPAN_PRIVATE_FIELDS = {
     "locationId",
     "evidenceId",
 }
+# Explicit transport/output controls; every other request field is charged.
+_NON_CONTEXT_FIELDS = {
+    "model",
+    "max_tokens",
+    "max_completion_tokens",
+    "max_output_tokens",
+    "temperature",
+    "top_p",
+    "stream",
+    "stream_options",
+    "store",
+    "metadata",
+}
+_STANDARD_ROLES = {"system", "developer", "user", "assistant", "tool", "function"}
+_UNMAPPED_MEDIA_TYPES = {
+    "image",
+    "image_url",
+    "input_image",
+    "audio",
+    "input_audio",
+    "video",
+    "input_video",
+}
 
 
 def estimate_tokens(text: str) -> int:
@@ -69,6 +92,7 @@ def content_tokens(text: str) -> int:
 
 
 def message_tokens(messages: Sequence[Mapping[str, JSONValue]]) -> int:
+    """Pinned text-only primitive; native protocol admission uses measure_context."""
     return FRAME_TOKENS + sum(content_tokens(message["content"]) for message in messages)
 
 
@@ -247,6 +271,57 @@ class ContextLimitError(ValueError):
         super().__init__(measurement.error_code)
 
 
+def _visible_value_tokens(value: JSONValue, *, depth: int = 0) -> int:
+    """Count visible leaves and conservatively bound unfamiliar JSON structures.
+
+    These are decoded model-visible values, not the HTTP body's escaped bytes.
+    Opaque media/server-side history need a provider mapping and are rejected.
+    """
+    _require(depth <= 64, "context_structure_too_deep")
+    if value is None:
+        return 0
+    if isinstance(value, str):
+        return content_tokens(value)
+    if isinstance(value, Mapping):
+        kind = value.get("type")
+        _require(
+            not isinstance(kind, str) or kind not in _UNMAPPED_MEDIA_TYPES,
+            "unsupported_nontext_context",
+        )
+        leaves = sum(
+            content_tokens(key) + _visible_value_tokens(child, depth=depth + 1)
+            for key, child in value.items()
+        )
+    elif isinstance(value, (tuple, list)):
+        leaves = sum(_visible_value_tokens(child, depth=depth + 1) for child in value)
+    else:
+        return content_tokens(_json(value))
+    return max(leaves, content_tokens(_json(value)))
+
+
+def _native_message_tokens(messages: Sequence[Mapping[str, JSONValue]]) -> int:
+    estimated = framing = 0
+    for message in messages:
+        _require(isinstance(message, Mapping), "unsupported_message_shape")
+        kind = message.get("type")
+        _require(
+            not isinstance(kind, str) or kind not in _UNMAPPED_MEDIA_TYPES,
+            "unsupported_nontext_context",
+        )
+        for key, value in message.items():
+            if key == "content":
+                estimated += _visible_value_tokens(value)
+            elif key == "role" and isinstance(value, str) and value in _STANDARD_ROLES:
+                # The pinned allowance covers ordinary short transcripts. Long
+                # runs of empty messages must still pay for visible framing.
+                framing += content_tokens(_json({"role": value, "content": ""}))
+            else:
+                # Includes native tool/function arguments, names, IDs, Responses
+                # outputs and unknown extension fields; none silently cost zero.
+                estimated += _visible_value_tokens({key: value})
+    return max(FRAME_TOKENS, framing) + estimated
+
+
 def measure_context(
     messages: Sequence[Mapping[str, JSONValue]],
     payload: JSONValue | bytes,
@@ -260,18 +335,29 @@ def measure_context(
         raise ValueError("payload contains a non-finite JSON number")
 
     parsed = json.loads(body, parse_constant=invalid_constant)
-    actual_messages = (
-        parsed.get("messages")
-        if isinstance(parsed, dict)
-        else parsed
-        if isinstance(parsed, list)
-        else None
+    input_key = None
+    if isinstance(parsed, dict):
+        inputs = [key for key in ("messages", "input") if key in parsed]
+        _require(len(inputs) == 1, "unsupported_or_ambiguous_context_input")
+        input_key = inputs[0]
+        actual_messages = parsed[input_key]
+    else:
+        actual_messages = parsed if isinstance(parsed, list) else None
+    _require(
+        isinstance(actual_messages, list) and actual_messages == json.loads(_json(messages)),
+        "payload_messages_mismatch",
     )
-    _require(actual_messages == json.loads(_json(messages)), "payload_messages_mismatch")
-    estimated = message_tokens(messages)
-    # Tool definitions are model-visible; the outer HTTP escapes are not.
-    if isinstance(parsed, dict) and parsed.get("tools"):
-        estimated += content_tokens(_json(parsed["tools"]))
+    estimated = _native_message_tokens(actual_messages)
+    if isinstance(parsed, dict):
+        for key, value in parsed.items():
+            if key == input_key or key in _NON_CONTEXT_FIELDS:
+                continue
+            _require(
+                key not in {"previous_response_id", "conversation", "conversation_id"}
+                or value in (None, ""),
+                "unsupported_server_context",
+            )
+            estimated += _visible_value_tokens({key: value})
     return PayloadMeasurement(
         estimated_tokens=estimated,
         serialized_utf8_bytes=len(body),
