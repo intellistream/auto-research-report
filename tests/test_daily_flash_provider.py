@@ -207,6 +207,147 @@ def test_whitelisted_rejection_falls_back_and_preserves_go_billing(enabled, stat
         assert record["tokens"] == 13
 
 
+@pytest.mark.parametrize("status", [401, 403, 404, 429, 500, 502, 503, 504])
+@pytest.mark.parametrize(
+    "content,content_type",
+    [
+        pytest.param(
+            b'{"choices":[{"message":{"content":"generated output"}}],"usage":{"total_tokens":13}',
+            "application/json",
+            id="truncated-json-with-generation",
+        ),
+        pytest.param(b'{"error":{"code":"unavailable"}', "text/plain", id="mislabeled-broken-json"),
+        pytest.param(
+            b'data: {"choices":[{"delta":{"content":"generated output"}}],"usage":{"total_tokens":13}}\n\n',
+            "text/event-stream; charset=utf-8",
+            id="sse-with-generation-and-usage",
+        ),
+        pytest.param(
+            b'{"error":{"code":"unavailable"}}', "text/event-stream", id="json-looking-sse"
+        ),
+        pytest.param(b"", "text/event-stream", id="empty-sse"),
+        pytest.param(b'[{"error":{"code":"unavailable"}}]', "application/json", id="json-array"),
+        pytest.param(b'"Service Unavailable"', "application/json", id="json-string"),
+        pytest.param(b"null", "application/json", id="json-null"),
+        pytest.param(b"true", "application/json", id="json-boolean"),
+        pytest.param(b"[" * 2000 + b"]" * 2000, "application/json", id="json-parser-depth-limit"),
+        pytest.param(
+            b'{"message":"generated output"}', "application/json", id="not-an-error-object"
+        ),
+        pytest.param(
+            b'{"error":{"code":"unavailable"},"usage":{"total_tokens":13},"usage":{}}',
+            "application/json",
+            id="duplicate-key-hides-usage",
+        ),
+        pytest.param(
+            b'{"error":{"code":"unavailable"},"usage":NaN}',
+            "application/json",
+            id="nonstandard-json-constant",
+        ),
+        pytest.param(
+            b'{"error":{"code":"unavailable"},"response":{"content":"generated output"}}',
+            "application/json",
+            id="unrecognized-result-field",
+        ),
+        pytest.param(b"generated output", "text/plain", id="unknown-prose"),
+        pytest.param(b"503 Service Unavailable", "application/json", id="invalid-json-media-type"),
+        pytest.param(
+            b'<html><body>generated output {"usage":13}</body></html>',
+            "text/html",
+            id="not-a-gateway-template",
+        ),
+        pytest.param(b'{"error":"invalid \xff"}', "application/json", id="invalid-utf8"),
+    ],
+)
+def test_ambiguous_rejection_bodies_never_fallback_or_claim_no_usage(
+    enabled,
+    status,
+    content,
+    content_type,
+):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        if request.url.host == "coder-9470.sage.org.ai":
+            return httpx.Response(status, content=content, headers={"Content-Type": content_type})
+        return reply()
+
+    with LLMClient(CONFIG, transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(HarnessError) as failure:
+            complete(client)
+        assert [request.url.host for request in requests] == ["coder-9470.sage.org.ai"]
+        assert failure.value.delivery_state["usage"] == "unknown"
+        assert failure.value.delivery_state["retry_safe"] is False
+        assert len(client.trace.records) == 1
+        record = client.trace.records[0]
+        assert record["provider"] == "gennova_9470"
+        assert record["usage_unknown"] is True
+        assert record["delivery_state"]["usage"] == "unknown"
+        assert record["fallback_used"] is False
+        assert record["fallback_reason"] is None
+        assert "billing_source" not in record
+        assert "go_allowance_usd" not in record
+
+
+@pytest.mark.parametrize("status", [401, 403, 404, 429, 500, 502, 503, 504])
+@pytest.mark.parametrize("form", ["empty", "json-error", "plain-gateway", "html-gateway"])
+def test_confirmed_rejection_bodies_still_allow_whitelisted_fallback(enabled, status, form):
+    requests = []
+    phrase = {
+        401: "Unauthorized",
+        403: "Forbidden",
+        404: "Not Found",
+        429: "Too Many Requests",
+        500: "Internal Server Error",
+        502: "Bad Gateway",
+        503: "Service Unavailable",
+        504: "Gateway Time-out",
+    }[status]
+
+    def handler(request):
+        requests.append(request)
+        if request.url.host == "opencode.ai":
+            return reply()
+        if form == "empty":
+            return httpx.Response(status)
+        if form == "json-error":
+            return httpx.Response(
+                status,
+                json={
+                    "error": {"message": "temporarily rejected", "type": "request_error"},
+                    "choices": [],
+                    "output": None,
+                    "usage": {},
+                },
+            )
+        if form == "plain-gateway":
+            return httpx.Response(status, text=f"{status} {phrase}")
+        return httpx.Response(
+            status,
+            headers={"Content-Type": "text/html"},
+            text=(
+                f"<html>\r\n<head><title>{status} {phrase}</title></head>\r\n"
+                f"<body>\r\n<center><h1>{status} {phrase}</h1></center>\r\n"
+                "<hr><center>nginx/1.27.0</center>\r\n</body>\r\n</html>\r\n"
+            ),
+        )
+
+    with LLMClient(CONFIG, transport=httpx.MockTransport(handler)) as client:
+        complete(client)
+        assert [request.url.host for request in requests] == [
+            "coder-9470.sage.org.ai",
+            "opencode.ai",
+        ]
+        primary, fallback = client.trace.records
+        assert primary["delivery_state"]["usage"] == "none"
+        assert primary["delivery_state"]["retry_safe"] is True
+        assert "usage_unknown" not in primary
+        assert fallback["provider"] == "opencode_fallback"
+        assert fallback["fallback_reason"] == f"http_{status}"
+        assert fallback["fallback_used"] is True
+
+
 @pytest.mark.parametrize("kind", [httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout])
 def test_confirmed_not_sent_connection_failure_can_fallback(enabled, kind):
     requests = []

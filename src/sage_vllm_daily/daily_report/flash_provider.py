@@ -1,6 +1,7 @@
 """Opt-in daily Flash transport; never routes research stages or Kimi."""
 
 import os
+import re
 import time
 from dataclasses import dataclass, field, replace
 from threading import BoundedSemaphore
@@ -84,16 +85,65 @@ class Gennova9470Config:
 
 
 def rejection_reason(response):
-    """Only allowlisted rejections without a generated result or measured usage."""
+    """Unknown bodies are not evidence of an unconsumed request."""
+    from sage_vllm_daily.agents.harness import _json
+
     code = response.status_code
-    if code not in {401, 403, 404, 429, 500, 502, 503, 504}:
+    gateway_messages = {
+        401: "Unauthorized",
+        403: "Forbidden",
+        404: "Not Found",
+        429: "Too Many Requests",
+        500: "Internal Server Error",
+        502: "Bad Gateway",
+        503: "Service (?:Temporarily )?Unavailable",
+        504: "Gateway (?:Time-out|Timeout)",
+    }
+    if code not in gateway_messages:
+        return None
+    media_type = response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+    # Even an empty or JSON-looking SSE body is a different, ambiguous protocol.
+    if media_type == "text/event-stream":
+        return None
+    raw = response.content.strip()
+    if not raw:
+        return f"http_{code}"
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeError:
         return None
     try:
-        body = response.json()
-    except ValueError:
-        body = None
-    if isinstance(body, dict) and (body.get("choices") or body.get("output") or body.get("usage")):
+        body = _json(text)
+    except (ValueError, RecursionError):
+        # Only exact gateway refusals are recognized as non-JSON. Truncated JSON,
+        # SSE, mixed content and arbitrary prose cannot pass this narrow grammar.
+        phrase = rf"(?:{code} )?{gateway_messages[code]}"
+        plain = media_type in {"", "text/plain"} and re.fullmatch(phrase, text, re.I)
+        html = media_type in {"", "text/html"} and re.fullmatch(
+            rf"(?:<!doctype html>\s*)?<html>\s*<head>\s*<title>{phrase}</title>\s*</head>"
+            rf"\s*<body>\s*<center><h1>{phrase}</h1></center>\s*"
+            r"(?:<hr>\s*<center>nginx(?:/[0-9.]+)?</center>\s*)?</body>\s*</html>",
+            text,
+            re.I,
+        )
+        return f"http_{code}" if plain or html else None
+    if not isinstance(body, dict) or set(body) - {"error", "choices", "output", "usage"}:
         return None
+    error = body.get("error")
+    if not isinstance(error, (str, dict)) or not error:
+        return None
+    if isinstance(error, str) and not error.strip():
+        return None
+    if isinstance(error, dict) and (
+        set(error) - {"message", "code", "type", "param"}
+        or not any(isinstance(error.get(key), str) and error[key] for key in ("message", "code"))
+        or any(value is not None and not isinstance(value, str) for value in error.values())
+    ):
+        return None
+    for key, expected in (("choices", list), ("output", list), ("usage", dict)):
+        value = body.get(key)
+        if value is not None and (type(value) is not expected or value):
+            return None
     return f"http_{code}"
 
 
