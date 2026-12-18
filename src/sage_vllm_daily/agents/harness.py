@@ -671,18 +671,33 @@ class LLMClient:
                     "http_status": response.status_code,
                 }
                 if self.config.provider == "gennova_9470":
-                    from sage_vllm_daily.daily_report.flash_provider import rejection_reason
+                    from sage_vllm_daily.daily_report.flash_provider import (
+                        CLOUDFLARE_GATEWAY_REASONS,
+                        rejection_reason,
+                    )
 
                     reason = rejection_reason(response)
                     if reason is not None:
-                        delivery_state.update(usage="none", retry_safe=True, fallback_reason=reason)
+                        delivery_state["fallback_reason"] = reason
+                        if reason in CLOUDFLARE_GATEWAY_REASONS:
+                            # Owned-primary gateway failover is permitted, not
+                            # proof that the primary was never sent or consumed.
+                            delivery_state["fallback_safe"] = True
+                        else:
+                            delivery_state.update(usage="none", retry_safe=True)
                         if route_metadata is not None:
                             route_metadata["fallback_reason"] = reason
-                    usage_unknown = reason is None
+                    usage_unknown = delivery_state["usage"] == "unknown"
                     opencode_usage.update(
                         http_status=response.status_code,
                         delivery_state=delivery_state,
                     )
+                if (
+                    route_metadata is not None
+                    and route_metadata.get("provider") == "opencode_fallback"
+                ):
+                    usage_unknown = True
+                    opencode_usage["delivery_state"] = delivery_state
                 if (
                     self.config.provider != "gennova_9470"
                     and budget.card_id == "hybrid-priority"
