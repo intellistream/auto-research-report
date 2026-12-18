@@ -12,6 +12,7 @@ from copy import deepcopy
 from dataclasses import asdict
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -83,6 +84,10 @@ def public_sources():
 
 
 def run_three(backend, directory, bad, unknown):
+    from sage.runtime.job_manager import JobManager
+
+    manager = JobManager()
+    jobs_before, deleted_before = set(manager.jobs), set(manager.deleted_jobs)
     session = PublicResearchStages(backend, {"fixture": "kv-methods"}, DeepStageOptions(directory))
     try:
         sources = public_sources()
@@ -119,10 +124,6 @@ def run_three(backend, directory, bad, unknown):
                 for item in (*checkpoint.completed_steps, checkpoint.input_hash, checkpoint.run_id)
             )
         if backend == "sage":
-            from sage.runtime.job_manager import JobManager
-
-            manager = JobManager()
-            assert not manager.jobs and not manager.deleted_jobs
             assert importlib.metadata.version("isage") == "0.3.2.4"
             assert all(
                 m.reaped and m.child_exitcode == 0 and m.jobs_remaining == 0
@@ -135,6 +136,19 @@ def run_three(backend, directory, bad, unknown):
         return result
     finally:
         session.close()
+        jobs_after, deleted_after = set(manager.jobs), set(manager.deleted_jobs)
+        (directory / "host-jobmanager.json").write_text(
+            json.dumps(
+                {
+                    "before": {"jobs": sorted(jobs_before), "deleted_jobs": sorted(deleted_before)},
+                    "after": {"jobs": sorted(jobs_after), "deleted_jobs": sorted(deleted_after)},
+                }
+            ),
+            encoding="utf-8",
+            newline="\n",
+        )
+        assert jobs_after == jobs_before
+        assert deleted_after == deleted_before
 
 
 @pytest.mark.parametrize(
@@ -155,6 +169,39 @@ def test_three_stages_have_identical_semantics_and_hashes(tmp_path, bad, unknown
     (tmp_path / "equivalence.json").write_text(
         json.dumps(sage, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n"
     )
+
+
+def test_three_stages_preserve_unrelated_host_jobs_and_tombstones(tmp_path):
+    from sage.runtime.job_manager import JobManager, JobRecord
+
+    manager = JobManager()
+    jobs_before, deleted_before = set(manager.jobs), set(manager.deleted_jobs)
+    job_id, deleted_id = str(uuid4()), str(uuid4())
+    record = JobRecord(
+        uuid=job_id,
+        env_name="unrelated-prior-test",
+        pipeline_size=0,
+        autostop=False,
+        compiled_graph=None,
+    )
+    record.mark_stopped()
+    tombstone = {**record.get_status(), "uuid": deleted_id}
+    manager.jobs[job_id] = record
+    manager.deleted_jobs[deleted_id] = tombstone
+    try:
+        for name, bad, unknown in (
+            ("healthy", False, False),
+            ("isolated", True, False),
+            ("unknown", True, True),
+        ):
+            test_three_stages_have_identical_semantics_and_hashes(tmp_path / name, bad, unknown)
+            assert manager.jobs[job_id] is record
+            assert manager.deleted_jobs[deleted_id] is tombstone
+    finally:
+        manager.jobs.pop(job_id, None)
+        manager.deleted_jobs.pop(deleted_id, None)
+    assert set(manager.jobs) == jobs_before
+    assert set(manager.deleted_jobs) == deleted_before
 
 
 @pytest.mark.parametrize("backend", ["python", "sage"])
