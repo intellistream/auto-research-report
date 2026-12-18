@@ -57,7 +57,7 @@ def decision(**updates):
 
 def test_v1_policy_provenance_and_supported_fingerprint_policies():
     assert contract.sha(LEGACY_POLICY.encode()) == contract.LEGACY_KEEP_POLICY_SHA256
-    assert contract.POLICY_VERSION == "paper-high-value-v4-domain"
+    assert contract.POLICY_VERSION == "paper-high-value-v5-inference-core"
     assert contract.POLICY_SHA256 != contract.LEGACY_KEEP_POLICY_SHA256
     args = (
         "arxiv:2610.00001@v1",
@@ -70,6 +70,7 @@ def test_v1_policy_provenance_and_supported_fingerprint_policies():
     assert current != contract.candidate_fingerprint(
         *args, policy_sha256=contract.LEGACY_KEEP_POLICY_SHA256
     )
+    assert current != contract.candidate_fingerprint(*args, policy_sha256=contract.V4_POLICY_SHA256)
     for value in ("0" * 64, "paper-high-value-v1", [], 1):
         with pytest.raises(ValueError, match="decision_policy"):
             contract.candidate_fingerprint(*args, policy_sha256=value)

@@ -14,6 +14,7 @@ from uuid import uuid4
 from pydantic import Field, ValidationError
 
 from sage_vllm_daily.agents.harness import AgentHarness, Budget, HarnessError, LLMClient, RoleConfig
+from sage_vllm_daily.agents.pr_policy import PR_PERFORMANCE_POLICY
 from sage_vllm_daily.contracts.base import Contract, NonEmptyText
 from sage_vllm_daily.operators.search.screen_input import prepare
 from sage_vllm_daily.retrieval.github_normalize import timestamp
@@ -33,7 +34,7 @@ PR_LINK = re.compile(r"https://github\.com/(vllm-project/(?:vllm|vllm-ascend))/p
 LOCAL_PR = re.compile(r"(?<![\w/])#([1-9][0-9]*)\b")
 BACKPORT = re.compile(r"\b(?:backport|cherry[ -]pick)(?:ed)?\s+(?:of\s+)?", re.I)
 
-RELEVANCE_PROMPT = """判断 PR 的实际改动是否直接改变推理路径上的开销（计算、内存、搬运、等待、通信、调度、加载或输出），或解除可复现的服务阻塞（启动失败、崩溃、挂起、OOM 等）。明确的运行机制无需 benchmark。普通功能支持、API 行为、注册、纯正确性对齐、文档、CI、测试和重构，只有实际改变上述开销或解除服务阻塞时才相关。
+RELEVANCE_PROMPT = """判断 PR 的实际改动是否直接改变推理路径上的开销（计算、内存、搬运、等待、通信、调度、加载或输出），并有具体性能优化机制，单纯修复启动失败、崩溃、挂起或 OOM 不算。明确的运行机制无需 benchmark。普通功能支持、API 行为、注册、纯正确性对齐、文档、CI、测试和重构，只有另有实际性能优化机制时才相关。
 返回 {"decisions":[{"id":"p1","verdict":"relevant","reason":"说明实际改动和直接影响","evidence":"s1","object":"改动对象","action":"实际动作"}]}。每个 id 一行，reason 用一句短中文。relevant 和 irrelevant 必须选能直接支持判定的一个证据段 ID，不抄原文。irrelevant 指明实际改动属于什么无关范围，性能词和测试模板不算依据。空白、材料不足、截断后无法判断或含糊的正确性修复用 uncertain，reason 只写需要确认的问题，evidence/object/action 可省略。文件路径或局部 patch 可以证明具体的运行改动，不能单独证明整个 PR 无关。标题和标签只供参考。"""
 
 HISTORY_PROMPT = """判断这条相关 PR 相比 prior 已报道的工作还有什么值得写。只有可从当前证据指出的新运行机制、新适用范围、服务修复或会改变旧结论的新测量才判 increment。单纯合入、同一补丁回移植或重述旧结果判 duplicate。无从确认变化时判 review，说明缺口。若关联 PR 讨论的是不同的工作则判 new。返回 {"decisions":[{"id":"p1","status":"increment","reason":"一句话说明增量或缺口","prior":"h1","evidence":"s1"}]}。increment/duplicate 必须选当前证据段和对应 prior ID；不抄原文。"""
@@ -74,7 +75,8 @@ HISTORY_V2_PROMPT = """逐条把当前有报道价值的事实与 prior 对齐�
 
 
 def relevance_prompt(policy):
-    return RELEVANCE_V2_PROMPT if policy == POLICY_V2 else RELEVANCE_PROMPT
+    prompt = RELEVANCE_V2_PROMPT if policy == POLICY_V2 else RELEVANCE_PROMPT
+    return prompt + PR_PERFORMANCE_POLICY
 
 
 class PriorWork(Contract):
@@ -548,6 +550,10 @@ class CompactScreen:
                 if self.policy == POLICY_V2
                 else (HISTORY_PROMPT, _comparison)
             )
+        # Bind the strict scope into both the call and its cache key, including
+        # archive/blocker rechecks supplied through ``rules``.
+        if PR_PERFORMANCE_POLICY not in prompt:
+            prompt += PR_PERFORMANCE_POLICY
         decisions, remaining, paths = {}, [], {}
         retry_details = {}
         for row in rows:

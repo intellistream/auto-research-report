@@ -90,7 +90,7 @@ def test_scoped_trial_never_erases_the_current_mechanism(scope):
     )
 
 
-def test_observed_workload_recovery_can_pass_without_capacity_or_speed_change():
+def test_observed_workload_recovery_stays_reserve_without_a_performance_mechanism():
     _, candidate, sources = prepared([("e1", f"{CONDITIONS}\n{BASE}\n{RESULT}")])
     route, item, audit = compile_decision(
         {"id": "p1", "mechanism": None, "trial": trial("workload_recovery", "e1", BASE, RESULT)},
@@ -98,8 +98,8 @@ def test_observed_workload_recovery_can_pass_without_capacity_or_speed_change():
         sources,
         focus.check_reason,
     )
-    assert route == "focus" and item["category"] == "workload"
-    assert audit["trial"]["status"] == "eligible"
+    assert route == "reserve"
+    assert audit["trial"]["status"] == "limited"
 
 
 def test_deployment_requires_a_paired_measurement_and_retains_bound_scope():
@@ -177,7 +177,7 @@ def test_long_fixture_row_limits_an_outcome_in_the_same_row_only():
         compile_decision(
             {"id": "p1", "mechanism": None, "trial": native}, candidate, sources, focus.check_reason
         )[0]
-        == "focus"
+        == "reserve"
     )
 
 

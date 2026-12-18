@@ -1001,9 +1001,9 @@ def test_insufficient_material_feedback_is_structured_and_retry_bounded(
 
 
 def test_production_policy_and_model_binding_are_frozen():
-    assert contract.POLICY_VERSION == "paper-high-value-v4-domain"
+    assert contract.POLICY_VERSION == "paper-high-value-v5-inference-core"
     assert (
-        contract.POLICY_SHA256 == "4f7a342d25b8cc2d898d392df029c6d2681193e2370d9c3420280c44083600ba"
+        contract.POLICY_SHA256 == "907d6d83133680c5403823dc39480c41d4f0abf2653d936fd8e6722868006d79"
     )
     config = ModelConfig(BACKENDS["opencode-go"], "deepseek-v4.1-flash", provider="opencode-go")
     assert (
@@ -1194,10 +1194,8 @@ def test_released_44_decisions_and_eleven_pending_load_and_resolve_without_drift
         return audit, inputs
 
     old, old_inputs = validate(parent)
-    assert old["policy_version"] == "paper-high-value-v4-domain"
-    assert (
-        old["policy_sha256"] == "4f7a342d25b8cc2d898d392df029c6d2681193e2370d9c3420280c44083600ba"
-    )
+    assert old["policy_version"] == contract.POLICY_VERSION
+    assert old["policy_sha256"] == contract.POLICY_SHA256
     assert (
         old_inputs["model_fingerprint"]
         == "4a1b0c01b1e77af6d6e5d828188e288edf954239abcb2c1bd507fd7f3bf7784d"

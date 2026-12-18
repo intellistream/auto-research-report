@@ -31,7 +31,7 @@ def record(number):
 @pytest.mark.parametrize(
     ("device", "result", "dated", "selected"),
     [
-        ("target GPUs", "With the fix, the request finished.", True, True),
+        ("target GPUs", "With the fix, the request finished.", True, False),
         ("target GPUs", "With the fix, the request finished.", False, False),
         ("simulated GPUs", "With the fix, the request finished.", True, False),
         ("target GPUs", "With the fix on a different host, the request finished.", True, False),
@@ -40,7 +40,7 @@ def record(number):
         ("target GPUs", "With the fix, the request should complete.", True, False),
     ],
 )
-def test_focus_keeps_same_request_hardware_recovery_without_benchmark(
+def test_focus_holds_same_request_hardware_recovery_without_performance_mechanism(
     tmp_path, monkeypatch, device, result, dated, selected
 ):
     from sage_vllm_daily.operators.search.reportability import reverted_hardware_recovery
@@ -239,14 +239,10 @@ def test_focus_unrun_target_recovery_holds_without_retry(
     actual, key, errors, checks = focus._focus_batch(config, tmp_path, payload, records, by_id, [])
     assert len(attempts) == 1
     assert not errors and not checks
-    if additional_observation:
-        assert actual == raw
-    else:
-        assert not actual.focus
-        assert [(item.id, item.reason, item.evidence) for item in actual.reserve] == [
-            (lead.id, lead.reason, lead.evidence)
-        ]
-        assert actual.evidence_audit["unverified_workloads"] == ["p1"]
+    assert not actual.focus
+    assert [(item.id, item.evidence) for item in actual.reserve] == [(lead.id, lead.evidence)]
+    assert "仅恢复可运行" in actual.reserve[0].reason
+    assert actual.evidence_audit["unverified_workloads"] == ["p1"]
 
     # Receipts saved before this check must be normalized using the same sources.
     (tmp_path / f"shortlist-focus-{key}.json").write_text(raw.model_dump_json(), encoding="utf-8")
