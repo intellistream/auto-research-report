@@ -12,6 +12,7 @@ import hashlib
 import html
 import json
 import math
+import os
 import re
 import time
 import traceback
@@ -379,6 +380,7 @@ class LLMClient:
         roles: dict[Role, RoleConfig] | None = None,
         trace: Trace | None = None,
         research_stage_policy: ResearchStagePolicy | None = None,
+        user_agent: str = "sage-vllm-daily/0.1",
     ):
         self.config = config
         self.research_stage_policy = research_stage_policy
@@ -388,13 +390,36 @@ class LLMClient:
         self._kimi_reasoning = bool(self._opencode_session) and config.model.startswith("kimi-")
         if self._kimi_reasoning and config.reasoning_effort not in (None, "high", "max"):
             raise ValueError("Kimi reasoning effort must be high or max")
-        self._key = personal_api_key(config) if api_key is None else api_key
-        if not self._key:
+        from sage_vllm_daily.daily_report.flash_provider import Gennova9470Config
+
+        route = Gennova9470Config.from_env(config) if research_stage_policy is None else None
+        self._key = (
+            os.getenv(config.api_key_env, "").strip()
+            if api_key is None and route is not None
+            else personal_api_key(config)
+            if api_key is None
+            else api_key
+        )
+        if not self._key and route is None:
             raise ValueError("API key is missing")
+        if config.provider == "gennova_9470":
+            Gennova9470Config(
+                api_key=self._key,
+                base_url=config.base_url,
+                model=config.model,
+                user_agent=user_agent,
+            )
+            if config.proxy is not None or client is not None:
+                raise ValueError("9470 requires a dedicated direct client without a proxy")
+        if route is not None and client is not None:
+            raise ValueError(
+                "9470 routing requires transport injection, not a preconfigured client"
+            )
         if client is not None and transport is not None:
             raise ValueError("Supply client or transport, not both")
         self.trace = trace if trace is not None else Trace()
         self.trace.add_secret(self._key)
+        self._user_agent = user_agent
         self.roles = {
             "research": RoleConfig(),
             "review": RoleConfig(temperature=0),
@@ -416,8 +441,15 @@ class LLMClient:
                 transport=transport,
             )
         )
+        self._daily_flash = None
+        if route is not None:
+            from sage_vllm_daily.daily_report.flash_provider import DailyFlashRoute
+
+            self._daily_flash = DailyFlashRoute(self, route, transport=transport)
 
     def close(self) -> None:
+        if self._daily_flash is not None:
+            self._daily_flash.close()
         if self._owns_client:
             self._client.close()
 
@@ -439,6 +471,40 @@ class LLMClient:
         deadline: float | None = None,
         research_stage: str | None = None,
     ) -> LLMResponse:
+        kwargs = dict(
+            tools=tools,
+            require_json=require_json,
+            retry_rate_limit=retry_rate_limit,
+            deadline=deadline,
+            research_stage=research_stage,
+        )
+        if (
+            self._daily_flash is not None
+            and not budget.card_id.startswith("topic-")
+            and research_stage is None
+        ):
+            if role not in self.roles:
+                raise ValueError("Unknown agent role")
+            if self.roles[role].model not in (None, self.config.model):
+                raise ValueError("OpenCode Go report trials require the configured paid model")
+            return self._daily_flash.complete(role, messages, budget, **kwargs)
+        if not self._key:
+            raise ValueError("OPENCODE_GO_API_KEY is missing; configure your personal key")
+        return self._complete_with_rate_limit(role, messages, budget, **kwargs)
+
+    def _complete_with_rate_limit(
+        self,
+        role: Role,
+        messages: list[dict],
+        budget: Budget,
+        *,
+        tools: list[dict] | None = None,
+        require_json: bool = True,
+        retry_rate_limit: bool = True,
+        deadline: float | None = None,
+        research_stage: str | None = None,
+        route_metadata: dict | None = None,
+    ) -> LLMResponse:
         try:
             return self._complete(
                 role,
@@ -448,6 +514,7 @@ class LLMClient:
                 require_json=require_json,
                 deadline=deadline,
                 research_stage=research_stage,
+                route_metadata=route_metadata,
             )
         except ModelRateLimited as error:
             delay = error.retry_after
@@ -467,6 +534,7 @@ class LLMClient:
             require_json=require_json,
             deadline=deadline,
             research_stage=research_stage,
+            route_metadata=route_metadata,
         )
 
     def _complete(
@@ -479,11 +547,17 @@ class LLMClient:
         require_json: bool,
         deadline: float | None = None,
         research_stage: str | None = None,
+        route_metadata: dict | None = None,
     ) -> LLMResponse:
         if role not in self.roles:
             raise ValueError("Unknown agent role")
         budget.before_llm()
         settings = self.roles[role]
+        if self.config.provider == "gennova_9470" and settings.model not in (
+            None,
+            self.config.model,
+        ):
+            raise ValueError("9470 daily requests require the configured model")
         if self._opencode_session and settings.model not in (None, self.config.model):
             raise ValueError("OpenCode Go report trials require the configured paid model")
         config = self.config
@@ -505,6 +579,9 @@ class LLMClient:
             "top_p": settings.top_p,
             "stream": False,
         }
+        if config.provider == "gennova_9470":
+            payload["max_tokens"] = min(payload["max_tokens"], 8192)
+            del payload["top_p"]
         if self.config.provider == "longcat":
             payload["thinking"] = {"type": "enabled" if self.config.thinking else "disabled"}
             payload["temperature"] = 1.0 if self.config.thinking else 0.7
@@ -524,7 +601,7 @@ class LLMClient:
             payload["chat_template_kwargs"] = {"enable_thinking": False}
         if tools:
             payload.update(tools=tools, tool_choice="auto")
-        elif settings.json_object and self.config.provider != "longcat":
+        elif settings.json_object and self.config.provider not in {"longcat", "gennova_9470"}:
             # Constrain syntax only; strict parsing and schema validation still apply.
             payload["response_format"] = {"type": "json_object"}
         if self.trace.contains_secret(payload):
@@ -537,7 +614,7 @@ class LLMClient:
         model = payload["model"]
         headers = {
             "Authorization": "Bearer " + self._key,
-            "User-Agent": "sage-vllm-daily/0.1",
+            "User-Agent": self._user_agent,
         }
         opencode_usage = (
             {"reasoning_effort": payload["reasoning_effort"]} if self._opencode_session else {}
@@ -594,8 +671,38 @@ class LLMClient:
                     "retry_safe": False,
                     "http_status": response.status_code,
                 }
-                if budget.card_id == "hybrid-priority" and (
-                    response.status_code == 429 or 500 <= response.status_code < 600
+                if self.config.provider == "gennova_9470":
+                    from sage_vllm_daily.daily_report.flash_provider import (
+                        CLOUDFLARE_GATEWAY_REASONS,
+                        rejection_reason,
+                    )
+
+                    reason = rejection_reason(response)
+                    if reason is not None:
+                        delivery_state["fallback_reason"] = reason
+                        if reason in CLOUDFLARE_GATEWAY_REASONS:
+                            # Owned-primary gateway failover is permitted, not
+                            # proof that the primary was never sent or consumed.
+                            delivery_state["fallback_safe"] = True
+                        else:
+                            delivery_state.update(usage="none", retry_safe=True)
+                        if route_metadata is not None:
+                            route_metadata["fallback_reason"] = reason
+                    usage_unknown = delivery_state["usage"] == "unknown"
+                    opencode_usage.update(
+                        http_status=response.status_code,
+                        delivery_state=delivery_state,
+                    )
+                if (
+                    route_metadata is not None
+                    and route_metadata.get("provider") == "opencode_fallback"
+                ):
+                    usage_unknown = True
+                    opencode_usage["delivery_state"] = delivery_state
+                if (
+                    self.config.provider != "gennova_9470"
+                    and budget.card_id == "hybrid-priority"
+                    and (response.status_code == 429 or 500 <= response.status_code < 600)
                 ):
                     try:
                         rejection_usage = response.json().get("usage", {}).get("opencode", {})
@@ -635,6 +742,7 @@ class LLMClient:
                 )
                 if (
                     tools
+                    and self.config.provider != "gennova_9470"
                     and response.status_code in {400, 404, 422, 501}
                     and unsupported
                     and re.search(r"tools?|function", response.text, re.I)
@@ -801,6 +909,13 @@ class LLMClient:
             if budget.card_id == "hybrid-priority":
                 usage_unknown = not retry_safe
                 opencode_usage["delivery_state"] = delivery_state
+            if self.config.provider == "gennova_9470":
+                usage_unknown = not retry_safe
+                if retry_safe and route_metadata is not None:
+                    route_metadata["fallback_reason"] = "connection_not_sent"
+                opencode_usage.update(
+                    transport_error=type(error).__name__, delivery_state=delivery_state
+                )
             topic_call = budget.card_id.startswith("topic-")
             if self._opencode_session or topic_call:
                 opencode_usage["transport_error"] = type(error).__name__
@@ -873,6 +988,7 @@ class LLMClient:
                 status=status,
                 **({"reply_sha256": reply_sha256} if reply_sha256 is not None else {}),
                 **opencode_usage,
+                **(route_metadata or {}),
             )
             if invalid_json_error is not None:
                 invalid_json_error.trace_index = index
