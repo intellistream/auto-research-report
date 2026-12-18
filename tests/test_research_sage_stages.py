@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from dataclasses import asdict
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -403,6 +404,122 @@ def test_query_route_preserves_native_search(tmp_path, backend):
         assert result[key] == baseline[key]
     assert {row["kind"] for row in result["deepStages"]["stages"]} >= {"retrieve", "screen"}
     assert len(calls) <= 20
+
+
+@pytest.mark.parametrize(
+    "body",
+    [None, "", " \r\n\t ", "<!-- 作者未填写技术说明 -->"],
+    ids=["null", "empty", "whitespace", "comment"],
+)
+@pytest.mark.parametrize("bad_peer", [False, True], ids=["clean", "malformed"])
+def test_metadata_only_pr_matches_native_query(tmp_path, body, bad_peer):
+    def respond(request):
+        response = fixture.frozen_sources(request)
+        if request.url.host != "api.github.com":
+            return response
+        data = response.json()
+        healthy = deepcopy(data["items"][0])
+        healthy["number"] = 702
+        healthy["pull_request"]["html_url"] = "https://github.com/vllm-project/vllm/pull/702"
+        malformed = deepcopy(healthy)
+        malformed["number"], malformed["title"] = 703, None
+        malformed["pull_request"]["html_url"] = "https://github.com/vllm-project/vllm/pull/703"
+        data["items"][0]["body"] = body
+        data["items"].append(healthy)
+        if bad_peer:
+            data["items"].append(malformed)
+        data["total_count"] = len(data["items"])
+        return httpx.Response(200, json=data)
+
+    args = dict(
+        now=fixture.NOW,
+        github_token="",
+        repositories=("vllm-project/vllm",),
+        transport=httpx.MockTransport(respond),
+    )
+    native = query.run_query(fixture.PUBLIC_QUERY, **args)
+    expected = {fixture.PR_ID, "pr-vllm-702"}
+    assert {row["id"] for row in native["pullRequests"]} == expected
+    metadata = next(row for row in native["pullRequests"] if row["id"] == fixture.PR_ID)
+    assert metadata["summary"] == ""
+    if body is None or not body.strip():
+        assert metadata["evidenceLevel"] == "GitHub PR 元数据"
+    github = next(row for row in native["coverage"]["sources"] if row["source"] == "GitHub")
+    assert github["returned"] == 2
+    assert github["status"] == ("limited" if bad_peer else "complete")
+    assert github["queries"] and all(
+        row["identityRejected"] == int(bad_peer) for row in github["queries"]
+    )
+    assert native["papers"] and native["researchProcess"]["model_attempts"] == 0
+    results = {
+        "native": {
+            "ids": [row["id"] for row in native["pullRequests"]],
+            "coverage": native["coverage"],
+        }
+    }
+    for backend in ("python", "sage"):
+        staged = query.run_query(
+            fixture.PUBLIC_QUERY,
+            **args,
+            deep_stage_backend=backend,
+            deep_stage_options=DeepStageOptions(tmp_path / backend),
+        )
+        for key in ("papers", "pullRequests", "coverage", "review", "synthesisStatus"):
+            assert staged[key] == native[key]
+        for key in ("searchReceipts", "evidenceCoverage", "retrievalBudget"):
+            assert staged["researchProcess"][key] == native["researchProcess"][key]
+        assert staged["researchProcess"]["model_attempts"] == 0
+        results[backend] = {
+            "ids": [row["id"] for row in staged["pullRequests"]],
+            "coverage": staged["coverage"],
+        }
+    (tmp_path / "metadata-only.json").write_text(
+        json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n"
+    )
+
+
+@pytest.mark.parametrize("backend", ["python", "sage"])
+def test_empty_summary_keeps_metadata_and_malformed_candidates_stay_isolated(tmp_path, backend):
+    valid = public_sources()
+    valid[2]["summary"] = ""
+    valid.append({**valid[0], "id": "paper-empty", "workId": "paper-empty", "summary": ""})
+    malformed = [None]
+    for key in ("id", "title", "summary"):
+        missing = deepcopy(valid[2])
+        missing.pop(key)
+        malformed.append(missing)
+    for key, value in (
+        ("id", ""),
+        ("id", " \t"),
+        ("id", None),
+        ("title", ""),
+        ("title", " \t"),
+        ("title", None),
+        ("summary", None),
+        ("summary", 42),
+        ("summary", []),
+    ):
+        malformed.append({**valid[2], key: value})
+    plan = build_query_plan("compare KV cache methods and implementations")
+    expected = query._rank_papers([valid[0], valid[1], valid[3]], plan) + query._prefer_title(
+        [valid[2]], ["KV cache"], "eventAt", query.PR_LIMIT, query_plan=plan
+    )
+    session = PublicResearchStages(
+        backend, {"fixture": "empty-summary"}, DeepStageOptions(tmp_path)
+    )
+    try:
+        assert (
+            session.screen([*valid, *malformed], plan, ["KV cache"], query.REPOSITORIES) == expected
+        )
+        items = session.records[-1]["items"]
+        assert [row["status"] for row in items[:4]] == ["ok"] * 4
+        assert len(items[4:]) == len(malformed) == 13
+        assert all(
+            row["status"] == "failed" and row["diagnostic"]["error_code"] == "public_item_failed"
+            for row in items[4:]
+        )
+    finally:
+        session.close()
 
 
 @pytest.mark.parametrize("mode", ["SAGE", "", "invalid"])

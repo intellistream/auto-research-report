@@ -557,9 +557,10 @@ class PublicResearchStages:
         from sage_vllm_daily.topics import query
 
         def validate(row):
+            # Native metadata candidates may have no author prose; do not invent it.
             if not all(
-                isinstance(row.get(key), str) and row[key] for key in ("id", "title", "summary")
-            ):
+                isinstance(row.get(key), str) and row[key].strip() for key in ("id", "title")
+            ) or not isinstance(row.get("summary"), str):
                 raise ValueError("malformed public candidate")
             query._paper_relevance(row, plan) if not row.get("repository") else row["eventAt"]
             return deepcopy(row)
