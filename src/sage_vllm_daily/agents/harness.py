@@ -110,12 +110,25 @@ class ModelTransportError(HarnessError):
         )
 
 
+class ModelRequestError(HarnessError):
+    """A locally rejected request: never retry it as a connection failure."""
+
+    def __init__(self, context):
+        self.error_context = dict(context)
+        super().__init__(
+            "Local model request rejected before sending",
+            delivery_state={"stage": "not_sent", "usage": "none", "retry_safe": False},
+        )
+
+
 def _safe_error_context(error, phase, state):
     """Keep locations and a fixed message, never exception text, locals or URLs."""
     return {
         "exception_type": type(error).__name__,
         "message": "request construction failed"
         if phase == "request_build"
+        else "local model request rejected"
+        if phase == "request_validation"
         else "transport operation failed"
         if phase == "transport"
         else "response protocol validation failed",
@@ -753,6 +766,27 @@ class LLMClient:
             status = "budget_exceeded"
             raise
         except httpx.HTTPError as error:
+            if (
+                isinstance(error, httpx.LocalProtocolError)
+                and budget.card_id.startswith("topic-")
+                and getattr(error, "delivery_state", None)
+                == {"stage": "not_sent", "usage": "none", "retry_safe": False}
+                and not wire_started
+                and not transport_state["body_started"]
+            ):
+                status = "request_rejected"
+                context = _safe_error_context(
+                    error, "request_validation", {"send_started": False, "body_started": False}
+                )
+                failure = ModelRequestError(context)
+                opencode_usage.update(
+                    protocol_error=type(error).__name__,
+                    protocol_stage="request_validation",
+                    error_context=context,
+                    delivery_state=failure.delivery_state,
+                    retry_safe=False,
+                )
+                raise failure from None
             usage_unknown = True
             retry_safe = (
                 isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))

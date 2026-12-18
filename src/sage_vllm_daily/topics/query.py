@@ -646,9 +646,18 @@ def _safe_model_metadata(call):
             "PoolTimeout",
             "RemoteProtocolError",
         },
-        "protocol_error": {"KeyError", "IndexError", "TypeError", "ValueError", "AttributeError"},
+        "protocol_error": {
+            "KeyError",
+            "IndexError",
+            "TypeError",
+            "ValueError",
+            "AttributeError",
+            "LocalProtocolError",
+            "ModelRequestRejected",
+        },
         "protocol_stage": {
             "request_build",
+            "request_validation",
             "transport",
             "response_json",
             "usage",
@@ -675,6 +684,8 @@ def _safe_model_metadata(call):
             "phase": phase,
             "message": "request construction failed"
             if phase == "request_build"
+            else "local model request rejected"
+            if phase == "request_validation"
             else "transport operation failed"
             if phase == "transport"
             else "response protocol validation failed",
