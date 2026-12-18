@@ -154,6 +154,67 @@ def test_primary_tools_are_auto_not_object_forced(enabled):
         complete(client, tools=[tool])
 
 
+@pytest.mark.parametrize("top_p", [0.25, 0.8, 1.0])
+@pytest.mark.parametrize("fallback", [False, True])
+def test_primary_omits_top_p_and_fallback_keeps_original_value(enabled, top_p, fallback):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        body = json.loads(request.content)
+        if request.url.host == "coder-9470.sage.org.ai":
+            assert "top_p" not in body
+            if fallback:
+                return httpx.Response(429, json={"error": {"code": "concurrency_limit"}})
+        else:
+            assert request.url.host == "opencode.ai"
+            assert body["top_p"] == top_p
+        return reply()
+
+    with LLMClient(
+        CONFIG,
+        transport=httpx.MockTransport(handler),
+        roles={"research": RoleConfig(top_p=top_p)},
+    ) as client:
+        complete(client)
+        assert len(requests) == (2 if fallback else 1)
+
+
+@pytest.mark.parametrize("top_p", [0.25, 0.8, 1.0])
+@pytest.mark.parametrize("route", ["opencode", "kimi", "topic", "research-flash", "research-kimi"])
+def test_other_routes_preserve_their_existing_top_p_contract(enabled, monkeypatch, top_p, route):
+    if route == "opencode":
+        monkeypatch.setenv("GENNOVA_9470_ENABLED", "disabled")
+    config = replace(CONFIG, model="kimi-k3.1-pro", thinking=True) if route == "kimi" else CONFIG
+    stage = {"research-flash": "planning", "research-kimi": "reading"}.get(route)
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        assert request.url.host == "opencode.ai"
+        body = json.loads(request.content)
+        if route in {"kimi", "research-kimi"}:
+            assert body["model"] == "kimi-k3.1-pro"
+            assert "top_p" not in body  # Existing Kimi reasoning contract.
+        else:
+            assert body["model"] == "deepseek-v4.1-flash"
+            assert body["top_p"] == top_p
+        return reply()
+
+    with LLMClient(
+        config,
+        transport=httpx.MockTransport(handler),
+        roles={"research": RoleConfig(top_p=top_p)},
+        research_stage_policy=ResearchStagePolicy() if stage else None,
+    ) as client:
+        complete(
+            client,
+            "topic-fixture" if route == "topic" else "daily-fixture",
+            **({"research_stage": stage} if stage else {}),
+        )
+        assert len(requests) == 1
+
+
 @pytest.mark.parametrize("model,allowed", [(CONFIG.model, True), ("unapproved-model", False)])
 def test_pinned_role_model_maps_to_primary_without_permitting_other_models(enabled, model, allowed):
     with LLMClient(

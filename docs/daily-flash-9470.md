@@ -18,6 +18,8 @@
 
 主通道只传提示词约束的 JSON，后续仍走原来的 JSON / schema / 引文检查；不传 `response_format`。工具选择保持 `auto`，没有对象式强制工具选择接口。输出参数不超过 8192，显式发送应用 User-Agent。
 
+9470 请求体完全省略 `top_p`，不论调用者设置何值。2026-12-18 的受控对照中，显式 `0.8` 与 `1.0` 均被该服务以 HTTP 400 拒绝，省略字段才成功；不能用改为 `1.0` 代替省略。OpenCode Flash（含容灾）、Kimi 与深研继续保留各自原有参数行为。
+
 已确认拒绝的原有策略保持不变：HTTP 401、403、404、429、500、502、503、504，响应体必须是空体、完整合法的已知 JSON 错误对象（无生成结果或 usage），或精确匹配的纯网关文本/标准 nginx HTML 拒绝。连接/DNS/连接池错误仅在 transport trace 确认尚未开始发送、也未开始读响应体时允许转备选。
 
 自有不限量 9470 主通道另允许一个严格限定的 Cloudflare 网关故障例外：HTTP 502/503/504/520/521/522/523/524/525/526/530、明确的 `Server: cloudflare` 标识、`text/html`、完整且带 Cloudflare 错误标题或 Working/Host Error 诊断的故障页，四项须同时满足。页面含模型正文、usage/token 字段或 SSE `data:` 片段时仍禁止容灾，包括实体编码及转义的片段；不能把任意 5xx/HTML 当作该例外。匹配时记录 `cloudflare_gateway_<状态码>`，主通道所有这些尝试都保留 `http_status`、`usage_unknown=true`、`delivery_state.usage=unknown`、`retry_safe=false`，只额外标明 `fallback_safe=true`；这不是主通道已确认零消费或可安全重放的证明。原日报数值计数中的 0 在该未知回执中仅为兼容占位，不能当作实测 0 token。
