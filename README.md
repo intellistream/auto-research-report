@@ -115,6 +115,8 @@ sage-daily demo --date 2026-10-24
 
 日报默认使用 OpenCode Go 付费版 `deepseek-v4.1-flash`，关闭思考模式。省略 `--backend` 时读取 `SAGE_DAILY_BACKEND`，未设置则选择 `opencode-go`；下面显式指定后端。也可选择 `longcat`，使用独立的 `LONGCAT_API_KEY`，详见 [LongCat 配置](docs/longcat.md)。
 
+可选启用[自有 9470 Flash 主通道与 OpenCode 容灾](docs/daily-flash-9470.md)：只有独立 Key 与显式开关同时配置才生效，Kimi 和深研路由保持原样。
+
 ## 日报生成
 
 ### 功能

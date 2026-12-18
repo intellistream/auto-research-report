@@ -33,6 +33,7 @@ ARXIV_GENERATOR_COMMIT = "0fdf0d94b6e70a2d672dd883ca0b0ee8c83a5936"
 FIRST_DAY = date(2026, 11, 23)
 BEIJING = ZoneInfo("Asia/Shanghai")
 SECRET_KEYS = frozenset({"GITHUB_TOKEN", "OPENCODE_GO_API_KEY"})
+OPTIONAL_SECRET_KEYS = frozenset({"GENNOVA_9470_API_KEY"})
 REQUIRED_CHECKS = (
     "chinese_titles",
     "reader_overview_sources",
@@ -748,9 +749,14 @@ def private_environment(path: Path) -> dict[str, str]:
                 "The protected JSON environment file must be owned by this user and mode 0600"
             )
     value = read_json(path)
-    if not isinstance(value, dict) or set(value) != SECRET_KEYS:
+    if (
+        not isinstance(value, dict)
+        or not SECRET_KEYS <= set(value)
+        or set(value) - SECRET_KEYS - OPTIONAL_SECRET_KEYS
+    ):
         raise ValueError(
-            "The protected environment file must contain only the two required credential keys"
+            "The protected environment file requires GitHub and OpenCode credentials; "
+            "only the dedicated 9470 credential is optional"
         )
     if any(
         not isinstance(item, str) or not item.strip() or "\x00" in item for item in value.values()
@@ -778,6 +784,12 @@ def generator_environment(secret: dict[str, str]) -> dict[str, str]:
         "SAGE_DAILY_MIN_COMPLETION_RATIO",
         "SAGE_DAILY_MIN_SCREEN_RATIO",
         "SAGE_DAILY_MIN_WRITTEN_RATIO",
+        "GENNOVA_9470_ENABLED",
+        "GENNOVA_9470_BASE_URL",
+        "GENNOVA_9470_MODEL",
+        "GENNOVA_9470_MAX_CONCURRENCY",
+        "GENNOVA_9470_USER_AGENT",
+        "GENNOVA_9470_FALLBACK_ENABLED",
     }
     result = {key: value for key, value in os.environ.items() if key in keep}
     result.update(secret)

@@ -40,6 +40,8 @@ class ModelConfig:
 
     @property
     def api_key_env(self):
+        if self.provider == "gennova_9470":
+            return "GENNOVA_9470_API_KEY"
         if self.provider == "opencode-go":
             return "OPENCODE_GO_API_KEY"
         return "LONGCAT_API_KEY" if self.provider == "longcat" else "SAGE_CODEX_API_KEY"
