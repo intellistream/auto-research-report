@@ -183,7 +183,7 @@ def test_shadow_uses_one_real_sage_operator_and_keeps_baseline(
     assert not gateway.sent
     assert summary["candidate"] is None and summary["final_checks"] == "passed"
     assert (workspace / "original/report.json").read_bytes() == observed[0]
-    assert len((workspace / "EDITOR-CHANGES.jsonl").read_text().splitlines()) == 2
+    assert len((workspace / "EDITOR-CHANGES.jsonl").read_text(encoding="utf-8").splitlines()) == 2
     assert not json.loads((workspace / "pending_items.json").read_bytes())
     assert (workspace / "exports/final/report.docx").is_file()
     assert not (workspace / "candidate").exists()
@@ -232,7 +232,7 @@ def test_candidate_isolates_malformed_unknown_and_healthy_items(pipeline, tmp_pa
     ]
     assert len(unknown) == 1 and unknown[0]["audit"]["billing_calls"][0]["state"] == "sent_unknown"
     assert not summary["publication_ready"] and summary["human_signoff_required"]
-    assert (workspace / "MODEL-EVENTS.jsonl").read_text()
+    assert (workspace / "MODEL-EVENTS.jsonl").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("final_only", [False, True])
@@ -243,7 +243,7 @@ def test_candidate_inspector_tampering_blocks_delivery(pipeline, tmp_path, final
     def tamper(directory, *, timeout_seconds):
         inspected.append(directory)
         if not final_only or directory.name == "final":
-            (directory / "report.md").write_text("tampered")
+            (directory / "report.md").write_text("tampered", encoding="utf-8", newline="\n")
         return CheckResult(0)
 
     destination = run(
@@ -378,7 +378,7 @@ def test_manifest_tampering_is_rejected(pipeline, tmp_path, final_only):
             path = directory / "manifest.json"
             data = json.loads(path.read_bytes())
             data["human_signoff_required"] = False
-            path.write_text(json.dumps(data))
+            path.write_text(json.dumps(data), encoding="utf-8", newline="\n")
         return CheckResult(0)
 
     destination = run(
@@ -501,7 +501,7 @@ def test_archive_bridge_reads_originals_and_grants_only_frozen_evidence(pipeline
     summary = json.loads((output / "manifest.json").read_bytes())["editorial_repair"]
     assert summary["pending"] == 1 and summary["candidate"] is None
     workspace = output / summary["workspace"]
-    assert len((workspace / "EDITOR-CHANGES.jsonl").read_text().splitlines()) == 1
+    assert len((workspace / "EDITOR-CHANGES.jsonl").read_text(encoding="utf-8").splitlines()) == 1
     bound = json.loads((workspace / "archive-source-bindings.json").read_bytes())
     assert bound["approval_receipts_loaded"] is False
     seed = next((workspace.parent / (summary["run_id"] + "-inputs")).glob("*.json"))
@@ -528,7 +528,7 @@ def test_archive_bridge_rejects_escaping_paths(pipeline, tmp_path, relative):
 def test_archive_bridge_detects_source_mutation(pipeline, tmp_path):
     root, _, _ = archive_fixture(pipeline, tmp_path)
     bridge = wiring.load_repair_archive_sources(root, input_path="input.json")
-    (root / "cards.jsonl").write_text("changed")
+    (root / "cards.jsonl").write_text("changed", encoding="utf-8", newline="\n")
     with pytest.raises(ValueError, match="archive source changed"):
         bridge.verify_unchanged()
 
@@ -581,7 +581,7 @@ def test_archive_materials_are_bound_to_collection_hash_and_cutoff(pipeline, tmp
     cid = f"github:pull:{card.event.repository}:{card.event.pr_number}"
     url = f"https://github.com/{card.event.repository}/pull/{card.event.pr_number}"
     card.event.event_id = cid
-    (root / "cards.jsonl").write_text(card.model_dump_json() + "\n")
+    (root / "cards.jsonl").write_text(card.model_dump_json() + "\n", encoding="utf-8", newline="\n")
     window = Window.for_day(public_fixture.DAY)
     captured = window.start + timedelta(hours=1)
     observed = window.end_exclusive + timedelta(seconds=1)
@@ -650,7 +650,7 @@ def test_archive_materials_are_bound_to_collection_hash_and_cutoff(pipeline, tmp
             "materials.jsonl": hashlib.sha256(materials).hexdigest(),
         }
     }
-    (directory / "manifest.json").write_text(json.dumps(manifest))
+    (directory / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8", newline="\n")
     bridge = wiring.load_repair_archive_sources(root, input_path="input.json")
     assert bridge.sources[cid][material.material_id] == content
     ref = bridge.source_bindings[cid][material.material_id]
@@ -660,7 +660,7 @@ def test_archive_materials_are_bound_to_collection_hash_and_cutoff(pipeline, tmp
     )
     assert ref["sha256"] == hashlib.sha256(collection).hexdigest()
     manifest["files"]["collection.json"] = "0" * 64
-    (directory / "manifest.json").write_text(json.dumps(manifest))
+    (directory / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8", newline="\n")
     with pytest.raises(ValueError, match="collection hash mismatch"):
         wiring.load_repair_archive_sources(root, input_path="input.json")
 
@@ -675,7 +675,7 @@ def test_frozen_paper_sources_keep_version_and_never_follow_document_paths(pipel
     card = paper_card({"results": text}, [("results", text)]).model_copy(
         update={"report_content": None}
     )
-    (root / "cards.jsonl").write_text(card.model_dump_json() + "\n")
+    (root / "cards.jsonl").write_text(card.model_dump_json() + "\n", encoding="utf-8", newline="\n")
     directory = (
         root / "model-routing/paper-screening" / public_fixture.DAY.isoformat() / "sources/frozen"
     )
@@ -689,7 +689,7 @@ def test_frozen_paper_sources_keep_version_and_never_follow_document_paths(pipel
         "documents": [{"raw_ref": {"path": "/unavailable/remote/source.html", "sha256": "0" * 64}}],
     }
     path = directory / "fixed-source-test.json"
-    path.write_text(json.dumps(snapshot))
+    path.write_text(json.dumps(snapshot), encoding="utf-8", newline="\n")
     before = path.read_bytes()
     bridge = wiring.load_repair_archive_sources(root, input_path="input.json")
     assert list(bridge.sources[card.card_id].values()) == [text]
@@ -698,7 +698,7 @@ def test_frozen_paper_sources_keep_version_and_never_follow_document_paths(pipel
     assert ref["sha256"] == hashlib.sha256(before).hexdigest() and ref["pointer"] == "/items/0/text"
     assert path.read_bytes() == before and bridge.verify_unchanged()
     snapshot["source_version"] = "v4"
-    path.write_text(json.dumps(snapshot))
+    path.write_text(json.dumps(snapshot), encoding="utf-8", newline="\n")
     with pytest.raises(ValueError, match="paper identity mismatch"):
         wiring.load_repair_archive_sources(root, input_path="input.json")
 

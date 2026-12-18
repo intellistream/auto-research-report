@@ -123,7 +123,7 @@ class Backend:
             assert self.copy["conditions"] == ORIGINAL["conditions"]
             self.history.append(previous)
             if self.path:
-                self.copy_path.write_text(json.dumps(self.copy))
+                self.copy_path.write_text(json.dumps(self.copy), encoding="utf-8", newline="\n")
         passed = call.name != "run_verify_exports_and_inspect" or (
             self.copy["body"] == "verified-good" and not self.reject_verification
         )

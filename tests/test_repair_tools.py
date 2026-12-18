@@ -154,7 +154,9 @@ def test_originals_readonly_hashes_unchanged_and_cas_audit(tmp_path):
     second = call(backend, "patch_entry_json", patch_args(ws, body="verified-good"), "patch-2")
     assert second.status is ItemStatus.OK
     assert audit_path.read_bytes().startswith(old_bytes)
-    assert len([json.loads(line) for line in audit_path.read_text().splitlines()]) == 2
+    assert (
+        len([json.loads(line) for line in audit_path.read_text(encoding="utf-8").splitlines()]) == 2
+    )
     assert ws.verify_originals_unchanged()
     stale = call(backend, "patch_entry_json", patch_args(ws, body="stale", expected=before))
     assert stale.error_code == "cas_conflict"
@@ -174,7 +176,7 @@ def test_source_symlink_and_working_symlink_rejected(tmp_path):
     sources = tmp_path / "sources"
     sources.mkdir()
     outside = tmp_path / "outside.json"
-    outside.write_text("private outside bytes")
+    outside.write_text("private outside bytes", encoding="utf-8", newline="\n")
     symlink_or_skip(sources / "escape.json", outside)
     with pytest.raises(RepairToolError, match="path_denied"):
         workspace(tmp_path, run_id="bad-source", source_files={"source-a": "escape.json"})
@@ -190,7 +192,7 @@ def test_source_symlink_and_working_symlink_rejected(tmp_path):
     )
     assert result.status is ItemStatus.FAILED
     assert "private outside" not in result.preview
-    assert outside.read_text() == "private outside bytes"
+    assert outside.read_text(encoding="utf-8") == "private outside bytes"
 
 
 def test_source_directory_symlink_and_cross_date_rejected(tmp_path):
@@ -198,7 +200,7 @@ def test_source_directory_symlink_and_cross_date_rejected(tmp_path):
     sources.mkdir()
     outside = tmp_path / "outside"
     outside.mkdir()
-    (outside / "data.json").write_text("outside")
+    (outside / "data.json").write_text("outside", encoding="utf-8", newline="\n")
     symlink_or_skip(sources / "linked", outside, directory=True)
     with pytest.raises(RepairToolError, match="path_denied"):
         workspace(tmp_path, run_id="linked-source", source_files={"source-a": "linked/data.json"})
@@ -301,7 +303,7 @@ def test_cas_concurrency_only_one_winner_and_audit_rollback(tmp_path, monkeypatc
     outcomes = [future.result() for future in futures]
     assert [r.status for r in outcomes].count(ItemStatus.OK) == 1
     assert [r.error_code for r in outcomes].count("cas_conflict") == 1
-    assert len((ws.root / "EDITOR-CHANGES.jsonl").read_text().splitlines()) == 1
+    assert len((ws.root / "EDITOR-CHANGES.jsonl").read_text(encoding="utf-8").splitlines()) == 1
     before, audit = ws.entry_hash("a"), (ws.root / "EDITOR-CHANGES.jsonl").read_bytes()
 
     def unavailable(record):
@@ -367,14 +369,18 @@ def test_source_pointer_pagination_context_hash_and_credentials(tmp_path):
 
 
 @pytest.mark.parametrize("kind", ["line_range", "page_range"])
-def test_source_line_page_pagination_and_cursor_range_binding(tmp_path, kind):
+@pytest.mark.parametrize("line_ending", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_source_line_page_pagination_and_cursor_range_binding(tmp_path, kind, line_ending):
     sources = tmp_path / "sources"
     sources.mkdir()
     text = "GPU baseline\n" + "public evidence " * 30 + "\fconditions stay explicit\n"
-    (sources / "pages.txt").write_text(text)
+    text = text.replace("\n", line_ending)
+    (sources / "pages.txt").write_text(text, encoding="utf-8", newline="\n")
     ws = workspace(tmp_path, source_files={"source-a": "pages.txt"}, page_chars=64)
     backend = build_repair_tool_executor(ws, "a")
     source = ws.repair_entry("a").sources[0]
+    assert (sources / "pages.txt").read_bytes() == text.encode("utf-8")
+    assert source.content_hash == sha(text.encode("utf-8"))
     bounds = [1, 2] if kind == "page_range" else [1, len(text.splitlines())]
     args = {"source_id": "source-a", "content_hash": source.content_hash, kind: bounds}
     parts, cursor = [], None
@@ -602,13 +608,16 @@ def test_nested_fact_and_correctable_condition_can_change_without_emptying(tmp_p
     result = call(backend, "patch_entry_json", args)
     assert result.status is ItemStatus.OK
     assert ws.read_entry("a")["technical_details"] == updated
-    assert json.loads((ws.root / "EDITOR-CHANGES.jsonl").read_text())["outcome"] == "applied"
+    assert (
+        json.loads((ws.root / "EDITOR-CHANGES.jsonl").read_text(encoding="utf-8"))["outcome"]
+        == "applied"
+    )
     assert ws.verify_originals_unchanged()
 
 
 def test_original_and_external_source_tamper_detected(tmp_path):
     ws = workspace(tmp_path)
-    (tmp_path / "sources/evidence.json").write_text("changed")
+    (tmp_path / "sources/evidence.json").write_text("changed", encoding="utf-8", newline="\n")
     with pytest.raises(RepairToolError, match="source_changed"):
         ws.verify_originals_unchanged()
     second = workspace(tmp_path, run_id="other")
@@ -642,7 +651,7 @@ def native_callbacks(entry_id, observed):
             diagram_numbers={},
         )
         Image.new("RGB", (2200, 2100), "white").save(directory / "flow.png")
-        (directory / "report.md").write_text(markdown(report))
+        (directory / "report.md").write_text(markdown(report), encoding="utf-8", newline="\n")
         word(report, directory / "report.docx", directory / "flow.png")
         return report
 
@@ -697,7 +706,9 @@ def test_inspector_must_leave_verified_exports_unchanged(tmp_path):
     callbacks = native_callbacks("a", observed)
 
     def mutating_inspector(directory):
-        (directory / "report.md").write_text("changed after native verification")
+        (directory / "report.md").write_text(
+            "changed after native verification", encoding="utf-8", newline="\n"
+        )
         return CheckResult(0)
 
     backend = build_repair_tool_executor(
@@ -851,7 +862,8 @@ def test_real_candidate_operator_full_cas_feedback_and_pending(tmp_path):
     assert sent == [1, 2]
     assert observed == ["schema", "schema", "render", "inspect"]
     changes = [
-        json.loads(line) for line in (ws.root / "EDITOR-CHANGES.jsonl").read_text().splitlines()
+        json.loads(line)
+        for line in (ws.root / "EDITOR-CHANGES.jsonl").read_text(encoding="utf-8").splitlines()
     ]
     assert len(changes) == 2 and changes[0]["new_hash"] == changes[1]["old_hash"]
     assert changes[-1]["new_hash"] == ws.entry_hash("a")

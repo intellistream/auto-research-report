@@ -160,7 +160,7 @@ def test_archive_host_paths_preserve_portable_relative_names(tmp_path):
 
     nested = tmp_path / "materials" / "source.json"
     nested.parent.mkdir()
-    nested.write_text(json.dumps({"body": "public evidence"}), encoding="utf-8")
+    nested.write_text(json.dumps({"body": "public evidence"}), encoding="utf-8", newline="\n")
     assert _archive_file(tmp_path, Path("materials") / "source.json") == nested
     for invalid in ("materials\\source.json", "C:/evidence.json", "../evidence.json"):
         with pytest.raises(ValueError, match="archive path denied"):

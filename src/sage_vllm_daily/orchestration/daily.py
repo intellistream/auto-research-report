@@ -744,7 +744,9 @@ def run_pipeline(
                 publication_ready=False,
             )
             manifest_path.write_text(
-                json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+                json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+                newline="\n",
             )
         except Exception as error:
             manifest_path = destination / "manifest.json"
@@ -753,7 +755,9 @@ def run_pipeline(
                 status="daily_report_failed", daily_report_error_type=type(error).__name__
             )
             manifest_path.write_text(
-                json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+                json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+                newline="\n",
             )
             raise
     return destination

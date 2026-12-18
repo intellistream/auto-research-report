@@ -459,7 +459,7 @@ def test_unknown_fields_and_non_json_runtime_objects_rejected():
 
 
 def test_package_has_no_runtime_dependencies_and_only_stdlib_imports():
-    config = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     assert config["project"]["dependencies"] == []
     assert config["project"]["requires-python"] == ">=3.11"
     assert config["tool"]["ruff"] == {
@@ -468,7 +468,7 @@ def test_package_has_no_runtime_dependencies_and_only_stdlib_imports():
         "lint": {"select": ["E", "F", "I"], "ignore": ["E501"]},
     }
     for path in (ROOT / "src/research_agent_core").glob("*.py"):
-        for node in ast.walk(ast.parse(path.read_text())):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.Import):
                 assert all(
                     alias.name.split(".")[0] in sys.stdlib_module_names for alias in node.names
