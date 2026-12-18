@@ -23,8 +23,16 @@
 - `BudgetState` 的钱包整数单位由调用方冻结；token 窗口、UTF-8 HTTP 字节上限
   （128 KiB / 1 MiB）和钱包单位各自独立。`advance_budget()` 检查步骤/工具/截止时间。
 - `RunEvent.diagnostic` 与其他诊断仅允许固定元数据键、短 ASCII 标识、数字与布尔值；
-  禁止凭据、正文与任意异常文本。checkpoint 必须附齐全部逐调用费用记录，
+  适配器不得传入凭据、正文或任意异常文本。键名黑名单只检查键名，不识别字符串中的秘密。
+  checkpoint 必须附齐全部逐调用费用记录，
   未结算付费调用禁止自动恢复重放；checkpoint 不充当原文或权限来源。
+- checkpoint 的 run_id、workflow_version、input_hash、completed_steps、billing_call_ids，
+  以及费用记录的 call_id、receipt_id、provider，均限定为 1–96 字符 ASCII 机器标识符：
+  首字符为字母或数字，其余只允许字母、数字、`_ . : -`，禁止空白、换行、自由正文和超长值。
+  版本/后端/费用状态/容灾原因使用固定值或枚举，artifact_revision 等计数仍只接受非负整数。
+  `validate_resume()` 会重新校验快照及嵌套费用记录，不能靠旧对象绕过构造检查。
+  格式校验不验证 ID 的真实来源，也不能识别符合格式的密钥或编码正文；
+  适配器必须提供受控机器 ID，将原文和原始回执保存在授权工件中，通过受控 ID 引用。
 - 工具 schema/参数/预览始终是数据，`ToolResult.data_only` 固定为 true；
   预览按 UTF-8 字节限定为 12000，长内容通过原文引用、范围、hash、cursor 回读。
   此标记是适配协议，不宣称能靠 DTO 本身阻止提示词注入。

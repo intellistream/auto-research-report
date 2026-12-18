@@ -31,6 +31,7 @@ JSONValue = Union[
 ]
 _NAME = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
 _SAFE_LABEL = re.compile(r"[A-Za-z0-9_.:-]{1,96}\Z")
+_MACHINE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}\Z")
 _SENSITIVE = (
     "authorization",
     "apikey",
@@ -122,6 +123,14 @@ def _nonempty(*values: str) -> None:
     _require(all(value.strip() for value in values), "required string is empty")
 
 
+def _machine_id(value: str, name: str) -> None:
+    """Bound metadata shape; this cannot identify secrets disguised as valid IDs."""
+    _require(
+        isinstance(value, str) and _MACHINE_ID.fullmatch(value) is not None,
+        f"{name} must be a 1-96 character ASCII machine ID",
+    )
+
+
 def _integer(value: int, name: str, minimum: int = 0) -> None:
     _require(type(value) is int and value >= minimum, f"{name} must be an integer >= {minimum}")
 
@@ -133,6 +142,7 @@ def _number(value: float, name: str, minimum: float = 0) -> None:
 
 
 def _no_credentials(value: object) -> None:
+    """Reject sensitive field names only; this does not sanitize string contents."""
     if isinstance(value, Mapping):
         for key, child in value.items():
             _require(isinstance(key, str), "JSON keys must be strings")
@@ -182,7 +192,7 @@ def _diagnostic(value: Mapping[str, JSONValue]) -> None:
 
 def _routing(provider: str | None, failover_reason: FailoverReason | None) -> None:
     if provider is not None:
-        _require(_SAFE_LABEL.fullmatch(provider) is not None, "invalid provider label")
+        _machine_id(provider, "provider")
     if failover_reason is not None:
         _require(
             provider == "opencode_fallback", "failover reason requires explicit fallback provider"
@@ -413,7 +423,9 @@ class BillingCall(Contract):
 
     def __post_init__(self) -> None:
         super().__post_init__()
-        _nonempty(self.call_id)
+        _machine_id(self.call_id, "call_id")
+        if self.receipt_id is not None:
+            _machine_id(self.receipt_id, "receipt_id")
         _integer(self.reserved_units, "reserved_units", 1)
         _routing(self.provider, self.failover_reason)
         for name in ("input_tokens", "output_tokens", "cost_nusd"):
@@ -438,7 +450,7 @@ class BillingCall(Contract):
             _require(self.cost_nusd is None, "unknown send cannot claim zero cash cost")
         else:
             _require(
-                self.receipt_id is not None and bool(self.receipt_id.strip()),
+                self.receipt_id is not None,
                 "settled requires real receipt_id",
             )
             if self.provider == "gennova-9470":
@@ -654,7 +666,12 @@ class Checkpoint(Contract):
     def __post_init__(self) -> None:
         super().__post_init__()
         _require(self.contract_version == CONTRACT_VERSION, "unsupported checkpoint version")
-        _nonempty(self.run_id, self.workflow_version, self.input_hash)
+        for name in ("run_id", "workflow_version", "input_hash"):
+            _machine_id(getattr(self, name), name)
+        for step_id in self.completed_steps:
+            _machine_id(step_id, "completed_steps")
+        for call_id in self.billing_call_ids:
+            _machine_id(call_id, "billing_call_ids")
         for name in ("artifact_revision", "last_durable_seq"):
             _integer(getattr(self, name), name)
         _integer(self.owner_epoch, "owner_epoch", 1)
@@ -675,6 +692,8 @@ class Checkpoint(Contract):
 
 def validate_resume(checkpoint: Checkpoint, envelope: RunEnvelope) -> None:
     """Automatic resume is fail-closed until *all* unknown paid calls reconcile."""
+    # Revalidate persisted/legacy objects, including nested receipts, at the boundary.
+    checkpoint = Checkpoint.from_dict(checkpoint.to_dict())
     for name in ("contract_version", "run_id", "workflow_version", "backend", "input_hash"):
         _require(getattr(checkpoint, name) == getattr(envelope, name), f"resume {name} mismatch")
     _require(

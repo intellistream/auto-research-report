@@ -623,3 +623,100 @@ def test_self_hosted_settlement_needs_true_usage_and_same_provider_identity():
         }
         with pytest.raises(ValueError):
             core.record_call_outcome(state, **(values | changes))
+
+
+PRIVATE_METADATA_CANARIES = [
+    "PRIVATE_CANARY_LINE_1\nPRIVATE_CANARY_LINE_2",
+    "PRIVATE CANARY BODY",
+    "PRIVATE\tCANARY",
+    "PRIVATE\r\nCANARY",
+    "PRIVATE\u2028CANARY",
+    "私密正文样例",
+    "PRIVATE\x00CANARY",
+    "x" * 97,
+    "",
+    "_leading_marker",
+    "private/body",
+]
+
+
+@pytest.mark.parametrize("value", PRIVATE_METADATA_CANARIES)
+@pytest.mark.parametrize(
+    "name", ["run_id", "workflow_version", "input_hash", "completed_steps", "billing_call_ids"]
+)
+def test_checkpoint_rejects_body_canaries_on_construction_decode_and_resume(name, value):
+    value = (value,) if name in {"completed_steps", "billing_call_ids"} else value
+    wire = VECTORS[0]["checkpoint"] | {name: value}
+    with pytest.raises(ValueError, match="ASCII machine ID") as error:
+        core.Checkpoint(**wire)
+    assert "PRIVATE_CANARY" not in str(error.value)
+    with pytest.raises(ValueError, match="ASCII machine ID"):
+        core.Checkpoint.from_dict(wire)
+    # Simulate a legacy object restored without current constructor validation.
+    legacy = checkpoint()
+    object.__setattr__(legacy, name, value)
+    with pytest.raises(ValueError, match="ASCII machine ID"):
+        core.validate_resume(legacy, envelope())
+
+
+@pytest.mark.parametrize("value", PRIVATE_METADATA_CANARIES)
+@pytest.mark.parametrize("name", ["call_id", "receipt_id", "provider"])
+def test_nested_billing_canaries_rejected_on_every_checkpoint_path(name, value):
+    call_wire = VECTORS[0]["checkpoint"]["billing_calls"][0] | {name: value}
+    with pytest.raises(ValueError, match="ASCII machine ID"):
+        core.BillingCall(**call_wire)
+    with pytest.raises(ValueError, match="ASCII machine ID"):
+        core.BillingCall.from_dict(call_wire)
+    wire = VECTORS[0]["checkpoint"] | {"billing_calls": [call_wire]}
+    with pytest.raises(ValueError, match="ASCII machine ID"):
+        core.Checkpoint(**wire)
+    with pytest.raises(ValueError, match="ASCII machine ID"):
+        core.Checkpoint.from_dict(wire)
+    with pytest.raises(ValueError, match="ASCII machine ID"):
+        core.BudgetState.from_dict(VECTORS[0]["budget"] | {"calls": [call_wire]})
+    legacy = checkpoint()
+    object.__setattr__(legacy.billing_calls[0], name, value)
+    with pytest.raises(ValueError, match="ASCII machine ID"):
+        core.validate_resume(legacy, envelope())
+
+
+@pytest.mark.parametrize("value", ["PRIVATE_CANARY\nBODY", "1", True, 1.5, -1])
+@pytest.mark.parametrize("name", ["artifact_revision", "last_durable_seq", "owner_epoch"])
+def test_checkpoint_integer_metadata_cannot_store_text_or_wrong_types(name, value):
+    wire = VECTORS[0]["checkpoint"] | {name: value}
+    with pytest.raises(ValueError):
+        core.Checkpoint(**wire)
+    with pytest.raises(ValueError):
+        core.Checkpoint.from_dict(wire)
+    legacy = checkpoint()
+    object.__setattr__(legacy, name, value)
+    with pytest.raises(ValueError):
+        core.validate_resume(legacy, envelope())
+
+
+@pytest.mark.parametrize("value", ["A", "a" * 96, "step_1.stage-2:v3", "sha256:" + "a" * 64])
+def test_checkpoint_and_billing_accept_machine_id_boundary(value):
+    call = replace(
+        checkpoint().billing_calls[0],
+        call_id=value,
+        receipt_id=value,
+        provider=value,
+        actual_units=0,
+    )
+    saved = checkpoint(
+        run_id=value,
+        workflow_version=value,
+        input_hash=value,
+        completed_steps=[value],
+        billing_call_ids=[value],
+        billing_calls=[call.to_dict()],
+    )
+    matching_run = replace(envelope(), run_id=value, workflow_version=value, input_hash=value)
+    core.validate_resume(saved, matching_run)
+    assert core.Checkpoint.from_dict(saved.to_dict()) == saved
+
+
+@pytest.mark.parametrize("name", ["call_id", "receipt_id"])
+def test_record_call_outcome_does_not_accept_private_body_as_identity(name):
+    with pytest.raises(ValueError, match="ASCII machine ID"):
+        receipt(unknown(), **{name: "PRIVATE_CANARY_LINE_1\nPRIVATE_CANARY_LINE_2"})
