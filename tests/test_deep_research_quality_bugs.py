@@ -284,13 +284,124 @@ def test_each_structural_quantity_keeps_its_own_entities_and_combined_scope(sour
         ),
         (
             "Alpha/Beta implementation contains 19,000 lines of Python code.",
-            "Alpha/Beta 实现包含 19,000 行 Python 代码。",
+            "Alpha/Beta implementation contains 19,000 lines of Python code.",
         ),
     ],
 )
 def test_faithful_local_and_combined_quantity_bindings_pass(source, claim):
     paper = {"id": "paper-1", "summary": source}
     assert synthesis.validate_research_bindings(draft(claim), [fixture.reading(paper)], [paper])
+
+
+@pytest.mark.parametrize(
+    "relation",
+    [
+        "to replace",
+        "adapted from",
+        "based on",
+        "ported from",
+        "compared to",
+        "compared with",
+        "for",
+        "in",
+        "beside",
+    ],
+)
+@pytest.mark.parametrize("lowercase", [False, True])
+def test_two_named_subjects_cannot_exchange_roles_in_one_quantity_window(relation, lowercase):
+    source = f"The Alpha implementation contains 19,000 lines of Python code {relation} Beta."
+    claim = f"The Beta implementation contains 19,000 lines of Python code {relation} Alpha."
+    if lowercase:
+        source, claim = source.lower(), claim.lower()
+    paper = {"id": "paper-1", "summary": source}
+    assert synthesis._ambiguous_structural_subjects(synthesis._structural_counts(source))
+    with pytest.raises(CitationError):
+        synthesis.validate_research_bindings(draft(claim), [fixture.reading(paper)], [paper])
+    _, warnings = synthesis._research_bindings(draft(claim), [fixture.reading(paper)], [paper])
+    assert warnings and all(w["matchedSourceId"] is None for w in warnings)
+
+
+@pytest.mark.parametrize(
+    "relation",
+    ["to replace", "adapted from", "based on", "ported from", "compared to", "for", "in"],
+)
+@pytest.mark.parametrize("spacing_case", [False, True])
+def test_two_subject_quantity_preserves_literal_quote_with_space_and_case_normalization(
+    relation, spacing_case
+):
+    source = f"The Alpha implementation contains 19,000 lines of Python code {relation} Beta."
+    claim = "  \t".join(source.lower().split()) if spacing_case else source
+    paper = {"id": "paper-1", "summary": source}
+    assert synthesis.validate_research_bindings(draft(claim), [fixture.reading(paper)], [paper])
+
+
+@pytest.mark.parametrize(
+    "qualifier",
+    [
+        "Python",
+        "Rust",
+        "C++",
+        "C",
+        "Go",
+        "Java",
+        "CuTe DSL",
+        "CUDA",
+        "ROCm",
+        "CANN",
+        "GPU",
+        "NPU",
+        "CPU",
+        "Hopper",
+        "H100",
+        "H20",
+        "A100",
+    ],
+)
+def test_known_language_dsl_hardware_qualifiers_do_not_add_named_subjects(qualifier):
+    source = f"The SiblingAttention implementation contains 19,000 lines of {qualifier} code."
+    claim = f"SiblingAttention 实现包含 19,000 行 {qualifier} 代码。"
+    counts = synthesis._structural_counts(source)
+    assert counts[0][-1] == frozenset({"siblingattention"})
+    assert not synthesis._ambiguous_structural_subjects(counts)
+    paper = {"id": "paper-1", "summary": source}
+    assert synthesis.validate_research_bindings(draft(claim), [fixture.reading(paper)], [paper])
+
+
+@pytest.mark.parametrize("subject", ["SiblingAttention", "vLLM", "Alpha"])
+def test_single_system_subject_with_combined_language_qualifiers_can_be_paraphrased(subject):
+    source = f"The {subject} implementation contains about 19,000 lines of Python/CuTe DSL code."
+    claim = f"{subject} 实现约为 19,000 行 Python/CuTe DSL 代码。"
+    counts = synthesis._structural_counts(source)
+    assert counts[0][-2] == frozenset({"python", "cute", "dsl"})
+    assert counts[0][-1] == frozenset({subject.casefold()})
+    paper = {"id": "paper-1", "summary": source}
+    assert synthesis.validate_research_bindings(draft(claim), [fixture.reading(paper)], [paper])
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "Alpha/Beta 实现包含 19,000 行 Python 代码。",
+        "Alpha/Beta implementation has 19,000 LOC of Python code.",
+        "Alpha/Beta implementation contains １９，０００ lines of Python code.",
+    ],
+)
+def test_joint_two_subject_quantity_requires_literal_source_not_translation_or_alias(claim):
+    # The former joint-subject translation positive is deliberately pending
+    # under the owner's new >=2 named-subject invariant, not silently exempted.
+    source = "Alpha/Beta implementation contains 19,000 lines of Python code."
+    paper = {"id": "paper-1", "summary": source}
+    with pytest.raises(CitationError):
+        synthesis.validate_research_bindings(draft(claim), [fixture.reading(paper)], [paper])
+
+
+def test_two_system_names_are_not_misclassified_as_language_or_hardware_qualifiers():
+    source = (
+        "SiblingAttention implementation contains 19,000 lines of Python/CuTe DSL code for vLLM."
+    )
+    counts = synthesis._structural_counts(source)
+    assert counts[0][-1] == frozenset({"siblingattention", "vllm"})
+    assert synthesis._ambiguous_structural_subjects(counts)
 
 
 @pytest.mark.parametrize(

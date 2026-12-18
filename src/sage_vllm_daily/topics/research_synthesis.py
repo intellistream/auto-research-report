@@ -678,6 +678,7 @@ def _negated(text, metrics):
 
 
 def _supported_claim(claim, context, sentence):
+    original_claim, original_source = claim, sentence["text"]
     claim, context = normalize_quantities(claim), normalize_quantities(context)
     sentence = {key: normalize_quantities(value) for key, value in sentence.items()}
     metrics = _metrics(claim)
@@ -729,10 +730,18 @@ def _supported_claim(claim, context, sentence):
             # metric, but only to the same named structural fact and value order.
             structural = _structural_counts(claim)
             source_structural = _structural_counts(source)
-            if structural and structural == source_structural and not _GAIN.search(claim):
-                return True
             if structural is None or source_structural is None:
                 continue  # Ambiguous counts cannot fall through to a settings exemption.
+            if _ambiguous_structural_subjects(structural) or _ambiguous_structural_subjects(
+                source_structural
+            ):
+                if not any(
+                    " ".join(original_claim.casefold().split()) == " ".join(part.casefold().split())
+                    for part, _ in _claims(original_source)
+                ):
+                    continue  # Entity sets cannot establish roles between two named subjects.
+            if structural and structural == source_structural and not _GAIN.search(claim):
+                return True
             if (
                 exact
                 and not _GAIN.search(claim)
@@ -947,6 +956,16 @@ def _ensure_comparison_tables(body, plan, bound):
     return body
 
 
+_STRUCTURAL_QUALIFIERS = frozenset(
+    "python rust c++ c c# go java cute dsl cuda rocm cann gpu npu cpu hopper "
+    "h100 h20 a100 h200 a5 910a 910b 910c ascend fp32 fp16 bf16 fp8 int8 int4".split()
+)
+
+
+def _ambiguous_structural_subjects(counts):
+    return any(len(subjects) >= 2 for *_, subjects in counts)
+
+
 def _structural_counts(text):
     """Bind each value to its local counter and complete entity qualifiers.
 
@@ -1008,12 +1027,14 @@ def _structural_counts(text):
             or len({kind for distance, kind in nearest if distance == nearest[0][0]}) != 1
         ):
             return None
+        entities = _technical_entities(text[previous:following], structural=True)
         signature.append(
             (
                 number.value,
                 number.unit,
                 nearest[0][1],
-                frozenset(_technical_entities(text[previous:following], structural=True)),
+                frozenset(entities & _STRUCTURAL_QUALIFIERS),
+                frozenset(entities - _STRUCTURAL_QUALIFIERS),
             )
         )
     return signature
@@ -1029,6 +1050,7 @@ def _technical_entities(text, *, structural=False):
         "improves baseline compared tokens token ms gpu npu "
         "implementation implementations contains contain has have had includes include including code codebase line lines loc rpc rpcs call calls "
         "different approximately about around implemented written comprises comprise consists consist "
+        "replace replaces replaced replacing adapted adapting based ported porting compared "
         "patch size total roughly approximately".split()
     )
     if structural:
@@ -1051,7 +1073,15 @@ def _matched_numeric_source(claim, context, excerpts, numbers):
             structural = _structural_counts(claim)
             if structural is None:
                 continue
-            if structural and structural != _structural_counts(part):
+            source_structural = _structural_counts(part)
+            if source_structural is None:
+                continue
+            if (
+                _ambiguous_structural_subjects(structural)
+                or _ambiguous_structural_subjects(source_structural)
+            ) and " ".join(claim.casefold().split()) != " ".join(part.casefold().split()):
+                continue
+            if structural and structural != source_structural:
                 continue
             overlap = entities & source_entities
             # Configuration names are binding even for small integers. Hardware
