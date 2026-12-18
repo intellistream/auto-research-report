@@ -642,11 +642,17 @@ class ReviewRepairExecutor:
             nonlocal patches, tools, verified, tool_error, no_progress, last_safe
             tools += 1
             try:
+                if call.name in {"patch_entry_json", "run_verify_exports_and_inspect"}:
+                    verified = None  # a new edit/check invalidates every older receipt
                 _validate_call(entry, backend, spec, call)
+                validation_copy = (
+                    backend.copy_hash(entry.working_ref)
+                    if call.name == "run_verify_exports_and_inspect"
+                    else None
+                )
                 if call.name == "patch_entry_json":
                     _require(patches < self.limits.max_rounds, "max_repair_rounds")
                     patches += 1
-                    verified = None
                 result = ToolResult.from_dict(backend.execute_tool(spec, call).to_dict())
                 _require(
                     result.call_id == call.call_id and result.name == call.name,
@@ -665,12 +671,17 @@ class ReviewRepairExecutor:
                         raise ValueError("no_progress")
                     seen_hashes.add(updated)
                 elif call.name == "run_verify_exports_and_inspect":
+                    current_copy = backend.copy_hash(entry.working_ref)
+                    current_bundle = backend.bundle_hash()
                     _require(
                         result.exit_code == 0
-                        and result.content_hash == call.arguments["working_bundle_hash"],
+                        and result.content_hash
+                        == call.arguments["working_bundle_hash"]
+                        == current_bundle
+                        and validation_copy == current_copy,
                         "verification_receipt_mismatch",
                     )
-                    verified = (backend.copy_hash(entry.working_ref), backend.bundle_hash())
+                    verified = (current_copy, current_bundle)
                 return result
             except Exception:
                 tool_error = True

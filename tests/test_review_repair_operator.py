@@ -508,6 +508,129 @@ def test_tool_budget_deadline_and_native_receipt_fail_closed():
     assert len(model.sent) == 1
 
 
+@pytest.mark.parametrize(
+    ("statuses", "expected"),
+    [
+        ((ItemStatus.OK, ItemStatus.FAILED), ItemStatus.PENDING),
+        ((ItemStatus.OK, ItemStatus.PENDING), ItemStatus.PENDING),
+        ((ItemStatus.OK, ItemStatus.FAILED, ItemStatus.OK), ItemStatus.OK),
+    ],
+)
+@pytest.mark.parametrize("mode", [RepairMode.CANDIDATE, RepairMode.SHADOW])
+def test_only_latest_native_verification_qualifies_same_copy(statuses, expected, mode):
+    item = entry()
+
+    class LatestVerification(Backend):
+        def __init__(self):
+            super().__init__(item)
+            self.statuses = iter(statuses)
+
+        def execute_tool(self, spec, call):
+            result = super().execute_tool(spec, call)
+            status = next(self.statuses)
+            return replace(
+                result,
+                status=status,
+                exit_code=0 if status is ItemStatus.OK else 1,
+                error_code=None if status is ItemStatus.OK else "native_rejected",
+            )
+
+    turn = FrozenTurn(
+        tool_calls=tuple(
+            ToolCall(
+                call_id=f"verify-{index}",
+                name="run_verify_exports_and_inspect",
+                arguments={"working_bundle_hash": digest(ORIGINAL)},
+                permission_scope="daily-public",
+            )
+            for index in range(len(statuses))
+        )
+    )
+    model = Model([item], mutate=lambda reply, request: turn)
+    runner, _, backends = executor(
+        [item],
+        mode=mode,
+        model=model,
+        backends={item.entry_id: LatestVerification()},
+        limits=RepairLimits(max_sends=1),
+    )
+    runner.frozen_turns = {item.entry_id: (turn,)}
+    result = runner.execute([item]).items[0]
+    assert result.outcome.status is expected
+    assert result.audit.tools == len(statuses)
+    assert result.audit.rounds == 0
+    assert result.audit.new_hash == item.original_hash
+    assert len(model.sent) == (1 if mode is RepairMode.CANDIDATE else 0)
+    assert len(backends[item.entry_id].calls) == len(statuses)
+
+
+def test_mutating_copy_during_native_verification_cannot_qualify_old_hash():
+    item = entry()
+
+    class ChangedDuringVerification(Backend):
+        def execute_tool(self, spec, call):
+            result = super().execute_tool(spec, call)
+            self.copy["body"] = "changed-after-validation-started"
+            return replace(result, status=ItemStatus.OK, exit_code=0, error_code=None)
+
+    turn = FrozenTurn(
+        tool_calls=(
+            ToolCall(
+                call_id="verify-changing-copy",
+                name="run_verify_exports_and_inspect",
+                arguments={"working_bundle_hash": digest(ORIGINAL)},
+                permission_scope="daily-public",
+            ),
+        )
+    )
+    model = Model([item], mutate=lambda reply, request: turn)
+    runner, _, _ = executor(
+        [item],
+        model=model,
+        backends={item.entry_id: ChangedDuringVerification(item)},
+        limits=RepairLimits(max_sends=1),
+    )
+    result = runner.execute([item]).items[0]
+    assert result.outcome.status is ItemStatus.PENDING
+    assert len(model.sent) == 1
+
+
+def test_new_patch_revokes_previous_verification_before_failed_recheck():
+    item = entry()
+
+    class FirstVerificationPasses(Backend):
+        def execute_tool(self, spec, call):
+            result = super().execute_tool(spec, call)
+            if call.call_id == "verify-before-patch":
+                return replace(result, status=ItemStatus.OK, exit_code=0, error_code=None)
+            return result
+
+    first_patch = scripts(item)[0].tool_calls[2:]
+    turn = FrozenTurn(
+        tool_calls=(
+            ToolCall(
+                call_id="verify-before-patch",
+                name="run_verify_exports_and_inspect",
+                arguments={"working_bundle_hash": digest(ORIGINAL)},
+                permission_scope="daily-public",
+            ),
+            *first_patch,
+        )
+    )
+    model = Model([item], mutate=lambda reply, request: turn)
+    runner, _, backends = executor(
+        [item],
+        model=model,
+        backends={item.entry_id: FirstVerificationPasses(item)},
+        limits=RepairLimits(max_sends=1),
+    )
+    result = runner.execute([item]).items[0]
+    assert result.outcome.status is ItemStatus.PENDING
+    assert result.audit.rounds == 1
+    assert result.audit.new_hash == digest(backends[item.entry_id].copy) != item.original_hash
+    assert len(model.sent) == 1
+
+
 def test_tool_failure_isolated_journal_required_and_replay_exhaustion():
     broken, healthy = entry("broken-tool"), entry("healthy")
 
