@@ -214,6 +214,100 @@ def test_faithful_structural_counts_keep_object_and_explicit_entities(source, cl
     assert synthesis.validate_research_bindings(draft(claim), [fixture.reading(paper)], [paper])
 
 
+@pytest.mark.parametrize(
+    "source,claim",
+    [
+        (
+            "The implementation contains 19,000 lines of Python code and 3,559 lines of Rust code.",
+            "The implementation contains 19,000 lines of Rust code and 3,559 lines of Python code.",
+        ),
+        (
+            "The Alpha implementation contains 19,000 lines of Python code and the Beta implementation contains 3,559 lines of Python code.",
+            "The Beta implementation contains 19,000 lines of Python code and the Alpha implementation contains 3,559 lines of Python code.",
+        ),
+        (
+            "The implementation contains 19,000 lines of Python/Rust code.",
+            "实现包含 19,000 行 Python 代码。",
+        ),
+        (
+            "The implementation contains 19,000 lines of Python/CuTe DSL code.",
+            "实现包含 19,000 行 Python 代码。",
+        ),
+        (
+            "Alpha/Beta implementation contains 19,000 lines of Python code.",
+            "Alpha 实现包含 19,000 行 Python 代码。",
+        ),
+        (
+            "The implementation contains 19,000 lines of Python code and 3,559 lines of Rust code.",
+            "实现包含 19,000 行 Rust 代码和 3,559 行 Python 代码。",
+        ),
+        (
+            "The GPU implementation contains 19,000 lines of Python code and the CPU implementation contains 3,559 lines of Python code.",
+            "The CPU implementation contains 19,000 lines of Python code and the GPU implementation contains 3,559 lines of Python code.",
+        ),
+    ],
+)
+def test_each_structural_quantity_keeps_its_own_entities_and_combined_scope(source, claim):
+    paper = {"id": "paper-1", "summary": source}
+    with pytest.raises(CitationError):
+        synthesis.validate_research_bindings(draft(claim), [fixture.reading(paper)], [paper])
+    _, warnings = synthesis._research_bindings(draft(claim), [fixture.reading(paper)], [paper])
+    assert warnings and all(w["matchedSourceId"] is None for w in warnings)
+
+
+@pytest.mark.parametrize(
+    "source,claim",
+    [
+        (
+            "The implementation contains 19,000 lines of Python code and 3,559 lines of Rust code.",
+            "The implementation contains 19,000 lines of Python code and 3,559 lines of Rust code.",
+        ),
+        (
+            "The Alpha implementation contains 19,000 lines of Python code and the Beta implementation contains 3,559 lines of Python code.",
+            "The Alpha implementation contains 19,000 lines of Python code and the Beta implementation contains 3,559 lines of Python code.",
+        ),
+        (
+            "The implementation contains 19,000 lines of Python code and 3,559 lines of Rust code.",
+            "实现包含 19,000 行 Python 代码和 3,559 行 Rust 代码。",
+        ),
+        (
+            "The Alpha implementation contains 19,000 lines of Python code and the Beta implementation contains 3,559 lines of Rust code.",
+            "Alpha 实现包含 19,000 行 Python 代码和 Beta 实现包含 3,559 行 Rust 代码。",
+        ),
+        (
+            "The implementation contains 19,000 lines of Python code and 3,559 lines of Rust code.",
+            "The implementation has 19,000 LOC of Python code and 3,559 LOC of Rust code.",
+        ),
+        (
+            "The implementation contains 19,000 lines of Python/Rust code.",
+            "实现包含 19,000 行 Python/Rust 代码。",
+        ),
+        (
+            "Alpha/Beta implementation contains 19,000 lines of Python code.",
+            "Alpha/Beta 实现包含 19,000 行 Python 代码。",
+        ),
+    ],
+)
+def test_faithful_local_and_combined_quantity_bindings_pass(source, claim):
+    paper = {"id": "paper-1", "summary": source}
+    assert synthesis.validate_research_bindings(draft(claim), [fixture.reading(paper)], [paper])
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "The implementation contains 19,000/3,559 lines of Python/Rust code.",
+        "The implementation contains 19,000 lines of Python code or 3,559 lines of Rust code.",
+        "The implementation contains 19,000 lines of Python and Rust code and 3,559 lines of Go code.",
+        "The batch size is 4 and the implementation contains 19,000/3,559 lines of Python/Rust code.",
+    ],
+)
+def test_ambiguous_multiple_structural_quantities_are_not_automatically_bound(claim):
+    paper = {"id": "paper-1", "summary": claim}
+    with pytest.raises(CitationError):
+        synthesis.validate_research_bindings(draft(claim), [fixture.reading(paper)], [paper])
+
+
 def table_draft(title):
     body = draft("机制复用缓存状态。")
     body["comparisonTables"] = comparison_report()["comparisonTables"]

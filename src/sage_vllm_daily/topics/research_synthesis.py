@@ -728,14 +728,11 @@ def _supported_claim(claim, context, sentence):
             # Literal implementation sizes/counts can bind without a performance
             # metric, but only to the same named structural fact and value order.
             structural = _structural_counts(claim)
-            if (
-                structural
-                and structural == _structural_counts(source)
-                and _technical_entities(claim, structural=True)
-                <= _technical_entities(source, structural=True)
-                and not _GAIN.search(claim)
-            ):
+            source_structural = _structural_counts(source)
+            if structural and structural == source_structural and not _GAIN.search(claim):
                 return True
+            if structural is None or source_structural is None:
+                continue  # Ambiguous counts cannot fall through to a settings exemption.
             if (
                 exact
                 and not _GAIN.search(claim)
@@ -951,7 +948,12 @@ def _ensure_comparison_tables(body, plan, bound):
 
 
 def _structural_counts(text):
-    """Bind every structural value to its own counter, never a bag of units."""
+    """Bind each value to its local counter and complete entity qualifiers.
+
+    Multiple values need one explicit coordinator between each pair; an
+    ambiguous list is not an automatic binding, even when its entity bag agrees.
+    None marks recognized but ambiguous counters; [] means no structural quantity.
+    """
     objects = []
     for kind, pattern in (
         ("rpc", r"\bRPCs?(?:\s+calls?)?\b|远程(?:过程|函数)调用"),
@@ -965,18 +967,39 @@ def _structural_counts(text):
                 continue
             objects.append((*match.span(), kind))
     numbers = _numbers(text)
+    if not numbers or not objects:
+        return []
+    boundaries = []
+    for left, right in zip(numbers, numbers[1:]):
+        separators = list(
+            re.finditer(r"\band\b|以及|并且|和|与|[;；]", text[left.end : right.start], re.I)
+        )
+        if len(separators) != 1:
+            return None
+        separator = separators[0]
+        boundaries.append((left.end + separator.start(), left.end + separator.end()))
+    windows = zip(
+        [0, *(end for _, end in boundaries)],
+        [*(start for start, _ in boundaries), len(text)],
+        strict=True,
+    )
     signature = []
-    for index, number in enumerate(numbers):
-        previous = numbers[index - 1].end if index else 0
-        following = numbers[index + 1].start if index + 1 < len(numbers) else len(text)
+    for number, (previous, following) in zip(numbers, windows, strict=True):
+        local_objects = [
+            (start, end, kind)
+            for start, end, kind in objects
+            if previous <= start and end <= following
+        ]
+        if len({kind for _, _, kind in local_objects}) != 1:
+            return None
         after = [
             (start - number.end, kind)
-            for start, end, kind in objects
+            for start, end, kind in local_objects
             if number.end <= start < following
         ]
         before = [
             (number.start - end, kind)
-            for start, end, kind in objects
+            for start, end, kind in local_objects
             if previous <= end <= number.start
         ]
         nearest = sorted([*after, *before])
@@ -984,8 +1007,15 @@ def _structural_counts(text):
             not nearest
             or len({kind for distance, kind in nearest if distance == nearest[0][0]}) != 1
         ):
-            return []
-        signature.append((number.value, number.unit, nearest[0][1]))
+            return None
+        signature.append(
+            (
+                number.value,
+                number.unit,
+                nearest[0][1],
+                frozenset(_technical_entities(text[previous:following], structural=True)),
+            )
+        )
     return signature
 
 
@@ -1019,11 +1049,9 @@ def _matched_numeric_source(claim, context, excerpts, numbers):
                 continue
             source_entities = _technical_entities(part)
             structural = _structural_counts(claim)
-            if structural and (
-                structural != _structural_counts(part)
-                or not _technical_entities(claim, structural=True)
-                <= _technical_entities(part, structural=True)
-            ):
+            if structural is None:
+                continue
+            if structural and structural != _structural_counts(part):
                 continue
             overlap = entities & source_entities
             # Configuration names are binding even for small integers. Hardware
