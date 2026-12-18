@@ -249,8 +249,11 @@ def merged_pr_inventory(collection, root, snapshot, screening=()):
         event = events.get(key)
         receipt = receipts.get(entry.record_id)
         policy_excluded = entry.disposition == "screened_out"
-        excluded = policy_excluded and receipt is not None and receipt.excludes
-        legacy_exclusion = policy_excluded and not excluded
+        screening_pending = receipt is not None and receipt.screening_pending
+        excluded = (
+            policy_excluded and receipt is not None and receipt.excludes and not screening_pending
+        )
+        legacy_exclusion = policy_excluded and not excluded and not screening_pending
         reason = receipt.reason if excluded else None
         selection = receipt.report_selection if receipt else None
         if excluded and selection is not None and selection.status == "duplicate":
@@ -264,7 +267,9 @@ def merged_pr_inventory(collection, root, snapshot, screening=()):
             verified_screening = "uncertain"
         else:
             verified_screening = receipt.verdict
-        if entry.disposition == "failed":
+        if screening_pending:
+            issue = receipt.shortlist.reason
+        elif entry.disposition == "failed":
             issue = f"PR 详情采集失败（{entry.failure}）"
         elif entry.disposition == "budget_stopped":
             issue = "采集预算中断，未完成详情或扇出"

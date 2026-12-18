@@ -75,7 +75,9 @@ def _worker():
         import resource
 
         resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
-        resource.setrlimit(resource.RLIMIT_AS, (768 * 1024**2, 768 * 1024**2))
+        # macOS rejects RLIMIT_AS; the parent still bounds bytes, pages and time.
+        if sys.platform != "darwin":
+            resource.setrlimit(resource.RLIMIT_AS, (768 * 1024**2, 768 * 1024**2))
     try:
         result = {
             "result": read_pages(Path(sys.argv[1]).read_bytes(), None, max_pages=int(sys.argv[3]))

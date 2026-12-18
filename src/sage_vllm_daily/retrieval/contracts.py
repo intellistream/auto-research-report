@@ -145,6 +145,16 @@ class ScreeningReceipt(Contract):
         )
 
     @property
+    def screening_pending(self) -> bool:
+        """Withheld from detail collection, without a verified exclusion judgment."""
+        return (
+            self.shortlist is not None
+            and self.shortlist.status == "reserve"
+            and self.shortlist.outcome == "failed"
+            and (self.verdict == "uncertain" or self.outcome != "judged")
+        )
+
+    @property
     def relevance_excludes(self) -> bool:
         return self.outcome == "judged" and (
             self.verdict == "irrelevant"
