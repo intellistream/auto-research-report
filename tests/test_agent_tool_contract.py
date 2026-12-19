@@ -3,12 +3,13 @@
 import importlib.util
 import json
 import os
+import stat
 import sys
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from test_agent_tool_wallet import wallet_env
+from test_agent_tool_wallet import file_platform_os, wallet_env
 from test_topic_agent_jobs import OWNER, REPORT, SOURCE, TOKEN
 
 from sage_vllm_daily.topics import agent_app, agent_jobs
@@ -304,11 +305,13 @@ def test_launcher_execs_only_machine_factory_and_cleans_inherited_environment(
     "fault",
     ["permissions", "unknown", "disabled", "budget", "duplicate", "symlink", "source", "worker"],
 )
-def test_launcher_rejects_unsafe_or_incomplete_private_configuration(tmp_path, fault):
+def test_launcher_rejects_unsafe_or_incomplete_private_configuration(tmp_path, monkeypatch, fault):
     module = launcher()
     path = private_config(tmp_path)
     if fault == "permissions":
         path.chmod(0o644)
+        if os.name != "posix":
+            monkeypatch.setattr(module, "os", file_platform_os("posix", mode=stat.S_IFREG | 0o644))
     elif fault == "symlink":
         target = path
         path = tmp_path / "link.json"
@@ -330,6 +333,41 @@ def test_launcher_rejects_unsafe_or_incomplete_private_configuration(tmp_path, f
         path.write_text(json.dumps(data))
     with pytest.raises(Exception):
         module.load_environment(path)
+
+
+@pytest.mark.parametrize("platform", ["posix", "nt"])
+@pytest.mark.parametrize("mode", [0o600, 0o640, 0o620, 0o604, 0o602, 0o644])
+def test_launcher_platform_permissions_remain_strict_on_posix(
+    tmp_path, monkeypatch, platform, mode
+):
+    module = launcher()
+    path = private_config(tmp_path)
+    path.chmod(mode)
+    if os.name == "posix":
+        assert stat.S_IMODE(path.stat().st_mode) == mode
+    simulated_mode = None if os.name == "posix" else stat.S_IFREG | mode
+    monkeypatch.setattr(module, "os", file_platform_os(platform, mode=simulated_mode))
+    if platform == "posix" and mode != 0o600:
+        with pytest.raises(ValueError):
+            module.load_environment(path)
+    else:
+        assert module.load_environment(path)["AGENT_RESEARCH_START_WORKER"] == "1"
+
+
+@pytest.mark.parametrize("platform", ["posix", "nt"])
+@pytest.mark.parametrize("fault", ["owner", "not-regular"])
+def test_launcher_owner_and_regular_file_checks(tmp_path, monkeypatch, platform, fault):
+    module = launcher()
+    path = private_config(tmp_path)
+    mode = stat.S_IFDIR | 0o600 if fault == "not-regular" else stat.S_IFREG | 0o600
+    monkeypatch.setattr(
+        module, "os", file_platform_os(platform, mode=mode, foreign_owner=fault == "owner")
+    )
+    if platform == "posix" or fault == "not-regular":
+        with pytest.raises(ValueError):
+            module.load_environment(path)
+    else:
+        assert module.load_environment(path)["AGENT_RESEARCH_START_WORKER"] == "1"
 
 
 def old_v1_database(tmp_path, monkeypatch):

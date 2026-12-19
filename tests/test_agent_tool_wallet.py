@@ -1,10 +1,12 @@
 """Real SQLite transactions and child deaths; all prices/identities are synthetic."""
 
 import json
+import os
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 
@@ -15,6 +17,60 @@ from sage_vllm_daily.topics.agent_wallet import (
     WalletSettings,
     budget_enabled,
 )
+
+
+def minimal_system_environment(environ=None):
+    """Keep Windows loader/socket essentials, without proxies or Python hooks."""
+    source = os.environ if environ is None else environ
+    allowed = {"PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "SYSTEMDRIVE"}
+    return {key: value for key, value in source.items() if key.upper() in allowed}
+
+
+def file_platform_os(platform, *, mode=None, foreign_owner=False):
+    """A module-local OS facade; never change global os.name/pathlib flavour."""
+    real_fstat = os.fstat
+
+    def fstat(descriptor):
+        info = real_fstat(descriptor)
+        return SimpleNamespace(
+            st_dev=info.st_dev,
+            st_ino=info.st_ino,
+            st_mode=info.st_mode if mode is None else mode,
+            st_uid=info.st_uid + int(foreign_owner),
+        )
+
+    def getuid():
+        assert platform == "posix", "Windows must not call os.getuid"
+        return os.getuid() if hasattr(os, "getuid") else 0
+
+    return SimpleNamespace(**{**vars(os), "name": platform, "fstat": fstat, "getuid": getuid})
+
+
+def test_minimal_child_environment_keeps_system_only_and_omits_missing_values():
+    system = {
+        "PATH": "offline-bin",
+        "SystemRoot": "offline-windows",
+        "WINDIR": "offline-windows",
+        "COMSPEC": "offline-shell",
+        "SYSTEMDRIVE": "offline-drive",
+    }
+    unwanted = {
+        key: "offline-unwanted"
+        for key in (
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "NO_PROXY",
+            "PYTHONPATH",
+            "PYTHONHOME",
+            "PYTHONSTARTUP",
+            "__PYVENV_LAUNCHER__",
+            "UNRELATED_API_KEY",
+            "SAGE_RESEARCH_API_TOKEN",
+        )
+    }
+    assert minimal_system_environment({**system, **unwanted}) == system
+    assert minimal_system_environment({}) == {}
 
 
 def wallet_env(tmp_path, *, job="10", daily="20", tokens="20000000"):
@@ -154,6 +210,7 @@ def test_unfinished_child_reservation_survives_process_death(tmp_path, death):
     process = subprocess.Popen(
         [sys.executable, "-c", code],
         env={
+            **minimal_system_environment(),
             **env,
             "PYTHONPATH": str(__import__("pathlib").Path(__file__).resolve().parents[1] / "src"),
         },

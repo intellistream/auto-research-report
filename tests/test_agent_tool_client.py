@@ -6,6 +6,7 @@ import json
 import os
 import socket
 import sqlite3
+import stat
 import subprocess
 import sys
 import threading
@@ -18,6 +19,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from test_agent_tool_wallet import file_platform_os, minimal_system_environment
 
 ROOT = Path(__file__).resolve().parents[1]
 CLIENT = ROOT / "clients/sage_research_tool.py"
@@ -438,7 +440,7 @@ def test_cli_four_commands_are_standalone_and_do_not_expose_tokens(tmp_path):
     token_file = tmp_path / "token"
     token_file.write_text(TOKEN)
     token_file.chmod(0o600)
-    env = {"PATH": os.environ.get("PATH", ""), "SAGE_RESEARCH_API_TOKEN": TOKEN}
+    env = {**minimal_system_environment(), "SAGE_RESEARCH_API_TOKEN": TOKEN}
     with local_server(scenario) as server:
         for command, extra in [
             ("submit", ["--query", "private prompt", "--idempotency-key", "cli-stable"]),
@@ -495,22 +497,28 @@ def test_cli_four_commands_are_standalone_and_do_not_expose_tokens(tmp_path):
             timeout=5,
         )
         assert bad.returncode != 0 and TOKEN not in bad.stdout + bad.stderr
-    assert (tmp_path / "wait.md").read_text() == "# 中文原稿\n"
+    assert (tmp_path / "wait.md").read_text(encoding="utf-8") == "# 中文原稿\n"
 
 
 def test_token_file_requires_private_regular_file_and_schema_hides_configuration(tmp_path):
     path = tmp_path / "token"
     path.write_text(TOKEN)
     path.chmod(0o644)
-    with pytest.raises(tool.ResearchToolError):
-        tool._private_text(path)
+    if os.name == "posix":
+        with pytest.raises(tool.ResearchToolError):
+            tool._private_text(path)
+    else:
+        # NTFS chmod does not describe ACL privacy; do not assert POSIX bits.
+        assert tool._private_text(path) == TOKEN
     path.chmod(0o600)
     link = tmp_path / "link"
     link.symlink_to(path)
     with pytest.raises(tool.ResearchToolError):
         tool._private_text(link)
     assert tool._private_text(path) == TOKEN
-    schema = json.loads((ROOT / "clients/sage_research_tool.schema.json").read_text())
+    schema = json.loads(
+        (ROOT / "clients/sage_research_tool.schema.json").read_text(encoding="utf-8")
+    )
     assert [row["name"] for row in schema["tools"]] == [
         "sage_submit_research",
         "sage_get_status",
@@ -521,6 +529,43 @@ def test_token_file_requires_private_regular_file_and_schema_hides_configuration
         assert not {"token", "base_url", "output_path", "path", "budget", "max_cost"} & set(
             row["inputSchema"]["properties"]
         )
+
+
+@pytest.mark.parametrize("platform", ["posix", "nt"])
+@pytest.mark.parametrize("mode", [0o600, 0o640, 0o620, 0o604, 0o602, 0o644])
+def test_token_file_platform_permissions_remain_strict_on_posix(
+    tmp_path, monkeypatch, platform, mode
+):
+    path = tmp_path / "token"
+    path.write_text(TOKEN, encoding="ascii")
+    path.chmod(mode)
+    # POSIX uses real chmod/fstat; Windows simulates the POSIX branch explicitly.
+    if os.name == "posix":
+        assert stat.S_IMODE(path.stat().st_mode) == mode
+    simulated_mode = None if os.name == "posix" else stat.S_IFREG | mode
+    monkeypatch.setattr(tool, "os", file_platform_os(platform, mode=simulated_mode))
+    if platform == "posix" and mode != 0o600:
+        with pytest.raises(tool.ResearchToolError):
+            tool._private_text(path)
+    else:
+        assert tool._private_text(path) == TOKEN
+
+
+@pytest.mark.parametrize("platform", ["posix", "nt"])
+@pytest.mark.parametrize("fault", ["owner", "not-regular"])
+def test_token_file_owner_and_regular_file_checks(tmp_path, monkeypatch, platform, fault):
+    path = tmp_path / "token"
+    path.write_text(TOKEN, encoding="ascii")
+    path.chmod(0o600)
+    mode = stat.S_IFDIR | 0o600 if fault == "not-regular" else stat.S_IFREG | 0o600
+    monkeypatch.setattr(
+        tool, "os", file_platform_os(platform, mode=mode, foreign_owner=fault == "owner")
+    )
+    if platform == "posix" or fault == "not-regular":
+        with pytest.raises(tool.ResearchToolError):
+            tool._private_text(path)
+    else:
+        assert tool._private_text(path) == TOKEN
 
 
 @pytest.mark.parametrize("size", [31, 32, 33])
