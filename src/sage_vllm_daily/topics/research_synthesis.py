@@ -15,7 +15,9 @@ from .claim_parameters import (
     PR_REFERENCE,
     UNEXECUTED,
     descriptive_supported,
+    executed_statement,
     has_parameter_identity,
+    parameter_claim,
     parameter_facts,
     parameter_identities_supported,
 )
@@ -687,6 +689,89 @@ def _negated(text, metrics):
     )
 
 
+_PARAMETER_PREDICATES = {
+    "validation": r"\b(?:pass(?:ed|es)?|fail(?:ed|s)?)\b|通过|失败",
+    "completion": r"\b(?:complet(?:e|ed|es|ing)|finish(?:ed|es)?)\b|完成",
+    "clipping": r"\bclipp?(?:ed|ing|s)?\b|裁剪",
+    "use": r"\b(?:use[sd]?|using|support(?:ed|s)?)\b|使用|采用|支持",
+    "deferral": r"\bdefer(?:red|s)?\b|推迟|延至",
+    "execution": r"\b(?:execute[sd]?|run|ran|test(?:ed|s)?)\b|执行|运行|测试|验证",
+}
+
+
+def _parameter_polarities(text):
+    """Project polarity onto each predicate, not unrelated conditions/flags."""
+    result = {}
+    for clause, _ in _claims(text):
+        for name, pattern in _PARAMETER_PREDICATES.items():
+            if re.search(pattern, clause, re.I):
+                negated = bool(
+                    _NEGATED.search(clause) or re.search(r"\bfail(?:ed|s)?\b|失败", clause, re.I)
+                )
+                result.setdefault(name, set()).add((negated, bool(_MODAL.search(clause))))
+    return result
+
+
+def _parameter_fidelity(claim, context, source, source_context, role):
+    # A typed value is still a claim: passing versus failing, completion versus
+    # inability, and at-most versus at-least cannot share a numeric receipt.
+    wanted = _parameter_polarities(claim)
+    asserted = bool(wanted)
+    provided = _parameter_polarities(source_context)
+    input_anchor = role in {
+        "identity",
+        "token_budget",
+        "tile_tokens",
+        "background_decode",
+        "prompt_tokens",
+        "injection_interval",
+    } or role.startswith("hardware_count:")
+    if input_anchor:
+        # A hardware/version excerpt binds that input, not the result asserted
+        # by a separate count excerpt. The combined assertion is checked once
+        # all of its inputs and outcome anchors have been bound.
+        wanted = {name: states for name, states in wanted.items() if name == "use"}
+    if (
+        role != "assertion"
+        and not asserted
+        and bool(_NEGATED.search(claim)) != bool(_NEGATED.search(source))
+    ):
+        return False
+    for name, states in wanted.items():
+        available = provided.get(name)
+        if available is None and name == "execution":
+            # An explicitly reported pass/completion entails execution. A
+            # configuration by itself never entails that its test was run.
+            outcomes = [provided[n] for n in ("validation", "completion") if n in provided]
+            if outcomes and all(value == {(False, False)} for value in outcomes):
+                available = {(False, False)}
+        if (
+            available is None
+            and name == "use"
+            and has_parameter_identity(claim)
+            and parameter_identities_supported(claim, source_context)
+        ):
+            available = {(False, False)}  # A selected literal configuration.
+        if available is None:
+            return False  # The matching number does not invent a result.
+        if len(states) != 1 or len(available) != 1 or states != available:
+            return False
+    if role == "identity" and provided.get("use", {(False, False)}) != wanted.get(
+        "use", {(False, False)}
+    ):
+        return False
+    bound_names = {"maximum", "minimum", "approximate"}
+    source_bounds = _conditions(source.replace("不超过", "≤")) & bound_names
+    claim_bounds = _conditions(context.replace("不超过", "≤")) & bound_names
+    if role == "deferred_tokens" and source_bounds != claim_bounds:
+        return False
+    if not input_anchor and not claim_bounds <= (
+        _conditions(source_context.replace("不超过", "≤")) & bound_names
+    ):
+        return False
+    return True
+
+
 def _supported_claim(claim, context, sentence):
     original_claim, original_source = claim, sentence["text"]
     references = set(PR_REFERENCE.findall(context))
@@ -699,7 +784,16 @@ def _supported_claim(claim, context, sentence):
     if not parameter_identities_supported(claim, sentence["text"]):
         return False
     parameters, _ = parameter_facts(claim)
-    if parameters and not parameters <= parameter_facts(sentence["text"])[0]:
+    if any(role == "invalid_count" for role, _ in parameters) or (
+        parameters and not parameters <= parameter_facts(sentence["text"])[0]
+    ):
+        return False
+    if (parameters or has_parameter_identity(claim)) and not all(
+        _parameter_fidelity(
+            claim, context, sentence["text"], sentence.get("readContext", sentence["context"]), role
+        )
+        for role in ({name for name, _ in parameters} | {"assertion"})
+    ):
         return False
     claim, context = normalize_quantities(claim), normalize_quantities(context)
     sentence = {key: normalize_quantities(value) for key, value in sentence.items()}
@@ -845,7 +939,8 @@ def _requires_measurement_binding(claim, context, *, path, plan_context=""):
         or UNEXECUTED.search(plan_context)
         or (path.endswith(".validation") and _PLAN_OPERATION.search(context))
     )
-    if plan_path and controlled_plan:
+    executed = executed_statement(context) or executed_statement(plan_context)
+    if plan_path and controlled_plan and not executed:
         # Strip only input assignments/hardware specs from THIS clause. A later
         # result clause cannot inherit an exemption from a plan prefix or a
         # different clause's batch size. Unknown values remain strictly bound.
@@ -889,6 +984,28 @@ def _research_bindings(candidate, readings, papers, pull_requests=(), *, allow_l
         body.pop("needsReview")
     sources = _read_sources(readings, papers, pull_requests)
     originals = {row["id"]: row for row in [*papers, *pull_requests]}
+    read_contexts = {}
+    for source_id, reading in sources.items():
+        runs = []
+        for excerpt in sorted(reading["excerpts"], key=lambda e: (e["field"], e["start"])):
+            previous = runs[-1][-1] if runs else None
+            if (
+                previous
+                and previous["field"] == excerpt["field"]
+                and previous["end"] <= excerpt["start"]
+                and not originals[source_id][excerpt["field"]][
+                    previous["end"] : excerpt["start"]
+                ].strip()
+            ):
+                runs[-1].append(excerpt)
+            else:
+                runs.append([excerpt])
+        for run in runs:
+            # Only adjacent selected text and intervening whitespace can close
+            # a predicate split at a read-span/newline boundary ("never clipped").
+            text = originals[source_id][run[0]["field"]][run[0]["start"] : run[-1]["end"]]
+            for excerpt in run:
+                read_contexts[source_id, excerpt["field"], excerpt["start"]] = text
     for table in body.get("comparisonTables", []):
         for row in table["rows"]:
             _binding(row["sourceIds"], sources.keys())
@@ -946,10 +1063,16 @@ def _research_bindings(candidate, readings, papers, pull_requests=(), *, allow_l
                 **sentence,
                 "sourceId": source_id,
                 "sourceNumber": str(originals[source_id].get("number", "")),
+                "readContext": read_contexts[source_id, excerpt["field"], excerpt["start"]],
+                "sourceField": excerpt["field"],
+                "sourcePosition": str(
+                    excerpt["start"]
+                    + sum(len(s["text"]) for s in excerpt["sentences"][:sentence_index])
+                ),
             }
             for source_id in ids
             for excerpt in sources[source_id]["excerpts"]
-            for sentence in excerpt["sentences"]
+            for sentence_index, sentence in enumerate(excerpt["sentences"])
         ]
         for key, value in statement.items():
             if key in {"sourceIds", "evidenceLevel"}:
@@ -958,22 +1081,42 @@ def _research_bindings(candidate, readings, papers, pull_requests=(), *, allow_l
                 path = prefix + key + ("" if isinstance(value, str) else f".{index}")
                 plan_context = ""
                 if prefix.startswith("sections."):
-                    introduction = statement["paragraphs"][0]
                     # A section-level unexecuted label scopes its later input
-                    # settings; each result assertion is still checked below.
-                    plan_context = statement["title"] + "\n" + introduction
+                    # settings until an explicit executed statement supersedes
+                    # it, including earlier paragraphs and the whole sentence.
+                    plan_context = (
+                        statement["title"]
+                        + "\n"
+                        + "\n".join(
+                            statement["paragraphs"][: index + 1]
+                            if key == "paragraphs"
+                            else statement["paragraphs"][:1]
+                        )
+                    )
                 for claim, context in _claims(text):
+                    executed = executed_statement(context) or executed_statement(plan_context)
+                    typed_description = (
+                        not executed
+                        and not _metrics(claim)
+                        and not _GAIN.search(claim)
+                        and parameter_claim(claim)
+                    )
                     if _requires_measurement_binding(
                         claim, context, path=path, plan_context=plan_context
                     ) and not (
-                        descriptive_supported(
+                        not executed
+                        and descriptive_supported(
                             claim,
                             context,
                             excerpts,
                             metrics=_metrics(claim),
                             gain=_GAIN.search(claim),
+                            fidelity=_parameter_fidelity,
                         )
-                        or any(_supported_claim(claim, context, excerpt) for excerpt in excerpts)
+                        # A failed typed binding cannot fall through to the
+                        # legacy no-number exemption for a version/identity.
+                        or not typed_description
+                        and any(_supported_claim(claim, context, excerpt) for excerpt in excerpts)
                     ):
                         # Attribute a failed condition check only when a unique
                         # candidate has the same metric/value pair. An arbitrary
@@ -1818,7 +1961,21 @@ def _withdrawal_remnant(text, previous, removed, *, detached=False):
         return True
     if (detached or not previous.strip()) and re.match(
         r"^(?:同时以|直接(?:消除|减少|降低|提高|避免)|导致|从而|进而|"
-        r"是|为|其(?:适用域|余|做法|条件)|且|被(?:作者)?|覆盖)",
+        r"其(?:适用域|做法|条件))",
+        core,
+    ):
+        return True
+    if (
+        (detached or not previous.strip())
+        and not core.startswith(("是否", "是非", "是不是"))
+        and re.fullmatch(r"是[^，,?？!！]*(?:基础|前提|条件|依据|原因|结果|方案|边界|特性)", core)
+        and not any(m[0] not in {"是", "为", "有"} for m in _PREDICATE.finditer(core[1:]))
+    ):
+        return True  # A bare copula plus noun phrase, not a word-prefix test.
+    if (detached or not previous.strip()) and re.fullmatch(
+        r"其余(?:条件|参数|配置)?(?:完全)?相同|"
+        r"被作者(?:列入|列为)(?:并不更快的)?候选|"
+        r"且没有特性超过\s+scheduling floor",
         core,
     ):
         return True

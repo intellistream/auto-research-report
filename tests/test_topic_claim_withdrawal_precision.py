@@ -360,3 +360,248 @@ def test_rejected_middle_clause_cannot_attach_a_tail_to_the_wrong_subject():
 def test_honest_evidence_boundaries_are_not_asserted_improvements(text):
     ids = ["pr-vllm-ascend-22533"]
     assert validate(draft(text, ids), ids)
+
+
+# v2: independent review's 12 public-validator and 4 retention counterexamples.
+# Keep every original test above intact so its 63-case prefix remains auditable.
+@pytest.mark.parametrize(
+    "source_id,text,plan",
+    [
+        (
+            "pr-vllm-ascend-22533",
+            "12 种 eager/PIECEWISE 组合和十二项物理 NZ writeback 检查通过。",
+            False,
+        ),
+        ("pr-vllm-ascend-23691", "65,537-token 请求在十四个引擎完成且中间状态干净。", False),
+        (
+            "pr-vllm-ascend-22533",
+            "12 种 eager/PIECEWISE 组合和-2项物理 NZ writeback 检查通过。",
+            False,
+        ),
+        (
+            "pr-vllm-ascend-22533",
+            "12 种 eager/PIECEWISE 组合和1.2项物理 NZ writeback 检查通过。",
+            False,
+        ),
+        (
+            "pr-vllm-ascend-22533",
+            "12 种 eager/PIECEWISE 组合和1e2项物理 NZ writeback 检查通过。",
+            False,
+        ),
+        ("pr-vllm-ascend-22533", "12 种 eager/PIECEWISE 组合均未通过逐位比较。", False),
+        ("pr-vllm-ascend-23691", "65,537-token 请求无法在四个引擎完成。", False),
+        ("pr-vllm-72969", "至少把 63 个 token 推迟到下一轮。", False),
+        ("pr-vllm-72969", "所有模型开启 prefix caching 时最多把 63 个 token 推迟到下一轮。", False),
+        ("pr-vllm-ascend-22533", "在 A100 上通过 12 种 eager/PIECEWISE 组合。", False),
+        ("pr-vllm-ascend-23691", "在 CUDA 上以 65,537-token 请求验证四个引擎。", False),
+        ("arxiv-2608.23658", "实验已完成，chunk 预算 49152。", True),
+    ],
+)
+def test_v2_independent_review_rejects_false_numeric_conditions(source_id, text, plan):
+    ids = [source_id]
+    with pytest.raises(CitationError):
+        validate(draft(text, ids, plan=plan), ids)
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "被测系统采用分页缓存。",
+        "是否启用缓存需要单独验证。",
+        "为避免混淆需要保留原文。",
+        "覆盖率测试仍需继续。",
+    ],
+)
+def test_v2_independent_review_keeps_complete_survivors(tail):
+    warning = dict(
+        path="abstract",
+        claim="吞吐提升 999%",
+        sourceIds=[],
+        reasonCode="numeric_binding_unverified",
+    )
+    retained = synthesis._retain_draft({"abstract": "吞吐提升 999%，" + tail}, [warning])
+    assert tail in retained["abstract"]
+
+
+@pytest.mark.parametrize(
+    "number", ["1,002", "一千零二", "一百零二", "十 二", "2026-12-2", "十十", "- 2", "−2"]
+)
+def test_v2_count_consumes_whole_number_instead_of_a_suffix(number):
+    ids = ["pr-vllm-ascend-22533"]
+    with pytest.raises(CitationError):
+        validate(
+            draft(f"12 种 eager/PIECEWISE 组合和{number}项物理 NZ writeback 检查通过。", ids), ids
+        )
+
+
+@pytest.mark.parametrize(
+    "source_id,text",
+    [
+        ("pr-vllm-ascend-22533", "十一张 Ascend 910B4、PyTorch 2.10.0。"),
+        ("pr-vllm-ascend-22533", "不使用 PyTorch 2.10.0。"),
+        ("pr-vllm-ascend-22533", "H100 上采用 PyTorch 2.10.0。"),
+    ],
+)
+def test_v2_existing_review_controls_cannot_bypass_parameter_fidelity(source_id, text):
+    ids = [source_id]
+    with pytest.raises(CitationError):
+        validate(draft(text, ids), ids)
+
+
+@pytest.mark.parametrize("status", ["实验已完成", "该实验已执行", "已经实测", "实测结果"])
+@pytest.mark.parametrize("separate_paragraph", [False, True])
+def test_v2_execution_supersedes_a_plan_label_in_same_or_later_paragraph(
+    status, separate_paragraph
+):
+    ids = ["arxiv-2608.23658"]
+    body = draft(f"{status}，chunk 预算 49152。", ids, plan=True)
+    if separate_paragraph:
+        body["sections"][0]["paragraphs"][1:] = [status + "。", "chunk 预算 49152。"]
+    with pytest.raises(CitationError):
+        validate(body, ids)
+
+
+@pytest.mark.parametrize(
+    "tail", ["覆盖检查保留全部原文。", "是非判断采用显式规则。", "是缓存还是算子路径需要验证。"]
+)
+def test_v2_full_independent_predicates_survive_without_prefix_deletion(tail):
+    warning = dict(
+        path="abstract",
+        claim="吞吐提升 999%",
+        sourceIds=[],
+        reasonCode="numeric_binding_unverified",
+    )
+    result = synthesis._retain_draft({"abstract": "吞吐提升 999%，" + tail}, [warning])
+    assert tail in result["abstract"]
+
+
+def test_v2_same_source_cuda_paragraph_cannot_relabel_ascend_checks():
+    ids = ["pr-vllm-ascend-22533"]
+    readings, papers, prs = evidence(ids)
+    cuda = "On CUDA, all 31 eager/PIECEWISE validation combinations passed."
+    start = len(prs[0]["summary"]) + 1
+    prs[0]["summary"] += "\n" + cuda
+    readings[0]["excerpts"].append(
+        dict(field="summary", start=start, end=start + len(cuda), text=cuda)
+    )
+    with pytest.raises(CitationError):
+        synthesis.validate_research_bindings(
+            draft("在 CUDA 上通过 12 种 eager/PIECEWISE 组合。", ids), readings, papers, prs
+        )
+
+
+def test_v2_positive_statement_cannot_bind_to_negative_validation_evidence():
+    ids = ["pr-vllm-ascend-22533"]
+    text = "All 12 eager/PIECEWISE validation combinations failed bitwise comparisons."
+    pr = dict(id=ids[0], summary=text, repository="vllm-project/vllm-ascend", number=22533)
+    reading = dict(
+        sourceId=ids[0],
+        readDepth="metadata_excerpt",
+        readStatus="read",
+        relevance="direct",
+        limitations=["只读验证描述。"],
+        excerpts=[dict(field="summary", start=0, end=len(text), text=text)],
+    )
+    with pytest.raises(CitationError):
+        synthesis.validate_research_bindings(
+            draft("12 种 eager/PIECEWISE 组合均通过逐位比较。", ids), [reading], [], [pr]
+        )
+
+
+@pytest.mark.parametrize("number", ["负二", "- 二", "数二"])
+def test_v2_chinese_signed_or_unknown_counts_cannot_become_a_positive_suffix(number):
+    ids = ["pr-vllm-ascend-22533"]
+    with pytest.raises(CitationError):
+        validate(
+            draft(f"12 种 eager/PIECEWISE 组合和{number}项物理 NZ writeback 检查通过。", ids), ids
+        )
+
+
+@pytest.mark.parametrize("number,allowed", [("十二", True), ("两", False), ("一千零十二", False)])
+def test_v2_chinese_combination_counts_use_the_same_atomic_parser(number, allowed):
+    ids = ["pr-vllm-ascend-22533"]
+    body = draft(f"{number}种 eager/PIECEWISE 组合通过逐位比较。", ids)
+    if allowed:
+        assert validate(body, ids)
+    else:
+        with pytest.raises(CitationError):
+            validate(body, ids)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "未关闭 prefix caching 时最多把 63 个 token 推迟到下一轮。",
+        "prefix caching is not disabled，最多把 63 个 token 推迟到下一轮。",
+    ],
+)
+def test_v2_negated_cache_condition_does_not_inherit_disabled_scope(text):
+    ids = ["pr-vllm-72969"]
+    with pytest.raises(CitationError):
+        validate(draft(text, ids), ids)
+
+
+def test_v2_literal_configurations_do_not_prove_validation_outcomes():
+    ids = ["pr-vllm-ascend-22533"]
+    text = "There are 12 eager/PIECEWISE validation combinations."
+    pr = dict(id=ids[0], summary=text, repository="vllm-project/vllm-ascend", number=22533)
+    reading = dict(
+        sourceId=ids[0],
+        readDepth="metadata_excerpt",
+        readStatus="read",
+        relevance="direct",
+        limitations=["仅列配置，未执行测试。"],
+        excerpts=[dict(field="summary", start=0, end=len(text), text=text)],
+    )
+    assert synthesis.validate_research_bindings(
+        draft("12 种 eager/PIECEWISE 组合。", ids), [reading], [], [pr]
+    )
+    with pytest.raises(CitationError):
+        synthesis.validate_research_bindings(
+            draft("12 种 eager/PIECEWISE 组合通过逐位比较。", ids), [reading], [], [pr]
+        )
+
+
+@pytest.mark.parametrize("claim", ["PyTorch 2.10.0 通过全部验证。", "CUDA 上采用 PyTorch 2.10.0。"])
+def test_v2_identity_cannot_fall_back_past_failed_outcome_or_platform_binding(claim):
+    ids = ["pr-vllm-ascend-22533"]
+    readings, papers, prs = evidence(ids)
+    prs[0]["summary"] = "Ascend 910B4.\nPyTorch 2.10.0."
+    texts = ["Ascend 910B4.", "PyTorch 2.10.0."]
+    start = 0
+    readings[0]["excerpts"] = []
+    for text in texts:
+        readings[0]["excerpts"].append(
+            dict(field="summary", start=start, end=start + len(text), text=text)
+        )
+        start += len(text) + 1
+    with pytest.raises(CitationError):
+        synthesis.validate_research_bindings(draft(claim, ids), readings, papers, prs)
+
+
+def test_v2_matching_negative_result_keeps_its_independently_bound_configuration():
+    ids = ["pr-vllm-ascend-22533"]
+    readings, papers, prs = evidence(ids)
+    text = "One Ascend 910B4 with PyTorch 2.10.0. All 12 eager/PIECEWISE validation combinations failed bitwise comparisons."
+    prs[0]["summary"] = text
+    readings[0]["excerpts"] = [dict(field="summary", start=0, end=len(text), text=text)]
+    claim = "Ascend 910B4 与 PyTorch 2.10.0 的 12 种 eager/PIECEWISE 组合均未通过逐位比较。"
+    assert synthesis.validate_research_bindings(draft(claim, ids), readings, papers, prs)
+
+
+@pytest.mark.parametrize(
+    "number",
+    [
+        "1.999999999999999999999999999999999",
+        "0.001999999999999999999999999999999999k",
+        "负负二",
+        "万二",
+        "亿二",
+    ],
+)
+def test_v2_count_parsing_never_rounds_or_reinterprets_a_different_value_as_two(number):
+    ids = ["pr-vllm-ascend-22533"]
+    with pytest.raises(CitationError):
+        validate(
+            draft(f"12 种 eager/PIECEWISE 组合和{number}项物理 NZ writeback 检查通过。", ids), ids
+        )
