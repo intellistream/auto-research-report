@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "tools": [
+    {
+      "name": "sage_submit_research",
+      "description": "提交独立公开材料研究任务，返回任务 ID；网络重试必须复用同一幂等键，不会等待报告完成。",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "query": {"type": "string", "minLength": 2, "maxLength": 120},
+          "days": {"type": "integer", "minimum": 7, "maximum": 365, "default": 30},
+          "idempotency_key": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[!-~]+$"},
+          "webhook_id": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"}
+        },
+        "required": ["query", "idempotency_key"]
+      }
+    },
+    {
+      "name": "sage_get_status",
+      "description": "查询已有研究任务状态；失败返回结构化错误，不自动重新提交付费研究。",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "job_id": {"type": "string", "format": "uuid", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"}
+        },
+        "required": ["job_id"]
+      }
+    },
+    {
+      "name": "sage_download_markdown",
+      "description": "下载已完成任务的原始 Markdown；目标目录和文件名由宿主固定，不接受模型传任意路径。",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "job_id": {"type": "string", "format": "uuid", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"}
+        },
+        "required": ["job_id"]
+      }
+    }
+  ]
+}
