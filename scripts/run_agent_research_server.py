@@ -13,8 +13,10 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from sage_vllm_daily.topics.agent_auth import AgentKeyRegistry  # noqa: E402
 from sage_vllm_daily.topics.agent_wallet import BUDGET_KEYS, WalletSettings  # noqa: E402
+from sage_vllm_daily.topics.agent_webhook import WEBHOOK_ENV, WebhookRegistry  # noqa: E402
 
 CONFIG_KEYS = BUDGET_KEYS | {
+    WEBHOOK_ENV,
     "AGENT_RESEARCH_API_KEYS",
     "AGENT_RESEARCH_DATA_DIR",
     "AGENT_RESEARCH_MAX_SECONDS",
@@ -70,6 +72,7 @@ def load_environment(path):
         raise ValueError
     if not AgentKeyRegistry.from_env(config).configured:
         raise ValueError
+    WebhookRegistry.from_env(config)  # Syntax/ownership only; no DNS or network.
     settings = WalletSettings.from_env(config)
     for model in ("deepseek-v4.1-flash", "kimi-k3.1-pro"):
         settings.cost("opencode-go", model, 1, 1)

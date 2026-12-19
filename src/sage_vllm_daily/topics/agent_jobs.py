@@ -236,8 +236,10 @@ class AgentResearchWorker:
         child_command: Sequence[str] | None = None,
         poll_seconds=0.05,
         terminate_grace=3,
+        webhook_dispatcher=None,
     ):
         self.store = store
+        self.webhook_dispatcher = webhook_dispatcher
         self.max_seconds = _seconds(max_seconds, maximum=MAX_SECONDS)
         self.poll_seconds = _seconds(poll_seconds, maximum=1)
         self.terminate_grace = _seconds(terminate_grace, maximum=5)
@@ -512,6 +514,13 @@ class AgentResearchWorker:
                 retryable=failure.retryable and not budget_enabled(),
                 model_attempts_used=state["used"],
             )
+        if self.webhook_dispatcher is not None:
+            try:
+                self.webhook_dispatcher.notify()
+            except Exception:
+                # Terminal state + outbox are already committed; polling will
+                # recover delivery without ever rerunning the research job.
+                pass
 
 
 def run_child_job(

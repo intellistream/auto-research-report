@@ -253,3 +253,197 @@ def test_launcher_rejects_unsafe_or_incomplete_private_configuration(tmp_path, f
         path.write_text(json.dumps(data))
     with pytest.raises(Exception):
         module.load_environment(path)
+
+
+def old_v1_database(tmp_path, monkeypatch):
+    """Create the exact B2a base schema, without the new extension or callbacks."""
+    import hashlib
+    import sqlite3
+
+    from sage_vllm_daily.topics import agent_storage
+
+    # Pinned to the real SQL tuple at frozen B2a 488ff898, not a reduced mock DB.
+    assert (
+        hashlib.sha256(json.dumps(agent_storage._SCHEMA).encode()).hexdigest()
+        == "c7501915e6ee9ed553cbd1deb50b482ee18851deb2870fc27a4c6d297d131c98"
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(agent_storage, "_migrate_webhooks", lambda _: None)
+        patch.setattr(AgentResearchStore, "_enqueue_webhook", staticmethod(lambda *a: None))
+        store = AgentResearchStore(tmp_path / "legacy")
+        completed = store.submit_job(
+            "legacy completed",
+            owner_key_id=OWNER,
+            model_signature="legacy",
+            idempotency_key="old-key",
+        ).job
+        store.claim_next()
+        store.complete_job(
+            completed["id"], REPORT, owner_key_id=OWNER, source_commit=SOURCE, model_attempts_used=2
+        )
+        pending = store.submit_job(
+            "legacy pending", owner_key_id=OWNER, model_signature="legacy"
+        ).job
+    with sqlite3.connect(store.path) as db:
+        assert not db.execute(
+            "SELECT name FROM sqlite_master WHERE name LIKE 'agent_webhook_%'"
+        ).fetchall()
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 1
+    return store, completed, pending
+
+
+def test_real_v1_migration_preserves_data_artifacts_and_idempotency(tmp_path, monkeypatch):
+    import sqlite3
+    from concurrent.futures import ThreadPoolExecutor
+
+    old, completed, pending = old_v1_database(tmp_path, monkeypatch)
+    structured = old.get_job(completed["id"], owner_key_id=OWNER)
+    markdown = old.read_report_artifact(completed["id"], owner_key_id=OWNER, fmt="md")
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        upgraded = list(pool.map(lambda _: AgentResearchStore(old.data_dir), range(8)))
+    new = upgraded[0]
+    assert new.get_job(completed["id"], owner_key_id=OWNER) == structured
+    assert new.get_job(pending["id"], owner_key_id=OWNER) == pending
+    assert new.read_report_artifact(completed["id"], owner_key_id=OWNER, fmt="md") == markdown
+    replay = new.submit_job(
+        "legacy completed", owner_key_id=OWNER, model_signature="legacy", idempotency_key="old-key"
+    )
+    assert replay.idempotent_replay and replay.job["id"] == completed["id"]
+    with sqlite3.connect(new.path) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert db.execute("SELECT version FROM agent_webhook_schema").fetchall() == [(1,)]
+        assert db.execute("SELECT count(*) FROM agent_webhook_outbox").fetchone()[0] == 0
+
+
+def test_additive_migration_failure_rolls_back_and_partial_extension_is_rejected(
+    tmp_path, monkeypatch
+):
+    import sqlite3
+
+    from sage_vllm_daily.topics import agent_storage
+    from sage_vllm_daily.topics.agent_storage import AgentDatabaseError
+
+    old, completed, _ = old_v1_database(tmp_path, monkeypatch)
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            agent_storage, "_WEBHOOK_SCHEMA", (*agent_storage._WEBHOOK_SCHEMA, "INVALID SQL")
+        )
+        with pytest.raises(AgentDatabaseError):
+            AgentResearchStore(old.data_dir)
+    with sqlite3.connect(old.path) as db:
+        assert not db.execute(
+            "SELECT name FROM sqlite_master WHERE name LIKE 'agent_webhook_%'"
+        ).fetchall()
+        assert (
+            db.execute("SELECT status FROM jobs WHERE id=?", (completed["id"],)).fetchone()[0]
+            == "complete"
+        )
+        db.execute("CREATE TABLE agent_webhook_schema(version INTEGER PRIMARY KEY)")
+        db.execute("INSERT INTO agent_webhook_schema VALUES(1)")
+    with pytest.raises(AgentDatabaseError):
+        AgentResearchStore(old.data_dir)
+
+
+def test_registered_webhook_ids_are_owner_scoped_and_part_of_idempotency(tmp_path):
+    from test_agent_tool_webhook import SECRET, URL
+
+    from sage_vllm_daily.topics.agent_webhook import WebhookRegistry
+
+    store = AgentResearchStore(tmp_path / "machine")
+    other = "eTxP3f8WzBG0yD2_4jKmSLrCHU5vNiqY9-7As6ol"
+    registry = WebhookRegistry(
+        {
+            OWNER: {
+                "rsi": {"url": URL, "secret": SECRET},
+                "alternative": {"url": URL + "-alt", "secret": SECRET},
+            }
+        }
+    )
+    app = create_agent_app(
+        store=store, auth=AgentKeyRegistry({OWNER: TOKEN, "other": other}), webhooks=registry
+    )
+    headers = {"Authorization": "Bearer " + TOKEN, "Idempotency-Key": "stable-key"}
+    with TestClient(app) as client:
+        for invalid in ("missing", "", "../rsi", 1):
+            assert (
+                client.post(
+                    JOBS_URL, json={"query": "offline", "webhook_id": invalid}, headers=headers
+                ).status_code
+                == 422
+            )
+        assert (
+            client.post(
+                JOBS_URL,
+                json={"query": "offline", "webhook_id": "rsi"},
+                headers={"Authorization": "Bearer " + other},
+            ).status_code
+            == 422
+        )
+        for field in ("webhook_url", "webhook_secret", "headers", "proxy"):
+            assert (
+                client.post(
+                    JOBS_URL, json={"query": "offline", field: "forbidden"}, headers=headers
+                ).status_code
+                == 422
+            )
+        submitted = client.post(
+            JOBS_URL, json={"query": "offline", "webhook_id": "rsi"}, headers=headers
+        )
+        assert submitted.status_code == 202
+        repeated = client.post(
+            JOBS_URL, json={"query": "offline", "webhook_id": "rsi"}, headers=headers
+        )
+        assert (
+            repeated.json()["id"] == submitted.json()["id"] and repeated.json()["idempotentReplay"]
+        )
+        assert (
+            client.post(
+                JOBS_URL, json={"query": "offline", "webhook_id": "alternative"}, headers=headers
+            ).status_code
+            == 409
+        )
+        assert client.post(JOBS_URL, json={"query": "offline"}, headers=headers).status_code == 409
+        detail = client.get(submitted.json()["statusUrl"], headers=headers)
+        assert detail.json()["webhook"]["status"] == "waiting"
+        assert URL not in detail.text and SECRET not in detail.text and TOKEN not in detail.text
+        assert (
+            client.get(
+                submitted.json()["statusUrl"], headers={"Authorization": "Bearer " + other}
+            ).status_code
+            == 404
+        )
+
+
+def test_same_endpoint_cache_does_not_emit_another_logical_event(tmp_path):
+    store = AgentResearchStore(tmp_path / "machine")
+    job = store.submit_job(
+        "cached research", owner_key_id=OWNER, model_signature="offline", webhook_id="rsi"
+    ).job
+    store.claim_next()
+    store.complete_job(
+        job["id"], REPORT, owner_key_id=OWNER, source_commit=SOURCE, model_attempts_used=0
+    )
+    before = store.webhook_delivery(job["id"], owner_key_id=OWNER)
+    cached = store.submit_job(
+        "cached research", owner_key_id=OWNER, model_signature="offline", webhook_id="rsi"
+    )
+    assert cached.cached and cached.job["id"] == job["id"]
+    assert store.webhook_delivery(job["id"], owner_key_id=OWNER) == before
+    other = store.submit_job(
+        "cached research", owner_key_id=OWNER, model_signature="offline", webhook_id="alternative"
+    )
+    assert other.job["id"] != job["id"]
+
+
+def test_private_launcher_accepts_registration_but_never_forwards_it_to_model_child(tmp_path):
+    from test_agent_tool_webhook import SECRET, URL
+
+    from sage_vllm_daily.topics.agent_webhook import WEBHOOK_ENV
+
+    path = private_config(
+        tmp_path, **{WEBHOOK_ENV: json.dumps({OWNER: {"rsi": {"url": URL, "secret": SECRET}}})}
+    )
+    environment = launcher().load_environment(path)
+    assert WEBHOOK_ENV in environment
+    child = agent_jobs.build_child_environment(environment)
+    assert WEBHOOK_ENV not in child and SECRET not in json.dumps(child)
