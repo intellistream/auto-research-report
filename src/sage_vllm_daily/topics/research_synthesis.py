@@ -10,6 +10,15 @@ from pydantic import Field, StringConstraints, ValidationError, model_validator
 from sage_vllm_daily.agents.harness import HarnessError, run_structured
 from sage_vllm_daily.agents.tools import untrusted_source
 
+from .claim_parameters import (
+    EMPIRICAL,
+    PR_REFERENCE,
+    UNEXECUTED,
+    descriptive_supported,
+    has_parameter_identity,
+    parameter_facts,
+    parameter_identities_supported,
+)
 from .evidence_reading import excerpt_sentences, validate_excerpt_bindings
 from .model_budget import ResearchContextOptions, research_context_model
 from .quantities import extract_numbers, normalize_quantities
@@ -680,6 +689,18 @@ def _negated(text, metrics):
 
 def _supported_claim(claim, context, sentence):
     original_claim, original_source = claim, sentence["text"]
+    references = set(PR_REFERENCE.findall(context))
+    if (
+        len(references) == 1
+        and "sourceNumber" in sentence
+        and references != {sentence["sourceNumber"]}
+    ):
+        return False
+    if not parameter_identities_supported(claim, sentence["text"]):
+        return False
+    parameters, _ = parameter_facts(claim)
+    if parameters and not parameters <= parameter_facts(sentence["text"])[0]:
+        return False
     claim, context = normalize_quantities(claim), normalize_quantities(context)
     sentence = {key: normalize_quantities(value) for key, value in sentence.items()}
     metrics = _metrics(claim)
@@ -798,8 +819,19 @@ def _supported_claim(claim, context, sentence):
     return False
 
 
-def _requires_measurement_binding(claim, context, *, path):
+def _requires_measurement_binding(claim, context, *, path, plan_context=""):
     """Exempt only recognized future inputs, never an entire labelled sentence."""
+    if (
+        not _numbers(claim)
+        and not _CHINESE_QUANTITY.search(claim)
+        and re.search(
+            r"不能(?:证明|宣称)|不支持|未证实|无证据|尚无.{0,12}证据|不是.{0,16}(?:证据|结果)|"
+            r"\b(?:not evidence|cannot (?:prove|claim)|unverified|unsupported)\b",
+            claim,
+            re.I,
+        )
+    ):
+        return False  # An evidence boundary does not assert an observed gain.
     coordinates = re.search(
         r"(?:偏移|定位|字符|offset|fullText|excerpt|span|原文位置)\s*[:：=]?\s*\d+\s*[–—-]\s*\d+",
         claim,
@@ -808,22 +840,45 @@ def _requires_measurement_binding(claim, context, *, path):
     if coordinates:
         claim = claim[: coordinates.start()] + claim[coordinates.end() :]
     plan_path = re.fullmatch(r"sections\.\d+\.paragraphs\.\d+|gaps\.\d+\.validation", path)
-    controlled_plan = _PLAN_PREFIX.search(context) or (
-        path.endswith(".validation") and _PLAN_OPERATION.search(context)
+    controlled_plan = (
+        _PLAN_PREFIX.search(context)
+        or UNEXECUTED.search(plan_context)
+        or (path.endswith(".validation") and _PLAN_OPERATION.search(context))
     )
     if plan_path and controlled_plan:
         # Strip only input assignments/hardware specs from THIS clause. A later
         # result clause cannot inherit an exemption from a plan prefix or a
         # different clause's batch size. Unknown values remain strictly bound.
+        if EMPIRICAL.search(claim) and (
+            _numbers(claim)
+            or _CHINESE_QUANTITY.search(claim)
+            or _GAIN.search(claim)
+            or _metrics(claim)
+        ):
+            return True
         remaining = _PLAN_INPUTS.sub(" ", claim)
+        if UNEXECUTED.search(plan_context):
+            remaining = re.sub(
+                rf"\b[ABC]\s*=\s*(?:开启|关闭)(?:且为\s*{_PLAN_VALUES})?", " ", remaining
+            )
+            _, remaining = parameter_facts(remaining)
         if _numbers(remaining) or _CHINESE_QUANTITY.search(remaining):
             return True
         if _metrics(remaining) and _RESULT_ASSERTION.search(remaining):
             return True
         return bool(_GAIN.search(remaining) and not _PLAN_OPERATION.search(remaining))
-    table_hardware = re.fullmatch(r"comparisonTables\.\d+\.title", path) and _HARDWARE.search(claim)
+    table_hardware = (
+        re.fullmatch(r"comparisonTables\.\d+\.title", path)
+        and _HARDWARE.search(claim)
+        and EMPIRICAL.search(claim)
+    )
     return bool(
-        _numbers(claim) or _CHINESE_QUANTITY.search(claim) or _GAIN.search(claim) or table_hardware
+        _numbers(claim)
+        or has_parameter_identity(claim)
+        or parameter_facts(claim)[0]
+        or _CHINESE_QUANTITY.search(claim)
+        or _GAIN.search(claim)
+        or table_hardware
     )
 
 
@@ -833,6 +888,7 @@ def _research_bindings(candidate, readings, papers, pull_requests=(), *, allow_l
     if not body["needsReview"]:
         body.pop("needsReview")
     sources = _read_sources(readings, papers, pull_requests)
+    originals = {row["id"]: row for row in [*papers, *pull_requests]}
     for table in body.get("comparisonTables", []):
         for row in table["rows"]:
             _binding(row["sourceIds"], sources.keys())
@@ -886,7 +942,11 @@ def _research_bindings(candidate, readings, papers, pull_requests=(), *, allow_l
             continue
         _binding(ids, sources.keys())
         excerpts = [
-            {**sentence, "sourceId": source_id}
+            {
+                **sentence,
+                "sourceId": source_id,
+                "sourceNumber": str(originals[source_id].get("number", "")),
+            }
             for source_id in ids
             for excerpt in sources[source_id]["excerpts"]
             for sentence in excerpt["sentences"]
@@ -896,9 +956,24 @@ def _research_bindings(candidate, readings, papers, pull_requests=(), *, allow_l
                 continue
             for index, text in enumerate([value] if isinstance(value, str) else value):
                 path = prefix + key + ("" if isinstance(value, str) else f".{index}")
+                plan_context = ""
+                if prefix.startswith("sections."):
+                    introduction = statement["paragraphs"][0]
+                    # A section-level unexecuted label scopes its later input
+                    # settings; each result assertion is still checked below.
+                    plan_context = statement["title"] + "\n" + introduction
                 for claim, context in _claims(text):
-                    if (_requires_measurement_binding(claim, context, path=path)) and not any(
-                        _supported_claim(claim, context, excerpt) for excerpt in excerpts
+                    if _requires_measurement_binding(
+                        claim, context, path=path, plan_context=plan_context
+                    ) and not (
+                        descriptive_supported(
+                            claim,
+                            context,
+                            excerpts,
+                            metrics=_metrics(claim),
+                            gain=_GAIN.search(claim),
+                        )
+                        or any(_supported_claim(claim, context, excerpt) for excerpt in excerpts)
                     ):
                         # Attribute a failed condition check only when a unique
                         # candidate has the same metric/value pair. An arbitrary
@@ -1742,7 +1817,9 @@ def _withdrawal_remnant(text, previous, removed, *, detached=False):
     if re.match(r"^以及.+的(?:做法|方法|策略|方式)$", core):
         return True
     if (detached or not previous.strip()) and re.match(
-        r"^(?:同时以|直接(?:消除|减少|降低|提高|避免)|导致|从而|进而)", core
+        r"^(?:同时以|直接(?:消除|减少|降低|提高|避免)|导致|从而|进而|"
+        r"是|为|其(?:适用域|余|做法|条件)|且|被(?:作者)?|覆盖)",
+        core,
     ):
         return True
     numbers = _numbers(previous, measurements=True)
@@ -1887,15 +1964,22 @@ def _retain_draft(body, warnings):
                         break
                     rejected.add(previous)
                     previous -= 1
-            pieces = [
-                sentence[lo:hi].strip()
-                for index, (lo, hi, _) in enumerate(clauses)
-                if index not in rejected and sentence[lo:hi].strip()
-            ]
-            if pieces:
-                separator = "，" if "，" in sentence else ", "
-                remainder = separator.join(pieces)
-                remainder += text[end:stop]
+            # A deleted clause is a hard grammatical boundary. Never glue its
+            # left subject to a dependent comparison on its right. Contiguous
+            # survivors must each stand as a complete sentence on their own.
+            runs = []
+            for index, (lo, hi, _) in enumerate(clauses):
+                if index in rejected or not sentence[lo:hi].strip():
+                    continue
+                if runs and runs[-1][-1] == index - 1:
+                    runs[-1].append(index)
+                else:
+                    runs.append([index])
+            for run in runs:
+                remainder = sentence[clauses[run[0]][0] : clauses[run[-1]][1]].strip()
+                remainder += text[end:stop] or (
+                    "。" if re.search(r"[\u3400-\u9fff]", remainder) else "."
+                )
                 boundary = _withdrawal_boundary(remainder, paragraph, removed)
                 if boundary != remainder:
                     record_fragment(remainder)
