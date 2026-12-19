@@ -837,3 +837,106 @@ def test_v3_comparison_sentences_keep_each_claim_in_its_own_configuration(separa
             synthesis.validate_research_bindings(body, *inputs)
     else:
         assert synthesis.validate_research_bindings(body, *inputs)
+
+
+# v4: only append. Non-negating discourse compounds must not reverse evidence.
+@pytest.mark.parametrize(
+    "connector", ["不仅", "不但", "不只", "不单", "不止", "不光", "不管", "不论"]
+)
+@pytest.mark.parametrize("negative", [False, True])
+@pytest.mark.parametrize("source_passed", [False, True])
+def test_v4_additive_compounds_keep_the_actual_validation_polarity(
+    connector, negative, source_passed
+):
+    ids = ["pr-vllm-ascend-22533"]
+    claim = f"12 种 eager/PIECEWISE 组合{connector}{'未' if negative else ''}通过了逐位比较。"
+    inputs = (
+        evidence(ids)
+        if source_passed
+        else v3_selected_pr(
+            ["All 12 eager/PIECEWISE validation combinations failed bitwise comparisons."]
+        )
+    )
+    if source_passed is not negative:
+        assert synthesis.validate_research_bindings(draft(claim, ids), *inputs)
+    else:
+        with pytest.raises(CitationError):
+            synthesis.validate_research_bindings(draft(claim, ids), *inputs)
+
+
+@pytest.mark.parametrize("connector", ["not only", "not merely", "not just"])
+@pytest.mark.parametrize("negative", [False, True])
+@pytest.mark.parametrize("source_passed", [False, True])
+def test_v4_english_additive_compounds_preserve_following_real_negation(
+    connector, negative, source_passed
+):
+    ids = ["pr-vllm-ascend-22533"]
+    outcome = "did not pass" if negative else "passed"
+    claim = (
+        f"All 12 eager/PIECEWISE validation combinations {connector} {outcome} bitwise comparisons."
+    )
+    inputs = v3_selected_pr(
+        [
+            "All 12 eager/PIECEWISE validation combinations "
+            + ("passed" if source_passed else "failed")
+            + " bitwise comparisons."
+        ]
+    )
+    if source_passed is not negative:
+        assert synthesis.validate_research_bindings(draft(claim, ids), *inputs)
+    else:
+        with pytest.raises(CitationError):
+            synthesis.validate_research_bindings(draft(claim, ids), *inputs)
+
+
+@pytest.mark.parametrize(
+    "prefix,negated",
+    [
+        ("不仅", False),
+        ("不但", False),
+        ("not only ", False),
+        ("不仅未", True),
+        ("不但没有", True),
+        ("不仅不", True),
+        ("not only did not ", True),
+        ("并非不仅如此，而是并未", True),
+        ("并未不仅通过而是未", True),
+        ("不仅并非未", False),
+    ],
+)
+def test_v4_real_negations_compose_only_within_the_current_predicate_scope(prefix, negated):
+    from sage_vllm_daily.topics.claim_parameters import predicate_negated
+
+    assert predicate_negated(prefix) is negated
+
+
+@pytest.mark.parametrize(
+    "status,executed",
+    [
+        ("实验不仅已经执行，而且结果已经归档", True),
+        ("实验不仅已经执行", True),
+        ("实验不仅尚未执行", False),
+        ("不仅并非未执行", True),
+        ("实验不但没有执行", False),
+        ("实验不仅不执行", False),
+        ("experiment not only executed", True),
+        ("experiment not only not executed", False),
+    ],
+)
+def test_v4_additive_execution_status_cannot_restore_the_plan_exemption(status, executed):
+    from sage_vllm_daily.topics.claim_parameters import executed_statement
+
+    assert executed_statement(status) is executed
+    ids = ["arxiv-2608.23658"]
+    body = draft(status + "，chunk 预算 49152。", ids, plan=True)
+    if executed:
+        with pytest.raises(CitationError):
+            validate(body, ids)
+    else:
+        assert validate(body, ids)
+
+
+def test_v4_a_neutral_compound_does_not_invent_a_double_negative_execution_status():
+    from sage_vllm_daily.topics.claim_parameters import executed_statement
+
+    assert not executed_statement("计划不仅执行对照测试")

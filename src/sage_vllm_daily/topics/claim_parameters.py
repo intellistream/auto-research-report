@@ -118,6 +118,20 @@ _NEGATION = re.compile(
     r"并非|并未|从未|尚无|未曾|没有|无法|不能|不是|不曾|未|不|无|非",
     re.I,
 )
+_NON_NEGATING = re.compile(
+    r"不(?:仅(?:仅)?|但|只(?:是)?|单(?:单)?|止|光|管|论)|"
+    r"\bnot\s+(?:only|merely|just)\b",
+    re.I,
+)
+
+
+def _logical_negations(prefix):
+    # Lexical compounds such as 不仅 / not only are discourse operators, not
+    # negation. Mask the compound alone so a following 未 / not still counts.
+    prefix = re.split(r"[,，;；。!?！？\n]|(?:时|时候)(?!间)|而是|\bbut\b", prefix, flags=re.I)[-1]
+    prefix = _NON_NEGATING.sub(" ", prefix)
+    prefix = re.sub(r"不超过|\b(?:not|no)\s+more\s+than\b", "≤", prefix, flags=re.I)
+    return _NEGATION.findall(prefix)
 
 
 def predicate_negated(prefix, *, negative=False):
@@ -126,9 +140,7 @@ def predicate_negated(prefix, *, negative=False):
     Callers supply the prefix of ONE predicate in ONE clause. Completed time
     conditions do not negate a later assertion; paired negations cancel.
     """
-    prefix = re.split(r"[,，;；。!?！？\n]|(?:时|时候)(?!间)", prefix)[-1]
-    prefix = re.sub(r"不超过|\b(?:not|no)\s+more\s+than\b", "≤", prefix, flags=re.I)
-    return (len(_NEGATION.findall(prefix)) + int(negative)) % 2 == 1
+    return (len(_logical_negations(prefix)) + int(negative)) % 2 == 1
 
 
 def executed_statement(text):
@@ -139,7 +151,7 @@ def executed_statement(text):
             return True
     for match in re.finditer(r"实测|执行|\bexecuted\b", text, re.I):
         prefix = re.split(r"[,，;；。!?！？\n]", text[: match.start()])[-1]
-        if _NEGATION.search(prefix) and not predicate_negated(prefix):
+        if _logical_negations(prefix) and not predicate_negated(prefix):
             return True  # e.g. 并非没有实测, not a future experiment.
     return False
 
