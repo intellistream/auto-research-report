@@ -605,3 +605,235 @@ def test_v2_count_parsing_never_rounds_or_reinterprets_a_different_value_as_two(
         validate(
             draft(f"12 种 eager/PIECEWISE 组合和{number}项物理 NZ writeback 检查通过。", ids), ids
         )
+
+
+# v3: append only. The original 120 cases above remain a byte-for-byte prefix.
+# Compact selected text covers all 16 v2-review assertions without the report.
+def v3_selected_pr(paragraphs):
+    source_id = "pr-vllm-ascend-22533"
+    text = "\n".join(paragraphs)
+    pr = dict(id=source_id, summary=text, repository="vllm-project/vllm-ascend", number=22533)
+    excerpts, start = [], 0
+    for paragraph in paragraphs:
+        excerpts.append(
+            dict(field="summary", start=start, end=start + len(paragraph), text=paragraph)
+        )
+        start += len(paragraph) + 1
+    reading = dict(
+        sourceId=source_id,
+        readDepth="metadata_excerpt",
+        readStatus="read",
+        relevance="direct",
+        limitations=["仅选择的作者描述，不代表独立复现。"],
+        excerpts=excerpts,
+    )
+    inputs = [reading], [], [pr]
+    validate_excerpt_bindings(*inputs)
+    return inputs
+
+
+@pytest.mark.parametrize(
+    "number",
+    [".2", ".02", "1e 2", "1e+ 2", "1e-3", "2.5e4", "1,00,002", "1_002", "0x12", "2–2"],
+)
+def test_v3_numeric_surface_is_never_split_into_a_supported_count(number):
+    ids = ["pr-vllm-ascend-22533"]
+    with pytest.raises(CitationError):
+        validate(
+            draft(f"12 种 eager/PIECEWISE 组合和{number}项物理 NZ writeback 检查通过。", ids), ids
+        )
+
+
+@pytest.mark.parametrize("number", ["2.0", "+2", "2e0", "2,000,000e-6", "0.002k"])
+def test_v3_whole_equivalent_scalar_keeps_exact_descriptive_evidence(number):
+    ids = ["pr-vllm-ascend-22533"]
+    assert validate(
+        draft(f"12 种 eager/PIECEWISE 组合和{number}项物理 NZ writeback 检查通过。", ids), ids
+    )
+
+
+@pytest.mark.parametrize("number", [".2", "-.2", "1e-3", "2.5e4", "1,002"])
+def test_v3_measurement_lexemes_keep_decimal_sign_exponent_and_grouping(number):
+    ids = ["pr-vllm-ascend-22533"]
+    text = f"吞吐提升 {number}%。"
+    inputs = v3_selected_pr([text])
+    assert synthesis.validate_research_bindings(draft(text, ids), *inputs)
+    with pytest.raises(CitationError):
+        synthesis.validate_research_bindings(draft("吞吐提升 2%。", ids), *inputs)
+
+
+@pytest.mark.parametrize("number", ["1e 2", "1e+ 2", "1_002", "0x12"])
+def test_v3_unknown_numeric_surface_without_another_number_still_requires_evidence(number):
+    ids = ["pr-vllm-ascend-22533"]
+    with pytest.raises(CitationError):
+        validate(draft(f"{number}项物理 NZ writeback 检查通过。", ids), ids)
+
+
+@pytest.mark.parametrize("negation", ["并非未", "没有未", "并非没有", "并不是没有"])
+@pytest.mark.parametrize("passed", [False, True])
+def test_v3_double_negation_preserves_the_actual_validation_outcome(negation, passed):
+    ids = ["pr-vllm-ascend-22533"]
+    claim = f"12 种 eager/PIECEWISE 组合{negation}通过逐位比较。"
+    inputs = (
+        evidence(ids)
+        if passed
+        else v3_selected_pr(
+            ["All 12 eager/PIECEWISE validation combinations failed bitwise comparisons."]
+        )
+    )
+    if passed:
+        assert synthesis.validate_research_bindings(draft(claim, ids), *inputs)
+    else:
+        with pytest.raises(CitationError):
+            synthesis.validate_research_bindings(draft(claim, ids), *inputs)
+
+
+@pytest.mark.parametrize(
+    "condition,allowed",
+    [
+        ("前缀缓存开启时", False),
+        ("开启前缀缓存时", False),
+        ("前缀缓存关闭时", True),
+        ("关闭前缀缓存时", True),
+        ("prefix caching is not not enabled，", False),
+        ("prefix caching is not not disabled，", True),
+        ("前缀缓存并非未关闭时", True),
+        ("纯 Transformer 模型中", False),
+        ("混合模型中", True),
+    ],
+)
+def test_v3_condition_aliases_and_polarity_cannot_change_model_or_cache_scope(condition, allowed):
+    ids = ["pr-vllm-72969"]
+    body = draft(condition + "最多把 63 个 token 推迟到下一轮。", ids)
+    if allowed:
+        assert validate(body, ids)
+    else:
+        with pytest.raises(CitationError):
+            validate(body, ids)
+
+
+@pytest.mark.parametrize("split_excerpt", [False, True])
+@pytest.mark.parametrize("first_passed", [False, True])
+@pytest.mark.parametrize("boundary", [". ", "; ", ", "])
+@pytest.mark.parametrize(
+    "configuration,count,passed,allowed",
+    [
+        ("PyTorch 2.11.0", 12, True, False),
+        ("PyTorch 2.10.0", 12, None, True),
+        ("Ascend 910C", 12, True, False),
+        ("PyTorch 2.11.0", 31, True, True),
+    ],
+)
+def test_v3_configuration_and_outcome_must_belong_to_the_same_experimental_arm(
+    split_excerpt, first_passed, boundary, configuration, count, passed, allowed
+):
+    ids = ["pr-vllm-ascend-22533"]
+    first_result = "passed" if first_passed else "failed"
+    paragraphs = [
+        f"Ascend 910B4 with PyTorch 2.10.0: all 12 eager/PIECEWISE validation combinations {first_result}.",
+        "Ascend 910C with PyTorch 2.11.0: all 31 eager/PIECEWISE validation combinations passed.",
+    ]
+    paragraphs[0] = paragraphs[0].rstrip(".") + boundary.rstrip()
+    inputs = v3_selected_pr(paragraphs if split_excerpt else [" ".join(paragraphs)])
+    outcome = "通过" if (first_passed if passed is None else passed) else "未通过"
+    body = draft(f"{configuration} 的 {count} 种 eager/PIECEWISE 组合{outcome}。", ids)
+    if allowed:
+        assert synthesis.validate_research_bindings(body, *inputs)
+    else:
+        with pytest.raises(CitationError):
+            synthesis.validate_research_bindings(body, *inputs)
+
+
+@pytest.mark.parametrize(
+    "status,executed",
+    [
+        ("实测完成", True),
+        ("已测得结果", True),
+        ("并非没有实测", True),
+        ("本计划并非未执行", True),
+        ("没有已执行的实验", False),
+        ("并未实测", False),
+        ("尚无实测结果", False),
+        ("计划设置", False),
+    ],
+)
+@pytest.mark.parametrize("separator", ["，", "。", ""])
+def test_v3_execution_polarity_controls_inputs_despite_the_plan_label(status, executed, separator):
+    ids = ["arxiv-2608.23658"]
+    body = draft(status + separator + "chunk 预算 49152。", ids, plan=True)
+    if executed:
+        with pytest.raises(CitationError):
+            validate(body, ids)
+    else:
+        assert validate(body, ids)
+
+
+@pytest.mark.parametrize(
+    "prefix", ["本文讨论待执行验证计划", "不是待执行验证计划", "尚未执行只是标签"]
+)
+def test_v3_mentions_of_a_plan_do_not_create_an_input_exemption(prefix):
+    ids = ["arxiv-2608.23658"]
+    with pytest.raises(CitationError):
+        validate(draft(prefix + "，chunk 预算 49152。", ids), ids)
+
+
+@pytest.mark.parametrize("separator", ["，", "。", "；"])
+@pytest.mark.parametrize(
+    "tail,preserve",
+    [
+        ("是缓存机制提供了容量管理基础。", True),
+        ("是缓存机制提供了吞吐优化的前提。", True),
+        ("是缓存机制提供容量管理基础。", True),
+        ("是独立工程团队奠定系统运行的基础。", True),
+        ("是容量管理基础，也是吞吐优化的前提。", False),
+    ],
+)
+def test_v3_copula_noun_predicates_and_complete_emphatic_sentences_have_distinct_boundaries(
+    separator, tail, preserve
+):
+    warning = dict(
+        path="abstract",
+        claim="吞吐提升 999%",
+        sourceIds=[],
+        reasonCode="numeric_binding_unverified",
+    )
+    retained = synthesis._retain_draft({"abstract": "吞吐提升 999%" + separator + tail}, [warning])
+    assert (tail in retained["abstract"]) is preserve
+
+
+@pytest.mark.parametrize("separator", [" ", "-", "_", "/"])
+@pytest.mark.parametrize("version,allowed", [("2.10.0", True), ("2.11.0", False)])
+def test_v3_framework_identity_separators_do_not_hide_or_invent_versions(
+    separator, version, allowed
+):
+    ids = ["pr-vllm-ascend-22533"]
+    body = draft(f"PyTorch{separator}{version} 的 12 种 eager/PIECEWISE 组合通过。", ids)
+    if allowed:
+        assert validate(body, ids)
+    else:
+        with pytest.raises(CitationError):
+            validate(body, ids)
+
+
+@pytest.mark.parametrize("separator", ["，", "；"])
+@pytest.mark.parametrize("swap_counts", [False, True])
+def test_v3_comparison_sentences_keep_each_claim_in_its_own_configuration(separator, swap_counts):
+    ids = ["pr-vllm-ascend-22533"]
+    inputs = v3_selected_pr(
+        [
+            "PyTorch 2.10.0: all 12 eager/PIECEWISE validation combinations passed.",
+            "PyTorch 2.11.0: all 31 eager/PIECEWISE validation combinations passed.",
+        ]
+    )
+    first, second = (31, 12) if swap_counts else (12, 31)
+    body = draft(
+        f"PyTorch 2.10.0 的 {first} 种 eager/PIECEWISE 组合通过"
+        + separator
+        + f"PyTorch 2.11.0 的 {second} 种 eager/PIECEWISE 组合通过。",
+        ids,
+    )
+    if swap_counts:
+        with pytest.raises(CitationError):
+            synthesis.validate_research_bindings(body, *inputs)
+    else:
+        assert synthesis.validate_research_bindings(body, *inputs)

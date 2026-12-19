@@ -6,9 +6,11 @@ value; a bag of numbers from unrelated citations is not evidence.
 """
 
 import re
+from dataclasses import replace
 from decimal import Decimal, InvalidOperation
 
-from .quantities import extract_numbers, normalize_quantities
+from .quantities import extract_numbers as _extract_numbers
+from .quantities import normalize_quantities
 
 PR_REFERENCE = re.compile(r"(?:\bPR\s*#?\s*|(?<!\w)#)(\d+)\b", re.I)
 EMPIRICAL = re.compile(
@@ -17,29 +19,37 @@ EMPIRICAL = re.compile(
     re.I,
 )
 EXECUTED = re.compile(
-    r"已(?:经)?(?:执行|实测|完成(?:了)?(?:实验|测试|验证))|"
-    r"(?:实验|测试|验证)(?:已经|已)(?:执行|完成)|实测结果|"
+    r"已(?:经)?(?:执行|实测|测得|完成(?:了)?(?:实验|测试|验证))|"
+    r"(?:实验|测试|验证)(?:已经|已)(?:执行|完成)|实测(?:完成|结果)|"
     r"\b(?:executed|completed\s+(?:experiment|test|validation)|"
     r"(?:experiment|test|validation)\s+(?:is\s+|was\s+)?completed)\b",
     re.I,
 )
 UNEXECUTED = re.compile(
-    r"^\s*(?:本计划尚未执行|尚未执行|待执行(?:验证|实验)?计划|待验证实验计划|"
+    r"^\s*(?:(?:本计划尚未执行|尚未执行|待执行(?:验证|实验)?计划|待验证实验计划)"
+    r"(?=\s*(?:[,，:：。.!！?？\n]|$))|"
     r"(?:validation plan|proposed experiment|experimental design)\b)",
     re.I | re.M,
 )
 
 _ZH_NUMBER = "零〇一二两三四五六七八九十百千万亿"
 _COUNT_WORD = _ZH_NUMBER + "正负数几多半余点"
-_SCALAR = r"[+−-]?\s*\d+(?:,\d{3})*(?:\.\d+)?(?:[eE][+-]?\d+)?[kK]?"
-_VALUE = rf"(?:{_SCALAR}|[+−-]?\s*[{_COUNT_WORD}](?:\s*[{_COUNT_WORD}])*)"
+_SCALAR = r"[+−-]?\s*(?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?[kK]?"
+# Maximal numeric surfaces precede parsing AND prose splitting. Invalid groups
+# and spaced/incomplete exponents remain one unverified token, never a tail 2.
+_NUMERIC_SURFACE = (
+    r"[+−-]?\s*(?:\d+(?:[,.]\d+)*|\.\d+)"
+    r"(?:[eE]\s*[+−-]?\s*\d*)?[kK]?(?:_\d+|[xX][0-9A-Fa-f]+)?"
+)
+_NUMERIC_TOKEN = re.compile(rf"(?<![A-Za-z0-9_.]){_NUMERIC_SURFACE}")
+_VALUE = rf"(?:{_NUMERIC_SURFACE}|[+−-]?\s*[{_COUNT_WORD}](?:\s*[{_COUNT_WORD}])*)"
 _NUMBER_LEFT = rf"(?<![A-Za-z0-9_.,+−–—\-{_COUNT_WORD}])"
 _COUNT = rf"{_NUMBER_LEFT}(?P<count>one|both|{_VALUE})"
 # Preserve whole identities: 910B4 is never the scalar 910, nor 9.2.1 a ratio.
 _IDENTITY = re.compile(
     r"(?<![A-Za-z0-9_.])(?:"
     r"(?:Ascend\s*)?910[ABC]?\d*|(?:TP|DP|EP)\d+|"
-    r"(?:CANN|PyTorch|torch[-_]npu|vLLM)\s+v?\d+(?:\.\d+)+|"
+    r"(?:CANN|PyTorch|torch[-_]npu|vLLM)(?:\s+|[-_/])v?\d+(?:\.\d+)+|"
     r"Kimi-K\d+|w\d+a\d+"
     r")(?![A-Za-z0-9_]|\.\d)",
     re.I,
@@ -57,23 +67,87 @@ def parameter_identities_supported(claim, source):
 
 
 def _identity(text):
-    return re.sub(r"\s+|(?<=torch)_", "", text.casefold()).replace("ascend", "")
+    text = re.sub(r"\s+", "", text.casefold()).replace("torch_npu", "torch-npu")
+    return re.sub(r"^(cann|pytorch|vllm|torch-npu)[-_/]?v?(?=\d)", r"\1", text).replace(
+        "ascend", ""
+    )
+
+
+def numeric_tokens(text):
+    """Offsets of whole numeric surfaces, including unsupported spellings."""
+    return list(_NUMERIC_TOKEN.finditer(normalize_quantities(text)))
+
+
+def invalid_numeric_surface(text):
+    text = _IDENTITY.sub(" ", PR_REFERENCE.sub(" ", normalize_quantities(text)))
+    return any(not re.fullmatch(_SCALAR, m[0]) for m in numeric_tokens(text))
+
+
+def extract_numbers(text):
+    """Keep the established units while refusing partial numeric receipts."""
+    text = normalize_quantities(text)
+    tokens = numeric_tokens(text)
+    result = []
+    for token in tokens:
+        if not re.fullmatch(_SCALAR, token[0]):
+            continue
+        start = token.start() + len(token[0]) - len(token[0].lstrip())
+        surface = text[start : token.end()]
+        # The shared daily extractor requires a digit before the decimal point.
+        # Adapt only this research lexeme; archived source offsets stay intact.
+        prefix = re.match(r"[+−-]?\s*", surface)[0]
+        leading = surface[len(prefix) :].startswith(".")
+        candidate = prefix + ("0" if leading else "") + text[start + len(prefix) :]
+        numbers = _extract_numbers(candidate)
+        if not numbers or numbers[0].start != 0:
+            continue
+        number = numbers[0]
+        end = start + number.end - int(leading)
+        if end < token.end():
+            continue  # Neither a malformed exponent nor a K suffix is a scalar.
+        result.append(replace(number, start=start, end=end, raw=text[start:end]))
+    for index in range(len(result) - 1):
+        left, right = result[index : index + 2]
+        if text[left.end : right.start].strip() == "–" and not left.unit and right.unit:
+            result[index] = replace(left, unit=right.unit)
+    return result
+
+
+_NEGATION = re.compile(
+    r"\b(?:not|never|no|cannot|unable|unverified|unsupported|false)\b|"
+    r"并非|并未|从未|尚无|未曾|没有|无法|不能|不是|不曾|未|不|无|非",
+    re.I,
+)
+
+
+def predicate_negated(prefix, *, negative=False):
+    """Compose scoped negations rather than collapsing them to a boolean.
+
+    Callers supply the prefix of ONE predicate in ONE clause. Completed time
+    conditions do not negate a later assertion; paired negations cancel.
+    """
+    prefix = re.split(r"[,，;；。!?！？\n]|(?:时|时候)(?!间)", prefix)[-1]
+    prefix = re.sub(r"不超过|\b(?:not|no)\s+more\s+than\b", "≤", prefix, flags=re.I)
+    return (len(_NEGATION.findall(prefix)) + int(negative)) % 2 == 1
 
 
 def executed_statement(text):
-    # Negative status labels are not evidence that an experiment happened.
-    text = re.sub(
-        r"(?:不是|并非|没有|未取得|尚无|非)\s*实测(?:结果)?|"
-        r"\b(?:not|never)\s+(?:yet\s+)?executed\b",
-        " ",
-        text,
-        flags=re.I,
-    )
-    return bool(EXECUTED.search(text))
+    # Positive status must survive the same predicate-scoped negation rules as
+    # validation outcomes and cache settings. A plan never overrides execution.
+    for match in EXECUTED.finditer(text):
+        if not predicate_negated(text[: match.start()]):
+            return True
+    for match in re.finditer(r"实测|执行|\bexecuted\b", text, re.I):
+        prefix = re.split(r"[,，;；。!?！？\n]", text[: match.start()])[-1]
+        if _NEGATION.search(prefix) and not predicate_negated(prefix):
+            return True  # e.g. 并非没有实测, not a future experiment.
+    return False
 
 
 def _number(written):
     """Consume one complete numeric lexeme; unsupported forms fail closed."""
+    if re.search(r"\d", written) and not re.fullmatch(_SCALAR, written):
+        return None
     written = written.casefold().replace("−", "-").replace(",", "")
     written = "".join(written.split())
     if written in {"one", "both"}:
@@ -202,7 +276,9 @@ def parameter_facts(text):
             r"\s*(?:中间块)?对齐", after
         ):
             role = "tile_tokens"
-        elif re.search(r"prompts?|提示", before, re.I):
+        elif re.search(r"prompts?|提示", before, re.I) or re.match(
+            r"\s*(?:提示|prompts?)", after, re.I
+        ):
             role = "prompt_tokens"
         if role is None:
             return match[0]
@@ -239,24 +315,65 @@ def _platforms(text):
 
 
 def _cache_modes(text):
-    text = re.sub(r"不关闭|未关闭|没有关闭", "开启", text)
-    text = re.sub(r"不开启|未开启|未启用|不启用|没有开启|没有启用", "关闭", text)
-    text = re.sub(r"\bnot\s+(?:off|disabled)\b", "enabled", text, flags=re.I)
-    text = re.sub(r"\bnot\s+(?:on|enabled)\b", "disabled", text, flags=re.I)
+    text = re.sub(r"前缀缓存", "prefix caching", text, flags=re.I)
     modes = set()
-    for mode, pattern in (
-        (
-            "off",
-            r"prefix\s+caching\s+(?:(?:is|was)\s+)?(?:off|disabled)|关闭\s*prefix\s+caching|prefix\s+caching\s*(?:关闭|禁用)",
-        ),
-        (
-            "on",
-            r"prefix\s+caching\s+(?:(?:is|was)\s+)?(?:on|enabled)|开启\s*prefix\s+caching|prefix\s+caching\s*(?:开启|启用)",
-        ),
+    state = r"enabled|disabled|on\b|off\b|开启|启用|关闭|禁用"
+    operators = rf"(?:(?:{_NEGATION.pattern})|\b(?:is|was|are|yet)\b|尚|\s)*"
+    for pattern in (
+        rf"prefix\s+caching\s*{operators}(?P<state>{state})",
+        rf"{operators}(?P<state>{state})\s*prefix\s+caching",
     ):
-        if re.search(pattern, text, re.I):
-            modes.add(mode)
+        for match in re.finditer(pattern, text, re.I):
+            negative = match["state"].casefold() in {"disabled", "off", "关闭", "禁用"}
+            negated = predicate_negated(
+                match[0][: match.start("state") - match.start()], negative=negative
+            )
+            modes.add("off" if negated else "on")
     return modes
+
+
+def _settings(text):
+    """Named configuration dimensions, not a bag of values from every arm."""
+    settings = {}
+
+    def add(key, values):
+        if values:
+            settings[key] = set(values)
+
+    families, models = _platforms(text)
+    add("platform", families)
+    add("hardware", models)
+    for match in _IDENTITY.finditer(text):
+        identity = _identity(match[0])
+        key = re.match(r"(?:torch[-_]npu|pytorch|cann|vllm|tp|dp|ep|kimi-k|w)", identity)
+        if key:
+            settings.setdefault(key[0], set()).add(identity)
+    add("prefix_cache", _cache_modes(text))
+    if re.search(r"纯\s*Transformer|\bpure\s+transformer\b", text, re.I):
+        add("model_family", {"transformer"})
+    elif re.search(r"hybrid|混合模型|has_mamba_layers\s*=\s*True|SSM/GDN/KDA", text, re.I):
+        add("model_family", {"hybrid"})
+    return settings
+
+
+def _settings_match(wanted, provided, *, local=False):
+    return all(
+        values <= provided.get(key, set()) and (not local or len(provided[key]) == 1)
+        for key, values in wanted.items()
+    )
+
+
+def _claim_settings(claim, context, split):
+    # A comparison sentence can name several arms. Scope the claim by the
+    # preceding clauses just as source anchors are scoped by their read order.
+    stated = _settings(context)
+    defaults = {key: values for key, values in stated.items() if len(values) == 1}
+    active = {}
+    for part, _ in split(context):
+        active.update(_settings(part))
+        if part == claim:
+            return defaults | active
+    return stated  # An unresolved scope cannot silently discard a condition.
 
 
 def parameter_claim(claim):
@@ -264,12 +381,12 @@ def parameter_claim(claim):
     references = PR_REFERENCE.findall(claim)
     identities = has_parameter_identity(claim)
     facts, remaining = parameter_facts(PR_REFERENCE.sub(" ", claim))
-    return bool(references or identities or facts) and not extract_numbers(
+    return bool(references or identities or facts) and not numeric_tokens(
         _IDENTITY.sub(" ", remaining)
     )
 
 
-def descriptive_supported(claim, context, excerpts, *, metrics, gain, fidelity):
+def descriptive_supported(claim, context, excerpts, *, metrics, gain, fidelity, split):
     """A narrowly typed input path; the caller retains the measurement gate."""
     if gain or metrics or EMPIRICAL.search(claim):
         return False
@@ -278,7 +395,7 @@ def descriptive_supported(claim, context, excerpts, *, metrics, gain, fidelity):
     facts, remaining = parameter_facts(PR_REFERENCE.sub(" ", claim))
     remaining = _IDENTITY.sub(" ", remaining)
     if (
-        extract_numbers(remaining)
+        numeric_tokens(remaining)
         or any(role == "invalid_count" for role, _ in facts)
         or not (references or identities or facts)
     ):
@@ -298,11 +415,9 @@ def descriptive_supported(claim, context, excerpts, *, metrics, gain, fidelity):
         source_ids = {_identity(m[0]) for m in _IDENTITY.finditer(source_text)}
         if not identities <= source_ids:
             continue
-        claim_platforms, claim_models = _platforms(context)
-        source_platforms, source_models = _platforms(source_text)
-        if not claim_platforms <= source_platforms or not claim_models <= source_models:
-            continue
-        if _cache_modes(context) and not _cache_modes(context) <= _cache_modes(source_text):
+        wanted_settings = _claim_settings(claim, context, split)
+        source_settings = _settings(source_text)
+        if not _settings_match(wanted_settings, source_settings):
             continue
         if re.search(r"所有模型|全部模型|任意模型|\ball\s+models\b", context, re.I) and re.search(
             r"hybrid|prefix\s+caching|only|仅", source_text, re.I
@@ -312,28 +427,48 @@ def descriptive_supported(claim, context, excerpts, *, metrics, gain, fidelity):
         # CUDA paragraph cannot lend a platform to an earlier Ascend check.
         needed = facts | {("identity", identity) for identity in identities}
         supported = set()
-        active_platforms, active_models, active_field = set(), set(), None
+        compatible_contexts = []
+        active_settings, active_field = {}, None
+        # Only a uniquely stated dimension can be a source-wide default.
+        defaults = {key: values for key, values in source_settings.items() if len(values) == 1}
         for excerpt in sorted(
             selected, key=lambda s: (s.get("sourceField", ""), int(s.get("sourcePosition", "0")))
         ):
             field = excerpt.get("sourceField", "")
             if field != active_field:
-                active_platforms, active_models, active_field = set(), set(), field
-            local_platforms, local_models = _platforms(excerpt["context"])
-            if local_platforms:
-                active_platforms, active_models = local_platforms, local_models
-            local_platforms = local_platforms or active_platforms or source_platforms
-            local_models = local_models or active_models or source_models
-            if not claim_platforms <= local_platforms or not claim_models <= local_models:
-                continue
-            for part in re.split(r"[,，;；\n](?!\d{3}(?:\D|$))", excerpt["text"]):
+                active_settings, active_field = {}, field
+            for part, sentence in split(excerpt["text"]):
+                # The same lexer owns source/claim boundaries. A sentence with
+                # two configurations is not one experimental group; advance
+                # settings in clause order instead of unioning their values.
+                sentence_settings = _settings(sentence)
+                local = (
+                    _settings(part)
+                    if any(len(values) > 1 for values in sentence_settings.values())
+                    else sentence_settings
+                )
+                active_settings.update(local)
+                local_settings = defaults | active_settings
+                if not _settings_match(wanted_settings, local_settings, local=True):
+                    continue
+                # Adjacent selected text can close a split predicate only if
+                # its dimensions do not change to a different experimental arm.
+                read_context = excerpt["readContext"]
+                if any(len(values) > 1 for values in _settings(read_context).values()):
+                    read_context = (
+                        part
+                        if any(len(values) > 1 for values in sentence_settings.values())
+                        else sentence
+                    )
+                compatible_contexts.append(read_context)
                 parsed, _ = parameter_facts(part)
                 anchors = parsed | {("identity", _identity(m[0])) for m in _IDENTITY.finditer(part)}
                 supported.update(
                     anchor
                     for anchor in needed & anchors
-                    if fidelity(claim, context, part, excerpt["readContext"], anchor[0])
+                    if fidelity(claim, context, part, read_context, anchor[0])
                 )
-        if needed <= supported and fidelity(claim, context, source_text, source_text, "assertion"):
+        scoped_text = "\n".join(dict.fromkeys(compatible_contexts))
+        if needed <= supported and fidelity(claim, context, scoped_text, scoped_text, "assertion"):
             return True
     return False

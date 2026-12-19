@@ -16,14 +16,18 @@ from .claim_parameters import (
     UNEXECUTED,
     descriptive_supported,
     executed_statement,
+    extract_numbers,
     has_parameter_identity,
+    invalid_numeric_surface,
+    numeric_tokens,
     parameter_claim,
     parameter_facts,
     parameter_identities_supported,
+    predicate_negated,
 )
 from .evidence_reading import excerpt_sentences, validate_excerpt_bindings
 from .model_budget import ResearchContextOptions, research_context_model
-from .quantities import extract_numbers, normalize_quantities
+from .quantities import normalize_quantities
 from .query_plan import needs_method_comparison
 from .verification import CitationError, ResearchDeadline, ReviewIssue, StrictResult
 
@@ -368,6 +372,7 @@ _CONTEXT_SUFFIX = re.compile(
 _MODEL_VERSION = re.compile(
     r"\b(?:[A-Z][A-Z0-9]{1,}(?:-[A-Za-z]+)*|(?i:EAGLE|MTP|GPT|Llama|Qwen|DeepSeek))-\d+(?:\.\d+)*\b"
 )
+_PD_TOPOLOGY = re.compile(r"\b(\d+)P(\d+)D\b", re.I)
 _PLAN_VALUE = r"\d+(?:\.\d+)?[km]?"
 _PLAN_VALUES = (
     rf"{_PLAN_VALUE}(?:\s*(?:/|、|[–—-])\s*{_PLAN_VALUE})*"
@@ -383,7 +388,8 @@ _PLAN_INPUTS = re.compile(
     re.I,
 )
 _PLAN_PREFIX = re.compile(
-    r"^\s*(?:待执行验证计划|待验证实验计划|拟(?:在|将|通过)|计划(?:在|将|通过)|"
+    r"^\s*(?:(?:待执行验证计划|待验证实验计划)(?=\s*(?:[,，:：。.!！?？\n]|$))|"
+    r"拟(?:在|将|通过)|计划(?:在|将|通过)|"
     r"(?:validation plan|proposed experiment|experimental design|we will)\b)",
     re.I,
 )
@@ -413,10 +419,12 @@ def _configuration_matches(text):
         yield "context_length", match
 
 
-def _numbers(text, *, measurements=False):
+def _numeric_surface(text, *, measurements=False):
+    """Mask known identities/settings without hiding other numeric lexemes."""
     text = normalize_quantities(text)
     hardware = [
         *_HARDWARE.finditer(text),
+        *_PD_TOPOLOGY.finditer(text),
         *(
             match
             for match in _MODEL_VERSION.finditer(text)
@@ -427,14 +435,13 @@ def _numbers(text, *, measurements=False):
         ),
     ]
     settings = [match.span() for _, match in _configuration_matches(text)] if measurements else []
-    return [
-        number
-        for number in extract_numbers(text)
-        if not any(
-            match.start() <= number.start and number.end <= match.end() for match in hardware
-        )
-        and not any(start <= number.start and number.end <= end for start, end in settings)
-    ]
+    for start, end in [*(match.span() for match in hardware), *settings]:
+        text = text[:start] + " " * (end - start) + text[end:]
+    return text
+
+
+def _numbers(text, *, measurements=False):
+    return extract_numbers(_numeric_surface(text, measurements=measurements))
 
 
 def _configuration_anchors(text):
@@ -498,16 +505,22 @@ def _unbalanced_expression(text):
 
 
 def _text_spans(text, *, clauses=False):
-    """Split prose only outside paired expressions and dotted identifiers."""
+    """Split prose outside expressions and maximal numeric lexemes."""
     stack, start = [], 0
     code = False
+    numeric_punctuation = {
+        index
+        for token in numeric_tokens(text)
+        for index in range(token.start(), token.end())
+        if text[index] in ".,，"
+    }
     for index, character in enumerate(text):
         if character == "`":
             code = not code
         if code:
             continue
         _delimiter_step(stack, text, index)
-        if stack:
+        if stack or index in numeric_punctuation:
             continue
         dot_boundary = character == "." and not (
             index + 1 < len(text)
@@ -591,7 +604,7 @@ def _conditions(text):
         text,
         flags=re.I,
     )
-    text = re.sub(r"\b(\d+)P(\d+)D\b", topology, text, flags=re.I)
+    text = _PD_TOPOLOGY.sub(topology, text)
     # Baseline names translate; their exact identity still constrains the result.
     text = re.sub(r"\bin every\s*\([^)]*\)\s*cell", "", text, flags=re.I)
     for match in re.finditer(
@@ -704,10 +717,9 @@ def _parameter_polarities(text):
     result = {}
     for clause, _ in _claims(text):
         for name, pattern in _PARAMETER_PREDICATES.items():
-            if re.search(pattern, clause, re.I):
-                negated = bool(
-                    _NEGATED.search(clause) or re.search(r"\bfail(?:ed|s)?\b|失败", clause, re.I)
-                )
+            for match in re.finditer(pattern, clause, re.I):
+                negative = bool(re.fullmatch(r"fail(?:ed|s)?|失败", match[0], re.I))
+                negated = predicate_negated(clause[: match.start()], negative=negative)
                 result.setdefault(name, set()).add((negated, bool(_MODAL.search(clause))))
     return result
 
@@ -774,6 +786,8 @@ def _parameter_fidelity(claim, context, source, source_context, role):
 
 def _supported_claim(claim, context, sentence):
     original_claim, original_source = claim, sentence["text"]
+    if invalid_numeric_surface(_numeric_surface(claim)):
+        return False
     references = set(PR_REFERENCE.findall(context))
     if (
         len(references) == 1
@@ -825,6 +839,13 @@ def _supported_claim(claim, context, sentence):
         # measured ratio. An exact source quotation may still bind below.
         return False
     if not numbers and not metrics and not quantities:
+        if (
+            numeric_tokens(_numeric_surface(claim))
+            and not parameters
+            and not has_parameter_identity(claim)
+            and not PR_REFERENCE.search(claim)
+        ):
+            return False  # Unknown numeric spelling cannot become "no number".
         # Semantic review handles genuine mechanisms only after all fidelity
         # and scope guards above have passed.
         return True
@@ -915,8 +936,11 @@ def _supported_claim(claim, context, sentence):
 
 def _requires_measurement_binding(claim, context, *, path, plan_context=""):
     """Exempt only recognized future inputs, never an entire labelled sentence."""
+    if invalid_numeric_surface(_numeric_surface(claim)):
+        return True
     if (
         not _numbers(claim)
+        and not numeric_tokens(_numeric_surface(claim))
         and not _CHINESE_QUANTITY.search(claim)
         and re.search(
             r"不能(?:证明|宣称)|不支持|未证实|无证据|尚无.{0,12}证据|不是.{0,16}(?:证据|结果)|"
@@ -944,7 +968,9 @@ def _requires_measurement_binding(claim, context, *, path, plan_context=""):
         # Strip only input assignments/hardware specs from THIS clause. A later
         # result clause cannot inherit an exemption from a plan prefix or a
         # different clause's batch size. Unknown values remain strictly bound.
-        if EMPIRICAL.search(claim) and (
+        if any(
+            not predicate_negated(claim[: match.start()]) for match in EMPIRICAL.finditer(claim)
+        ) and (
             _numbers(claim)
             or _CHINESE_QUANTITY.search(claim)
             or _GAIN.search(claim)
@@ -957,7 +983,11 @@ def _requires_measurement_binding(claim, context, *, path, plan_context=""):
                 rf"\b[ABC]\s*=\s*(?:开启|关闭)(?:且为\s*{_PLAN_VALUES})?", " ", remaining
             )
             _, remaining = parameter_facts(remaining)
-        if _numbers(remaining) or _CHINESE_QUANTITY.search(remaining):
+        if (
+            _numbers(remaining)
+            or numeric_tokens(_numeric_surface(remaining))
+            or _CHINESE_QUANTITY.search(remaining)
+        ):
             return True
         if _metrics(remaining) and _RESULT_ASSERTION.search(remaining):
             return True
@@ -969,6 +999,7 @@ def _requires_measurement_binding(claim, context, *, path, plan_context=""):
     )
     return bool(
         _numbers(claim)
+        or numeric_tokens(_numeric_surface(claim))
         or has_parameter_identity(claim)
         or parameter_facts(claim)[0]
         or _CHINESE_QUANTITY.search(claim)
@@ -1112,6 +1143,7 @@ def _research_bindings(candidate, readings, papers, pull_requests=(), *, allow_l
                             metrics=_metrics(claim),
                             gain=_GAIN.search(claim),
                             fidelity=_parameter_fidelity,
+                            split=_claims,
                         )
                         # A failed typed binding cannot fall through to the
                         # legacy no-number exemption for a version/identity.
@@ -1927,6 +1959,30 @@ def _orphaned_sentence(text, *, previous="", following=""):
     return _clause_state(text, previous=previous, following=following) == "fragment"
 
 
+_COPULA_NOUN_PHRASE = re.compile(
+    r"(?:(?:容量|管理|吞吐|优化|缓存|内存|显存|资源|调度|系统|机制|性能|安全|正确性|"
+    r"重要|必要|关键|主要|共同|唯一|的))*"
+    r"(?:基础|前提|条件|依据|原因|结果|方案|边界|特性)"
+)
+
+
+def _nominal_copula_tail(text):
+    """Prove a bare NP predicate, including each coordinated copula clause.
+
+    Only this positive domain noun grammar proves a lost subject. Open prose
+    (including emphatic 是 + subject + an unknown verb) is retained; absence of
+    a dictionary verb is never evidence that a complete clause is a fragment.
+    """
+    clauses = [text[lo:hi].strip() for lo, hi, _ in _text_spans(text, clauses=True)]
+    for clause in clauses:
+        copula = re.match(r"^(?:也|且|并且|还)?是(?!否|非|不是)(.+)$", clause)
+        if not copula:
+            return False
+        if not _COPULA_NOUN_PHRASE.fullmatch(copula[1]):
+            return False
+    return bool(clauses)
+
+
 def _withdrawal_remnant(text, previous, removed, *, detached=False):
     """Extra coherence checks apply only after a real claim withdrawal in this field.
 
@@ -1965,13 +2021,8 @@ def _withdrawal_remnant(text, previous, removed, *, detached=False):
         core,
     ):
         return True
-    if (
-        (detached or not previous.strip())
-        and not core.startswith(("是否", "是非", "是不是"))
-        and re.fullmatch(r"是[^，,?？!！]*(?:基础|前提|条件|依据|原因|结果|方案|边界|特性)", core)
-        and not any(m[0] not in {"是", "为", "有"} for m in _PREDICATE.finditer(core[1:]))
-    ):
-        return True  # A bare copula plus noun phrase, not a word-prefix test.
+    if (detached or not previous.strip()) and _nominal_copula_tail(core):
+        return True
     if (detached or not previous.strip()) and re.fullmatch(
         r"其余(?:条件|参数|配置)?(?:完全)?相同|"
         r"被作者(?:列入|列为)(?:并不更快的)?候选|"
