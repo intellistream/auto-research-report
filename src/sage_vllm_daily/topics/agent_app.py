@@ -35,6 +35,7 @@ from .agent_storage import (
     AgentReportNotReady,
     AgentResearchStore,
 )
+from .agent_wallet import BUDGET_KEYS, AgentWallet, WalletSettings, budget_enabled
 
 MAX_REQUEST_BODY_BYTES = 2048
 MAX_REQUEST_BODY_SECONDS = 10
@@ -190,6 +191,7 @@ def create_agent_app(
     max_per_hour_per_key: int | None = None,
     max_per_day_per_key: int | None = None,
     max_global_per_day: int | None = None,
+    wallet: AgentWallet | None = None,
 ) -> FastAPI:
     """Create only machine routes. Injected stores own their quota configuration."""
     _seconds(max_seconds, maximum=MAX_SECONDS)
@@ -245,6 +247,7 @@ def create_agent_app(
     app.state.auth = auth
     app.state.worker = worker
     app.state.max_seconds = max_seconds
+    app.state.wallet = wallet
 
     @app.middleware("http")
     async def secure_response(request, call_next):
@@ -373,6 +376,12 @@ def create_agent_app(
     def ready():
         if not auth.configured:
             raise HTTPException(503)
+        if wallet is not None:
+            try:
+                if worker is None or not worker.ready() or not wallet.ready():
+                    raise HTTPException(503)
+            except Exception:
+                raise HTTPException(503) from None
         try:
             # Public store read, without counts, mutations, or a tenant's data.
             store.get_job(str(UUID(int=0)), owner_key_id="readiness")
@@ -406,12 +415,48 @@ def create_app_from_env(*, worker: AgentWorker | None = None) -> FastAPI:
     """
     from .agent_jobs import DEFAULT_SOURCE_COMMIT, AgentResearchWorker
 
+    enabled = budget_enabled()
+    wallet = None
+    signature = os.environ.get("AGENT_RESEARCH_MODEL_SIGNATURE", DEFAULT_MODEL_SIGNATURE)
+    if enabled:
+        from hashlib import sha256
+
+        from .agent_execution import MODEL_SIGNATURE, MODELS
+
+        settings = WalletSettings.from_env()
+        if not os.environ.get("OPENCODE_GO_API_KEY", "").strip():
+            raise ValueError("Invalid Agent budget configuration")
+        for model in MODELS:
+            settings.cost("opencode-go", model, 1, 1)
+        wallet = AgentWallet(os.environ.get("AGENT_RESEARCH_DATA_DIR", ""), settings)
+        signature = (
+            MODEL_SIGNATURE
+            + "/"
+            + sha256(
+                json.dumps(
+                    {
+                        k: os.environ.get(k)
+                        for k in sorted(
+                            BUDGET_KEYS
+                            | {
+                                "AGENT_RESEARCH_MODEL_ATTEMPTS_PER_JOB",
+                                "AGENT_RESEARCH_MAX_SECONDS",
+                                "AGENT_RESEARCH_SOURCE_COMMIT",
+                            }
+                        )
+                    },
+                    sort_keys=True,
+                ).encode()
+            ).hexdigest()[:16]
+        )
     max_seconds = _env_int("AGENT_RESEARCH_MAX_SECONDS", 600)
     if max_seconds > MAX_SECONDS:
         raise ValueError("Invalid Agent service configuration")
     store = AgentResearchStore(
         os.environ.get("AGENT_RESEARCH_DATA_DIR", "data/agent-research"),
-        model_attempts_per_job=_env_int("AGENT_RESEARCH_MODEL_ATTEMPTS_PER_JOB", 10),
+        model_attempts_per_job=_env_int(
+            "AGENT_RESEARCH_MODEL_ATTEMPTS_PER_JOB", 64 if enabled else 10
+        ),
         **{
             name: _env_int(f"AGENT_RESEARCH_{name.upper()}", None)
             for name in (
@@ -423,6 +468,8 @@ def create_app_from_env(*, worker: AgentWorker | None = None) -> FastAPI:
             )
         },
     )
+    if enabled and not 5 <= store.model_attempts_per_job <= 64:
+        raise ValueError("Invalid Agent budget configuration")
     if worker is None and os.environ.get("AGENT_RESEARCH_START_WORKER", "1").lower() not in {
         "0",
         "false",
@@ -435,7 +482,8 @@ def create_app_from_env(*, worker: AgentWorker | None = None) -> FastAPI:
     return create_agent_app(
         store=store,
         worker=worker,
-        model_signature=os.environ.get("AGENT_RESEARCH_MODEL_SIGNATURE", DEFAULT_MODEL_SIGNATURE),
+        model_signature=signature,
         cache_version=os.environ.get("AGENT_RESEARCH_CACHE_VERSION", "1"),
         max_seconds=max_seconds,
+        wallet=wallet,
     )

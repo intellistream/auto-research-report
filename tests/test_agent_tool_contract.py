@@ -1,0 +1,255 @@
+"""Machine API v1, readiness and private launch configuration; zero model probes."""
+
+import importlib.util
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from test_agent_tool_wallet import wallet_env
+from test_topic_agent_jobs import OWNER, REPORT, SOURCE, TOKEN
+
+from sage_vllm_daily.topics import agent_app, agent_jobs
+from sage_vllm_daily.topics.agent_app import JOBS_URL, create_agent_app
+from sage_vllm_daily.topics.agent_auth import AgentKeyRegistry
+from sage_vllm_daily.topics.agent_storage import AgentResearchStore
+from sage_vllm_daily.topics.agent_wallet import AgentWallet, WalletSettings
+
+
+@pytest.fixture(autouse=True)
+def clean_agent_environment(monkeypatch):
+    for key in list(os.environ):
+        if key.startswith("AGENT_RESEARCH_"):
+            monkeypatch.delenv(key)
+
+
+class OfflineWorker:
+    alive = True
+
+    def start(self):
+        pass
+
+    def stop(self):
+        pass
+
+    def ready(self):
+        return self.alive
+
+
+def test_v1_full_contract_and_worker_wallet_readiness(tmp_path, monkeypatch):
+    env = wallet_env(tmp_path)
+    wallet = AgentWallet(env["AGENT_RESEARCH_DATA_DIR"], WalletSettings.from_env(env))
+    store = AgentResearchStore(Path(env["AGENT_RESEARCH_DATA_DIR"]))
+    other = "eTxP3f8WzBG0yD2_4jKmSLrCHU5vNiqY9-7As6ol"
+    auth = AgentKeyRegistry({OWNER: TOKEN, "other-team": other})
+    worker = OfflineWorker()
+    monkeypatch.setattr(
+        agent_jobs, "run_child_job", lambda *a, **k: pytest.fail("health must not probe models")
+    )
+    app = create_agent_app(store=store, auth=auth, worker=worker, wallet=wallet)
+    headers = {"Authorization": "Bearer " + TOKEN}
+    with TestClient(app) as client:
+        assert client.get("/readyz").status_code == 200
+        assert client.post(JOBS_URL, json={"query": "offline"}).status_code == 401
+        submitted = client.post(
+            JOBS_URL, json={"query": "offline"}, headers={**headers, "Idempotency-Key": "same"}
+        )
+        assert submitted.status_code == 202
+        url = submitted.json()["statusUrl"]
+        assert (
+            client.post(
+                JOBS_URL, json={"query": "offline"}, headers={**headers, "Idempotency-Key": "same"}
+            ).json()["id"]
+            == submitted.json()["id"]
+        )
+        assert client.get(url, headers={"Authorization": "Bearer " + other}).status_code == 404
+        job = store.claim_next()
+        store.complete_job(
+            job["id"], REPORT, owner_key_id=OWNER, source_commit=SOURCE, model_attempts_used=0
+        )
+        assert client.get(url, headers=headers).json()["quality"] == REPORT["quality"]
+        for suffix in ("", "/report.md", "/report.json"):
+            result = client.get(url + suffix, headers=headers)
+            assert result.status_code == 200 and result.headers["Cache-Control"] == "no-store"
+        assert client.get("/api/research/jobs", headers=headers).status_code == 404
+        worker.alive = False
+        assert client.get("/readyz").status_code == 503
+        worker.alive = True
+        assert client.get("/readyz").status_code == 200
+        wallet.path.unlink()
+        assert client.get("/readyz").status_code == 503
+        assert not wallet.path.exists()
+
+
+def test_paid_factory_default_limits_and_real_worker_liveness(tmp_path, monkeypatch):
+    env = wallet_env(tmp_path)
+    env["AGENT_RESEARCH_API_KEYS"] = json.dumps({OWNER: TOKEN})
+    env["AGENT_RESEARCH_SOURCE_COMMIT"] = SOURCE
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    app = agent_app.create_app_from_env()
+    assert app.state.store.model_attempts_per_job == 64
+    # Exercise HTTP submission without allowing the real child to claim it.
+    monkeypatch.setattr(app.state.store, "claim_next", lambda: None)
+    with TestClient(app) as client:
+        response = client.post(
+            JOBS_URL, json={"query": "offline"}, headers={"Authorization": "Bearer " + TOKEN}
+        )
+        saved = app.state.store.get_job(response.json()["id"], owner_key_id=OWNER)
+        assert saved["modelSignature"].startswith("agent-go-stages-wallet-v1/")
+        assert app.state.worker.ready()
+        assert client.get("/readyz").status_code == 200
+        app.state.worker.stopping.set()
+        assert client.get("/readyz").status_code == 503
+
+
+@pytest.mark.parametrize(
+    "missing",
+    ["AGENT_RESEARCH_JOB_BUDGET_USD", "AGENT_RESEARCH_PRICING_VERSION", "OPENCODE_GO_API_KEY"],
+)
+def test_paid_factory_refuses_incomplete_execution_configuration(tmp_path, monkeypatch, missing):
+    for key, value in wallet_env(tmp_path).items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.delenv(missing, raising=False)
+    with pytest.raises(ValueError):
+        agent_app.create_app_from_env()
+
+
+@pytest.mark.parametrize("failure", ["crash", "timeout"])
+def test_paid_child_identity_parent_ack_and_death_keep_wallet_hold(tmp_path, monkeypatch, failure):
+    env = wallet_env(tmp_path, job="1", daily="1")
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("AGENT_RESEARCH_API_KEYS", json.dumps({OWNER: TOKEN}))
+    monkeypatch.setenv("HTTPS_PROXY", "http://offline.invalid:1")
+    child = tmp_path / "offline_child.py"
+    child.write_text("""import json, os, sys, time
+from pathlib import Path
+from sage_vllm_daily.topics.agent_jobs import _ChildProgress
+from sage_vllm_daily.topics.agent_wallet import AgentWallet, WalletSettings
+p=Path(sys.argv[2]); payload=json.loads((p/'input.json').read_text())
+assert 'AGENT_RESEARCH_API_KEYS' not in os.environ
+assert 'HTTPS_PROXY' not in os.environ
+assert payload['owner_key_id'] == 'offline-team'
+assert payload['job_id']
+_ChildProgress(p)('searching', 1)
+w=AgentWallet(os.environ['AGENT_RESEARCH_DATA_DIR'],WalletSettings.from_env())
+a=w.reserve(payload['owner_key_id'],payload['job_id'],'opencode-go','deepseek-v4.1-flash',1000000,0)
+w.mark_sent(a)
+if payload['query']=='crash': os._exit(23)
+time.sleep(30)
+""")
+    store = AgentResearchStore(env["AGENT_RESEARCH_DATA_DIR"], model_attempts_per_job=64)
+    submitted = store.submit_job(failure, owner_key_id=OWNER, model_signature="offline-paid")
+    worker = agent_jobs.AgentResearchWorker(
+        store,
+        max_seconds=2,
+        poll_seconds=0.01,
+        terminate_grace=0.1,
+        child_command=[sys.executable, str(child)],
+    )
+    worker._process(store.claim_next())
+    job = store.get_job(submitted.job["id"], owner_key_id=OWNER)
+    assert job["status"] == "failed" and job["retryable"] is False
+    assert job["modelAttemptsUsed"] == 1
+    wallet = AgentWallet(env["AGENT_RESEARCH_DATA_DIR"], WalletSettings.from_env(env))
+    row = wallet.attempts(OWNER, job["id"])[0]
+    assert row["state"] == "sent" and row["cost"] == 1_000_000_000
+
+
+def launcher():
+    path = Path(__file__).resolve().parents[1] / "scripts/run_agent_research_server.py"
+    spec = importlib.util.spec_from_file_location("offline_agent_launcher", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def private_config(tmp_path, **updates):
+    config = wallet_env(tmp_path)
+    config.pop("AGENT_RESEARCH_BUDGET_ENABLED")
+    config.update(
+        AGENT_RESEARCH_API_KEYS=json.dumps({OWNER: TOKEN}), AGENT_RESEARCH_SOURCE_COMMIT=SOURCE
+    )
+    config.update(updates)
+    path = tmp_path / "private.json"
+    path.write_text(json.dumps(config))
+    path.chmod(0o600)
+    return path
+
+
+def test_launcher_execs_only_machine_factory_and_cleans_inherited_environment(
+    tmp_path, monkeypatch
+):
+    module = launcher()
+    path = private_config(tmp_path)
+    for key in (
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "GENNOVA_9470_API_KEY",
+        "UNRELATED_API_KEY",
+        "PYTHONSTARTUP",
+    ):
+        monkeypatch.setenv(key, "offline-sentinel")
+    captured = {}
+
+    def intercept(executable, arguments, environment):
+        captured.update(executable=executable, arguments=arguments, environment=environment)
+        raise RuntimeError("exec intercepted")
+
+    monkeypatch.setattr(module.os, "execve", intercept)
+    monkeypatch.setattr(module.sys, "argv", ["run_agent_research_server.py", "--config", str(path)])
+    with pytest.raises(RuntimeError, match="exec intercepted"):
+        module.main()
+    assert "sage_vllm_daily.topics.agent_app:create_app_from_env" in captured["arguments"]
+    assert "sage_vllm_daily.topics.api:app" not in captured["arguments"]
+    assert captured["environment"]["AGENT_RESEARCH_BUDGET_ENABLED"] == "1"
+    assert captured["environment"]["AGENT_RESEARCH_START_WORKER"] == "1"
+    child = agent_jobs.build_child_environment(captured["environment"])
+    assert (
+        child["AGENT_RESEARCH_BUDGET_ENABLED"] == "1"
+        and child["OPENCODE_GO_API_KEY"] == "offline-model-key"
+    )
+    for key in (
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "GENNOVA_9470_API_KEY",
+        "AGENT_RESEARCH_API_KEYS",
+        "UNRELATED_API_KEY",
+        "PYTHONSTARTUP",
+    ):
+        assert key not in child
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ["permissions", "unknown", "disabled", "budget", "duplicate", "symlink", "source", "worker"],
+)
+def test_launcher_rejects_unsafe_or_incomplete_private_configuration(tmp_path, fault):
+    module = launcher()
+    path = private_config(tmp_path)
+    if fault == "permissions":
+        path.chmod(0o644)
+    elif fault == "symlink":
+        target = path
+        path = tmp_path / "link.json"
+        path.symlink_to(target)
+    elif fault == "duplicate":
+        path.write_text('{"AGENT_RESEARCH_DATA_DIR":"one","AGENT_RESEARCH_DATA_DIR":"two"}')
+    else:
+        data = json.loads(path.read_text())
+        if fault == "unknown":
+            data["RESEARCH_DATA_DIR"] = "/human"
+        elif fault == "disabled":
+            data["AGENT_RESEARCH_BUDGET_ENABLED"] = "0"
+        elif fault == "budget":
+            del data["AGENT_RESEARCH_JOB_BUDGET_USD"]
+        elif fault == "source":
+            del data["AGENT_RESEARCH_SOURCE_COMMIT"]
+        else:
+            data["AGENT_RESEARCH_START_WORKER"] = "0"
+        path.write_text(json.dumps(data))
+    with pytest.raises(Exception):
+        module.load_environment(path)

@@ -21,6 +21,7 @@ from threading import Event, Lock, RLock, Thread, Timer
 from sage_vllm_daily import __version__
 
 from .agent_storage import AgentResearchStore, _read_private_file
+from .agent_wallet import BUDGET_KEYS, WalletError, budget_enabled
 
 MAX_SECONDS = 720
 DEFAULT_SOURCE_COMMIT = f"auto-research-report/{__version__}"
@@ -103,6 +104,21 @@ def build_child_environment(environ: Mapping[str, str] | None = None) -> dict[st
     model_key = {"opencode-go": "OPENCODE_GO_API_KEY", "longcat": "LONGCAT_API_KEY"}.get(backend)
     allowed = _SYSTEM_ENV | _RESEARCH_ENV | {model_key}
     result = {key: value for key, value in source.items() if key.upper() in allowed}
+    if budget_enabled(source):
+        # New execution uses only the pinned Go route, without environment proxies
+        # or primary/fallback credentials from any other service.
+        system = _SYSTEM_ENV - {"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"}
+        result = {
+            key: value
+            for key, value in source.items()
+            if key in system | {"OPENCODE_GO_API_KEY", "GITHUB_TOKEN"}
+        }
+        result.update({key: source[key] for key in BUDGET_KEYS if key in source})
+        for key in ("AGENT_RESEARCH_DATA_DIR", "AGENT_RESEARCH_BUDGET_ENABLED"):
+            if key in source:
+                result[key] = source[key]
+        result["SAGE_DAILY_BACKEND"] = "opencode-go"
+        result.pop("LONGCAT_API_KEY", None)
     result.pop("AGENT_RESEARCH_API_KEYS", None)
     # Resolve our own package instead of inheriting unrelated import paths.
     result["PYTHONPATH"] = str(Path(__file__).resolve().parents[2])
@@ -273,6 +289,9 @@ class AgentResearchWorker:
     def notify(self):
         self.wake.set()
 
+    def ready(self):
+        return self.thread is not None and self.thread.is_alive() and not self.stopping.is_set()
+
     def _terminate(self, process):
         with self._termination_lock:
             if process.poll() is None:
@@ -371,6 +390,11 @@ class AgentResearchWorker:
                 "days": job["days"],
                 "max_seconds": self.max_seconds,
                 "model_attempts_per_job": job["modelAttemptsReserved"],
+                **(
+                    {"owner_key_id": job["ownerKeyId"], "job_id": job["id"]}
+                    if budget_enabled()
+                    else {}
+                ),
             },
         )
         timed_out = Event()
@@ -485,12 +509,21 @@ class AgentResearchWorker:
                 job["id"],
                 owner_key_id=job["ownerKeyId"],
                 error_code=failure.code,
-                retryable=failure.retryable,
+                retryable=failure.retryable and not budget_enabled(),
                 model_attempts_used=state["used"],
             )
 
 
-def run_child_job(query, *, days=30, max_seconds=600, model_attempts_per_job=10, progress=None):
+def run_child_job(
+    query,
+    *,
+    days=30,
+    max_seconds=600,
+    model_attempts_per_job=10,
+    progress=None,
+    owner_key_id=None,
+    job_id=None,
+):
     """Run only research and return its original report and actual attempts.
 
     CountedModel enforces the requested budget, including failed calls, and
@@ -500,6 +533,29 @@ def run_child_job(query, *, days=30, max_seconds=600, model_attempts_per_job=10,
     max_seconds = _seconds(max_seconds, maximum=MAX_SECONDS)
     if type(model_attempts_per_job) is not int or model_attempts_per_job <= 0:
         raise ValueError("Invalid Agent model attempt limit")
+    if budget_enabled():
+        from sage_vllm_daily.agents.harness import BudgetExceeded, HarnessError
+
+        from .agent_execution import run_agent_query
+        from .model_budget import ModelAttemptLimit
+        from .verification import ResearchDeadline
+
+        try:
+            return run_agent_query(
+                query,
+                days=days,
+                max_seconds=max_seconds,
+                model_attempts_per_job=model_attempts_per_job,
+                progress=progress,
+                owner_key_id=owner_key_id,
+                job_id=job_id,
+            )
+        except (WalletError, ModelAttemptLimit, BudgetExceeded):
+            raise _JobFailure("model_budget_exceeded", False) from None
+        except ResearchDeadline:
+            raise _JobFailure("worker_timeout", False) from None
+        except (HarnessError, ValueError):
+            raise _JobFailure("model_unavailable", False) from None
     # Deliberately lazy: neither app import nor worker startup loads research.
     from dataclasses import replace
 
