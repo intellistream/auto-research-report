@@ -581,6 +581,8 @@ class LLMClient:
         }
         if config.provider == "gennova_9470":
             payload["max_tokens"] = min(payload["max_tokens"], 8192)
+            # Use verified greedy sampling instead of incompatible role defaults.
+            payload["temperature"] = 0
             del payload["top_p"]
         if self.config.provider == "longcat":
             payload["thinking"] = {"type": "enabled" if self.config.thinking else "disabled"}
