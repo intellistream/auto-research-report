@@ -232,7 +232,10 @@ def create_agent_app(
                 # Only the instance that acquired execution ownership may
                 # recover interrupted work. HTTP-only instances and stubs
                 # without a lock hook must leave running jobs alone.
-                await run_in_threadpool(store.recover_orphaned_running)
+                if wallet is None:
+                    await run_in_threadpool(store.recover_orphaned_running)
+                else:
+                    await run_in_threadpool(store.recover_orphaned_running, paid_execution=True)
             cleanup_worker = True
             if worker is not None:
                 await _worker_hook(worker.start)

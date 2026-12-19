@@ -195,9 +195,10 @@ def public_target(url, *, resolve=None, deadline):
                 raise ValueError
             address = ipaddress.ip_address(value)
             if isinstance(address, ipaddress.IPv6Address):
-                if any(address in network for network in _TRANSLATION):
+                if address.ipv4_mapped is not None or any(
+                    address in network for network in _TRANSLATION
+                ):
                     raise ValueError
-                address = address.ipv4_mapped or address
             if (
                 not address.is_global
                 or address.is_private

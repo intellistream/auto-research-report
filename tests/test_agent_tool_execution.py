@@ -1,8 +1,10 @@
 """Actual HTTPX bytes + real stage/query code, with no live transport."""
 
+import gzip
 import json
 import os
 import time
+import zlib
 
 import httpx
 import pytest
@@ -293,3 +295,202 @@ def test_model_layer_cannot_retry_or_fallback_an_uncertain_send(environment):
         model_transport=httpx.MockTransport(responder),
     )
     assert wires == ["opencode.ai"]
+
+
+class ResponseChunks(httpx.SyncByteStream):
+    def __init__(self, body, *, disconnect=False):
+        self.body, self.disconnect = body, disconnect
+
+    def __iter__(self):
+        for offset in range(0, len(self.body), 7):
+            yield self.body[offset : offset + 7]
+        if self.disconnect:
+            raise httpx.ReadError("synthetic compressed disconnect")
+
+
+def model_response_body():
+    return json.dumps(
+        {
+            "choices": [{"message": {"content": '{"text":"中文"}'}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+
+
+@pytest.mark.parametrize(
+    "encoding", ["gzip", "deflate", "raw-deflate", "gzip-members", "gzip, deflate", "identity"]
+)
+def test_compressed_real_llm_responses_settle_and_allow_next_stage(environment, encoding):
+    body = model_response_body()
+    if encoding == "gzip":
+        encoded = gzip.compress(body)
+    elif encoding == "gzip-members":
+        split = len(body) // 2
+        encoded = gzip.compress(body[:split]) + gzip.compress(body[split:]) + b"\0\0"
+    elif encoding == "gzip, deflate":
+        encoded = zlib.compress(gzip.compress(body))
+    elif encoding == "deflate":
+        encoded = zlib.compress(body)
+    elif encoding == "raw-deflate":
+        encoded = zlib.compress(body, wbits=-zlib.MAX_WBITS)
+    else:
+        encoded = body
+    header = {"raw-deflate": "deflate", "gzip-members": "gzip"}.get(encoding, encoding)
+    models = []
+
+    def responder(request):
+        assert request.headers["Accept-Encoding"] == "gzip, deflate"
+        models.append(json.loads(request.content)["model"])
+        return httpx.Response(
+            200,
+            headers={
+                "Content-Encoding": header,
+                "Content-Length": str(len(encoded)),
+                "Content-Type": "application/json",
+            },
+            stream=ResponseChunks(encoded),
+        )
+
+    def exercise(_query, *, model, **_):
+        for stage in ("topic-query-plan", "topic-evidence-reading"):
+            result = model.complete("research", [], Budget(stage))
+            assert json.loads(result.message["content"]) == {"text": "中文"}
+        return {"text": "中文"}
+
+    result = run_agent_query(
+        "offline compressed response",
+        days=30,
+        max_seconds=600,
+        model_attempts_per_job=64,
+        owner_key_id="team",
+        job_id="encoded",
+        query_runner=exercise,
+        model_transport=httpx.MockTransport(responder),
+    )
+    assert result["report"] == {"text": "中文"} and result["model_attempts_used"] == 2
+    assert models == ["deepseek-v4.1-flash", "kimi-k3.1-pro"]
+    rows = make_wallet(environment).attempts("team", "encoded")
+    assert len(rows) == 2 and all(row["state"] == "settled" for row in rows)
+    assert sum(row["cost"] for row in rows) == 40_000
+    assert sum(row["tokens"] for row in rows) == 30
+
+
+@pytest.mark.parametrize("size", [2_097_151, 2_097_152, 2_097_153])
+def test_gzip_decoded_response_boundaries_are_enforced_before_settlement(environment, size):
+    wallet = make_wallet(environment)
+    body = model_response_body()
+    body += b" " * (size - len(body))
+    encoded = gzip.compress(body)
+    assert len(encoded) < agent_execution.MAX_RESPONSE_BYTES
+    calls = []
+
+    def responder(request):
+        calls.append(1)
+        return httpx.Response(
+            200,
+            headers={"Content-Encoding": "gzip", "Content-Length": str(len(encoded))},
+            stream=httpx.ByteStream(encoded),
+        )
+
+    guard = WalletTransport(
+        wallet, "team", "decoded-size", transport=httpx.MockTransport(responder)
+    )
+    with httpx.Client(transport=guard) as client:
+        payload = {
+            "model": "deepseek-v4.1-flash",
+            "max_tokens": 100,
+            "stream": False,
+            "messages": [],
+        }
+        if size <= agent_execution.MAX_RESPONSE_BYTES:
+            result = client.post(ENDPOINT, json=payload)
+            assert result.content == body
+            assert (
+                "Content-Encoding" not in result.headers and "Content-Length" not in result.headers
+            )
+        else:
+            with pytest.raises(AgentSentUnknown):
+                client.post(ENDPOINT, json=payload)
+            with pytest.raises(AgentRequestRejected):
+                client.post(ENDPOINT, json=payload)
+    assert calls == [1]
+    row = wallet.attempts("team", "decoded-size")[0]
+    assert row["state"] == ("settled" if size <= agent_execution.MAX_RESPONSE_BYTES else "unknown")
+    if row["state"] == "settled":
+        assert row["cost"] == 20_000
+    else:
+        assert row["cost"] > 20_000
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "header",
+        "checksum",
+        "truncated",
+        "missing-trailer",
+        "missing-usage",
+        "wire-size",
+        "disconnect",
+    ],
+)
+def test_bad_compressed_real_llm_response_retains_unknown_and_never_resends(environment, failure):
+    encoded = gzip.compress(model_response_body())
+    if failure == "header":
+        encoded = b"not gzip"
+    elif failure == "checksum":
+        encoded = encoded[:-8] + bytes([encoded[-8] ^ 1]) + encoded[-7:]
+    elif failure == "truncated":
+        encoded = encoded[:-3]
+    elif failure == "missing-trailer":
+        encoded = encoded[:-8]
+    elif failure == "missing-usage":
+        encoded = gzip.compress(b'{"choices":[]}')
+    elif failure == "wire-size":
+        encoded += b"x" * agent_execution.MAX_RESPONSE_BYTES
+    calls, holds = [], []
+
+    def responder(request):
+        calls.append(request.url.host)
+        holds.append(make_wallet(environment).attempts("team", "bad-encoded")[0])
+        stream = (
+            ResponseChunks(encoded, disconnect=True)
+            if failure == "disconnect"
+            else httpx.ByteStream(encoded)
+        )
+        return httpx.Response(200, headers={"Content-Encoding": "gzip"}, stream=stream)
+
+    def exercise(_query, *, model, **_):
+        for _ in range(2):
+            with pytest.raises(HarnessError):
+                model.complete("research", [], Budget("topic-query-plan"))
+        return {"quality": {"status": "limited"}}
+
+    run_agent_query(
+        "offline broken compressed response",
+        days=30,
+        max_seconds=600,
+        model_attempts_per_job=64,
+        owner_key_id="team",
+        job_id="bad-encoded",
+        query_runner=exercise,
+        model_transport=httpx.MockTransport(responder),
+    )
+    wallet = make_wallet(environment)  # reopen the real persisted ledger
+    rows = wallet.attempts("team", "bad-encoded")
+    assert len(rows) == 1 and rows[0]["state"] == "unknown"
+    assert rows[0]["cost"] > 20_000 and rows[0]["tokens"] > 15
+    assert rows[0]["cost"] == holds[0]["cost"] and rows[0]["tokens"] == holds[0]["tokens"]
+    with httpx.Client(
+        transport=WalletTransport(
+            wallet, "team", "bad-encoded", transport=httpx.MockTransport(responder)
+        )
+    ) as client:
+        with pytest.raises(AgentRequestRejected):
+            client.post(
+                ENDPOINT,
+                json={"model": "kimi-k3.1-pro", "max_tokens": 100, "stream": False, "messages": []},
+            )
+    assert calls == ["opencode.ai"]
+    assert wallet.attempts("team", "bad-encoded") == rows

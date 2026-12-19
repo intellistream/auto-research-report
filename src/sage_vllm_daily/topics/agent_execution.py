@@ -7,6 +7,7 @@ allowed. Existing shared context/quality policies are used without patching them
 import json
 import os
 import time
+import zlib
 from dataclasses import replace
 from decimal import Decimal
 
@@ -33,6 +34,42 @@ class AgentSentUnknown(httpx.ReadError):
         super().__init__("Agent model delivery or usage is unknown")
 
 
+def _inflate_response(body, *, wbits, concatenated=False):
+    """Bound allocation during decompression, and require a complete checksum/trailer."""
+    content = bytearray()
+    while True:
+        decoder = zlib.decompressobj(wbits)
+        content.extend(decoder.decompress(body, MAX_RESPONSE_BYTES + 1 - len(content)))
+        if len(content) > MAX_RESPONSE_BYTES or not decoder.eof:
+            raise ValueError
+        body = decoder.unused_data
+        if concatenated:
+            body = body.lstrip(b"\0")  # gzip permits padding between/after members
+        if not body:
+            return bytes(content)
+        if not concatenated:
+            raise ValueError
+
+
+def _decode_response(body, encoding):
+    # Decode in reverse application order. Each layer has the same hard bound.
+    for coding in reversed(encoding.lower().split(",")):
+        coding = coding.strip()
+        if coding in {"", "identity"}:
+            continue
+        if coding == "gzip":
+            body = _inflate_response(body, wbits=16 + zlib.MAX_WBITS, concatenated=True)
+        elif coding == "deflate":
+            try:
+                body = _inflate_response(body, wbits=zlib.MAX_WBITS)
+            except zlib.error:
+                # HTTP clients also support legacy raw-DEFLATE responses.
+                body = _inflate_response(body, wbits=-zlib.MAX_WBITS)
+        else:
+            raise ValueError
+    return bytes(body)
+
+
 class _MeteredStream(httpx.SyncByteStream):
     def __init__(self, response, guard, attempt):
         self.response, self.guard, self.attempt = response, guard, attempt
@@ -49,7 +86,7 @@ class _MeteredStream(httpx.SyncByteStream):
                 if len(content) + len(chunk) > MAX_RESPONSE_BYTES:
                     raise ValueError
                 content.extend(chunk)
-                yield chunk
+            content = _decode_response(content, self.response.headers.get("Content-Encoding", ""))
             data = json.loads(content, parse_float=Decimal)
             usage = data["usage"]
             prompt, completion = usage["prompt_tokens"], usage["completion_tokens"]
@@ -68,6 +105,7 @@ class _MeteredStream(httpx.SyncByteStream):
                 allowance = str(allowance)
             self.guard.wallet.settle(self.attempt, prompt, completion, billed_usd=allowance)
             self.finished = True
+            yield content
         except Exception:
             self._unknown()
             raise AgentSentUnknown() from None
@@ -123,15 +161,21 @@ class WalletTransport(httpx.BaseTransport):
             self.wallet.release_unsent(attempt)
             raise AgentRequestRejected()
         self.wallet.mark_sent(attempt)
+        request.headers["Accept-Encoding"] = "gzip, deflate"
         try:
             response = self.inner.handle_request(request)
         except Exception:
             self.blocked = True
             self.wallet.unknown(attempt)
             raise AgentSentUnknown() from None
+        # The metered stream returns decoded bytes. Do not let outer HTTPX
+        # decode them a second time or retain the encoded Content-Length.
+        headers = response.headers.copy()
+        headers.pop("Content-Encoding", None)
+        headers.pop("Content-Length", None)
         return httpx.Response(
             response.status_code,
-            headers=response.headers,
+            headers=headers,
             stream=_MeteredStream(response, self, attempt),
             extensions=response.extensions,
         )

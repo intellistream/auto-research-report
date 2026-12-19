@@ -797,8 +797,12 @@ class AgentResearchStore:
             self._enqueue_webhook(connection, self._job(connection, job_id, owner_key_id))
             return _metadata(self._job(connection, job_id, owner_key_id))
 
-    def recover_orphaned_running(self):
+    def recover_orphaned_running(self, *, paid_execution=False):
         """Startup-only; never requeue or refund reservations of interrupted work."""
+        # Explicit paid startup also covers a missing/unavailable wallet. The
+        # persisted machine-wallet path conservatively covers direct recovery
+        # and a restart with budget mode disabled. Never open or modify it here.
+        retryable = not (paid_execution or os.path.lexists(self.data_dir / "agent_wallet.sqlite3"))
         with self._transaction() as connection:
             now = self._now()
             interrupted = connection.execute(
@@ -806,9 +810,9 @@ class AgentResearchStore:
             ).fetchall()
             count = connection.execute(
                 """UPDATE jobs SET status='failed', stage='failed', finished_at=?, updated_at=?,
-                    error_code='worker_interrupted', retryable=1
+                    error_code='worker_interrupted', retryable=?
                     WHERE status='running' AND channel='agent'""",
-                (now, now),
+                (now, now, int(retryable)),
             ).rowcount
             for row in interrupted:
                 self._enqueue_webhook(

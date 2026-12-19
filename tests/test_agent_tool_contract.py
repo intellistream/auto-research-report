@@ -159,6 +159,83 @@ time.sleep(30)
     assert row["state"] == "sent" and row["cost"] == 1_000_000_000
 
 
+def interrupted_paid_job(tmp_path, state):
+    env = wallet_env(tmp_path)
+    wallet = AgentWallet(env["AGENT_RESEARCH_DATA_DIR"], WalletSettings.from_env(env))
+    store = AgentResearchStore(wallet.path.parent)
+    job = store.submit_job(
+        "interrupted paid research", owner_key_id=OWNER, model_signature="offline"
+    ).job
+    assert store.claim_next()["id"] == job["id"]
+    store.record_model_attempts(job["id"], owner_key_id=OWNER, model_attempts_used=1)
+    attempt = wallet.reserve(OWNER, job["id"], "opencode-go", "deepseek-v4.1-flash", 100, 50)
+    if state != "reserved":
+        wallet.mark_sent(attempt)
+    if state == "unknown":
+        wallet.unknown(attempt)
+    rows = wallet.attempts(OWNER, job["id"])
+    assert len(rows) == 1 and rows[0]["state"] == state
+    return store, wallet, job, rows
+
+
+@pytest.mark.parametrize("state", ["reserved", "sent", "unknown"])
+def test_paid_recovery_detects_persisted_wallet_without_env_or_injection(tmp_path, state):
+    store, wallet, job, rows = interrupted_paid_job(tmp_path, state)
+    # No budget environment is set. Reopening an existing paid store must still
+    # never advertise an interrupted/unknown payment as safe to resubmit.
+    restarted = AgentResearchStore(store.data_dir)
+    assert restarted.recover_orphaned_running() == 1
+    assert restarted.recover_orphaned_running() == 0
+    failed = restarted.get_job(job["id"], owner_key_id=OWNER)
+    assert failed["status"] == "failed" and failed["retryable"] is False
+    assert failed["errorCode"] == "worker_interrupted" and failed["modelAttemptsUsed"] == 1
+    assert restarted.claim_next() is None
+    reopened = AgentWallet(wallet.path.parent, wallet.settings)
+    assert reopened.attempts(OWNER, job["id"]) == rows
+
+
+@pytest.mark.parametrize("state", ["reserved", "sent", "unknown", "missing-wallet"])
+def test_paid_startup_recovery_keeps_holds_and_queued_jobs_without_model_probe(
+    tmp_path, monkeypatch, state
+):
+    store, wallet, job, rows = interrupted_paid_job(
+        tmp_path, "unknown" if state == "missing-wallet" else state
+    )
+    queued = store.submit_job(
+        "queued paid research", owner_key_id=OWNER, model_signature="offline"
+    ).job
+    restarted = AgentResearchStore(store.data_dir)
+    if state == "missing-wallet":
+        wallet.path.unlink()
+    else:
+        wallet = AgentWallet(wallet.path.parent, wallet.settings)
+    calls = []
+    monkeypatch.setattr(agent_jobs, "run_child_job", lambda *a, **k: calls.append(1))
+    # Keep the real worker thread and startup lock, but pause new queue claims.
+    monkeypatch.setattr(restarted, "claim_next", lambda: None)
+    worker = agent_jobs.AgentResearchWorker(restarted, poll_seconds=0.01)
+    app = create_agent_app(
+        store=restarted, auth=AgentKeyRegistry({OWNER: TOKEN}), worker=worker, wallet=wallet
+    )
+    with TestClient(app) as client:
+        response = client.get(
+            JOBS_URL + "/" + job["id"], headers={"Authorization": "Bearer " + TOKEN}
+        )
+        assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
+        failed = response.json()
+        assert failed["status"] == "failed" and failed["retryable"] is False
+        assert failed["errorCode"] == "worker_interrupted"
+        assert restarted.get_job(job["id"], owner_key_id=OWNER)["modelAttemptsUsed"] == 1
+        assert restarted.get_job(queued["id"], owner_key_id=OWNER)["status"] == "queued"
+        assert restarted.recover_orphaned_running(paid_execution=True) == 0
+        if state == "missing-wallet":
+            assert client.get("/readyz").status_code == 503 and not wallet.path.exists()
+        else:
+            assert client.get("/readyz").status_code == 200
+            assert wallet.attempts(OWNER, job["id"]) == rows
+    assert calls == [] and not worker.ready()
+
+
 def launcher():
     path = Path(__file__).resolve().parents[1] / "scripts/run_agent_research_server.py"
     spec = importlib.util.spec_from_file_location("offline_agent_launcher", path)

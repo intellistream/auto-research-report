@@ -127,12 +127,37 @@ def test_public_ip_validation_and_deadline_are_separate_from_dns():
         "2001:4860:4860::8888",
     )
     assert public_target(
-        "https://[::ffff:8.8.8.8]/hook",
+        "https://8.8.8.8/hook",
         resolve=lambda *a: pytest.fail("literal must not resolve"),
         deadline=time.monotonic() + 5,
     )[3] == ("8.8.8.8",)
     with pytest.raises(TimeoutError):
         public_target(URL, resolve=lambda *a: pytest.fail("expired"), deadline=time.monotonic() - 1)
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "::ffff:8.8.8.8",
+        "::ffff:808:808",
+        "::ffff:127.0.0.1",
+        "::ffff:10.0.0.1",
+        "::ffff:169.254.169.254",
+    ],
+)
+@pytest.mark.parametrize("literal", [False, True])
+def test_all_ipv4_mapped_destinations_are_rejected_without_public_exceptions(address, literal):
+    def resolve(*_):
+        assert not literal
+        return ["8.8.8.8", address]
+
+    with pytest.raises(DeliveryError) as error:
+        public_target(
+            f"https://[{address}]/hook" if literal else URL,
+            resolve=resolve,
+            deadline=time.monotonic() + 5,
+        )
+    assert error.value.code == "blocked_destination" and error.value.permanent
 
 
 def signed_body(*, owner=OWNER, service="agent-research"):
