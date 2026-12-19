@@ -93,6 +93,49 @@ _SCHEMA = (
     )""",
 )
 
+# Additive, explicitly versioned extension. Base v1 tables/markers stay byte-
+# compatible with v1 readers; no private/personal database can be adopted here.
+_WEBHOOK_TABLES = {"agent_webhook_schema", "agent_webhook_jobs", "agent_webhook_outbox"}
+_WEBHOOK_SCHEMA = (
+    "CREATE TABLE agent_webhook_schema(version INTEGER PRIMARY KEY CHECK(version=1))",
+    "INSERT INTO agent_webhook_schema VALUES (1)",
+    """CREATE TABLE agent_webhook_jobs (
+        job_id TEXT NOT NULL, owner_key_id TEXT NOT NULL, channel TEXT NOT NULL DEFAULT 'agent' CHECK(channel='agent'),
+        webhook_id TEXT NOT NULL, PRIMARY KEY(job_id,owner_key_id,channel),
+        FOREIGN KEY(job_id,owner_key_id,channel) REFERENCES jobs(id,owner_key_id,channel) ON DELETE CASCADE)""",
+    """CREATE TABLE agent_webhook_outbox (
+        event_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, owner_key_id TEXT NOT NULL,
+        channel TEXT NOT NULL DEFAULT 'agent' CHECK(channel='agent'), webhook_id TEXT NOT NULL,
+        body BLOB NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','sending','delivered','failed')),
+        attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts BETWEEN 0 AND 4),
+        next_attempt_at REAL NOT NULL, lease_until REAL, claim_token TEXT,
+        last_error TEXT, delivered_at REAL,
+        UNIQUE(job_id,owner_key_id,channel),
+        FOREIGN KEY(job_id,owner_key_id,channel) REFERENCES jobs(id,owner_key_id,channel) ON DELETE CASCADE)""",
+    "CREATE INDEX agent_webhook_due ON agent_webhook_outbox(status,next_attempt_at,lease_until)",
+)
+
+
+def _migrate_webhooks(connection):
+    found = {
+        row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    } & _WEBHOOK_TABLES
+    if not found:
+        for statement in _WEBHOOK_SCHEMA:
+            connection.execute(statement)
+    elif found != _WEBHOOK_TABLES:
+        raise AgentDatabaseError("Not a compatible Agent database")
+    if [tuple(row) for row in connection.execute("SELECT version FROM agent_webhook_schema")] != [
+        (1,)
+    ]:
+        raise AgentDatabaseError("Not a compatible Agent database")
+    connection.execute(
+        "SELECT job_id,owner_key_id,channel,webhook_id FROM agent_webhook_jobs LIMIT 0"
+    )
+    connection.execute(
+        "SELECT event_id,job_id,owner_key_id,channel,webhook_id,body,status,attempts,next_attempt_at,lease_until,claim_token,last_error,delivered_at FROM agent_webhook_outbox LIMIT 0"
+    )
+
 
 class AgentDatabaseError(RuntimeError):
     """The database is not a compatible, isolated Agent database."""
@@ -371,6 +414,7 @@ class AgentResearchStore:
                     # Fail closed on an incomplete schema instead of repairing it.
                     for table in ("jobs", "idempotency_keys", "quota_ledger", "submission_events"):
                         connection.execute(f"SELECT * FROM {table} LIMIT 0")
+                _migrate_webhooks(connection)
             with self._connection() as connection:
                 if connection.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
                     raise AgentDatabaseError("Agent database requires WAL mode")
@@ -491,9 +535,16 @@ class AgentResearchStore:
         cache_version="1",
         idempotency_key=None,
         allow_cache=True,
+        webhook_id=None,
     ) -> AgentSubmission:
         owner_key_id = _owner(owner_key_id)
         query, normalized, fingerprint = _request(query, days, cache_version, model_signature)
+        if webhook_id is not None:
+            if not isinstance(webhook_id, str) or not re.fullmatch(
+                r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", webhook_id
+            ):
+                raise ValueError("Invalid registered webhook ID")
+            fingerprint = sha256(_json([fingerprint, webhook_id]).encode()).hexdigest()
         if idempotency_key is not None and (
             not isinstance(idempotency_key, str)
             or not 1 <= len(idempotency_key) <= 256
@@ -527,9 +578,18 @@ class AgentResearchStore:
                 candidate = connection.execute(
                     """SELECT id FROM jobs WHERE owner_key_id=? AND channel='agent'
                         AND normalized_query=? AND days=? AND model_signature=? AND cache_version=?
-                        AND utc_date=? AND status='complete' AND cache_expires_at>?
+                        AND utc_date=? AND status='complete' AND cache_expires_at>? AND fingerprint=?
                         ORDER BY finished_at DESC, rowid DESC LIMIT 1""",
-                    (owner_key_id, normalized, days, model_signature, cache_version, utc_date, now),
+                    (
+                        owner_key_id,
+                        normalized,
+                        days,
+                        model_signature,
+                        cache_version,
+                        utc_date,
+                        now,
+                        fingerprint,
+                    ),
                 ).fetchone()
                 if candidate is not None:
                     cached = self._job(connection, candidate["id"], owner_key_id)
@@ -561,6 +621,11 @@ class AgentResearchStore:
                     "INSERT INTO submission_events(owner_key_id, created_at) VALUES (?, ?)",
                     (owner_key_id, now),
                 )
+                if webhook_id is not None:
+                    connection.execute(
+                        "INSERT INTO agent_webhook_jobs(job_id,owner_key_id,webhook_id) VALUES (?,?,?)",
+                        (job_id, owner_key_id, webhook_id),
+                    )
                 connection.execute(
                     """INSERT INTO quota_ledger VALUES (?, ?, 1, ?, 0)
                         ON CONFLICT(owner_key_id, utc_date) DO UPDATE SET
@@ -706,6 +771,7 @@ class AgentResearchStore:
                     ),
                 )
                 result = _metadata(self._job(connection, job_id, owner_key_id))
+                self._enqueue_webhook(connection, self._job(connection, job_id, owner_key_id))
             return result
         except BaseException:
             if directory is not None:
@@ -728,18 +794,160 @@ class AgentResearchStore:
                     WHERE id=? AND owner_key_id=? AND channel='agent' AND status='running'""",
                 (now, now, error_code, int(retryable), job_id, owner_key_id),
             )
+            self._enqueue_webhook(connection, self._job(connection, job_id, owner_key_id))
             return _metadata(self._job(connection, job_id, owner_key_id))
 
-    def recover_orphaned_running(self):
+    def recover_orphaned_running(self, *, paid_execution=False):
         """Startup-only; never requeue or refund reservations of interrupted work."""
+        # Explicit paid startup also covers a missing/unavailable wallet. The
+        # persisted machine-wallet path conservatively covers direct recovery
+        # and a restart with budget mode disabled. Never open or modify it here.
+        retryable = not (paid_execution or os.path.lexists(self.data_dir / "agent_wallet.sqlite3"))
         with self._transaction() as connection:
             now = self._now()
-            return connection.execute(
+            interrupted = connection.execute(
+                "SELECT id,owner_key_id FROM jobs WHERE status='running' AND channel='agent'"
+            ).fetchall()
+            count = connection.execute(
                 """UPDATE jobs SET status='failed', stage='failed', finished_at=?, updated_at=?,
-                    error_code='worker_interrupted', retryable=1
+                    error_code='worker_interrupted', retryable=?
                     WHERE status='running' AND channel='agent'""",
-                (now, now),
+                (now, now, int(retryable)),
             ).rowcount
+            for row in interrupted:
+                self._enqueue_webhook(
+                    connection, self._job(connection, row["id"], row["owner_key_id"])
+                )
+            return count
+
+    @staticmethod
+    def _enqueue_webhook(connection, job):
+        endpoint = connection.execute(
+            "SELECT webhook_id FROM agent_webhook_jobs WHERE job_id=? AND owner_key_id=? AND channel='agent'",
+            (job["id"], job["owner_key_id"]),
+        ).fetchone()
+        if endpoint is None:
+            return
+        event_id = str(uuid4())
+        prefix = f"/api/agent/research/jobs/{job['id']}"
+        body = json.dumps(
+            {
+                "service": SERVICE,
+                "owner": job["owner_key_id"],
+                "eventId": event_id,
+                "jobId": job["id"],
+                "status": job["status"],
+                "finishedAt": datetime.fromtimestamp(job["finished_at"], timezone.utc)
+                .isoformat()
+                .replace("+00:00", "Z"),
+                "reports": {"markdown": prefix + "/report.md", "json": prefix + "/report.json"}
+                if job["status"] == "complete"
+                else {},
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        connection.execute(
+            """INSERT INTO agent_webhook_outbox(event_id,job_id,owner_key_id,webhook_id,body,status,next_attempt_at)
+            VALUES (?,?,?,?,?,'pending',?)""",
+            (event_id, job["id"], job["owner_key_id"], endpoint[0], body, job["finished_at"]),
+        )
+
+    def webhook_delivery(self, job_id, *, owner_key_id):
+        with self._connection() as connection:
+            self._job(connection, job_id, owner_key_id)
+            row = connection.execute(
+                """SELECT b.webhook_id,o.event_id,o.status,o.attempts,o.last_error,o.delivered_at
+                FROM agent_webhook_jobs b LEFT JOIN agent_webhook_outbox o
+                USING(job_id,owner_key_id,channel) WHERE b.job_id=? AND b.owner_key_id=? AND b.channel='agent'""",
+                (job_id, owner_key_id),
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                "webhookId": row["webhook_id"],
+                "eventId": row["event_id"],
+                "status": row["status"] or "waiting",
+                "attempts": row["attempts"] or 0,
+                "lastError": row["last_error"],
+                "deliveredAt": row["delivered_at"],
+            }
+
+    def claim_webhook(self, *, lease_seconds=30):
+        if (
+            type(lease_seconds) not in (int, float)
+            or not math.isfinite(lease_seconds)
+            or not 10 <= lease_seconds <= 120
+        ):
+            raise ValueError("Invalid webhook lease")
+        with self._transaction() as connection:
+            now = self._now()
+            connection.execute(
+                """UPDATE agent_webhook_outbox SET status='failed',last_error='attempts_exhausted',claim_token=NULL,lease_until=NULL
+                WHERE status='sending' AND lease_until<=? AND attempts>=4""",
+                (now,),
+            )
+            row = connection.execute(
+                """SELECT * FROM agent_webhook_outbox WHERE attempts<4 AND
+                ((status='pending' AND next_attempt_at<=?) OR (status='sending' AND lease_until<=?))
+                ORDER BY next_attempt_at,rowid LIMIT 1""",
+                (now, now),
+            ).fetchone()
+            if row is None:
+                return None
+            token = uuid4().hex
+            connection.execute(
+                "UPDATE agent_webhook_outbox SET status='sending',attempts=attempts+1,lease_until=?,claim_token=? WHERE event_id=?",
+                (now + lease_seconds, token, row["event_id"]),
+            )
+            return dict(
+                connection.execute(
+                    "SELECT * FROM agent_webhook_outbox WHERE event_id=?", (row["event_id"],)
+                ).fetchone()
+            )
+
+    def finish_webhook(self, event_id, claim_token, *, error=None, permanent=False):
+        errors = {
+            "blocked_destination",
+            "not_registered",
+            "http_error",
+            "timeout",
+            "network_error",
+            "redirect_blocked",
+            "response_too_large",
+            "interrupted",
+        }
+        if error is not None and error not in errors:
+            raise ValueError("Invalid webhook delivery result")
+        with self._transaction() as connection:
+            row = connection.execute(
+                "SELECT attempts FROM agent_webhook_outbox WHERE event_id=? AND claim_token=? AND status='sending'",
+                (event_id, claim_token),
+            ).fetchone()
+            if row is None:
+                return False
+            now = self._now()
+            status = (
+                "delivered"
+                if error is None
+                else "failed"
+                if permanent or row[0] >= 4
+                else "pending"
+            )
+            connection.execute(
+                """UPDATE agent_webhook_outbox SET status=?,last_error=?,delivered_at=?,next_attempt_at=?,claim_token=NULL,lease_until=NULL
+                WHERE event_id=? AND claim_token=?""",
+                (
+                    status,
+                    error,
+                    now if error is None else None,
+                    now + min(30, 2 ** row[0]),
+                    event_id,
+                    claim_token,
+                ),
+            )
+            return True
 
     def read_report_artifact(self, job_id, *, owner_key_id, fmt) -> bytes:
         if not isinstance(fmt, str) or fmt not in {"md", "json"}:
@@ -774,6 +982,7 @@ class AgentResearchStore:
             expired = connection.execute(
                 """SELECT id, owner_key_id, artifact_dir FROM jobs WHERE channel='agent'
                     AND status IN ('complete','failed') AND finished_at<=?
+                    AND NOT EXISTS (SELECT 1 FROM agent_webhook_outbox o WHERE o.job_id=jobs.id AND o.owner_key_id=jobs.owner_key_id AND o.status IN ('pending','sending'))
                     AND NOT EXISTS (SELECT 1 FROM idempotency_keys k WHERE k.job_id=jobs.id
                         AND k.owner_key_id=jobs.owner_key_id AND k.channel='agent' AND k.expires_at>?)""",
                 (cutoff, now),

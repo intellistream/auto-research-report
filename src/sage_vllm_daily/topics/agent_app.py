@@ -35,6 +35,8 @@ from .agent_storage import (
     AgentReportNotReady,
     AgentResearchStore,
 )
+from .agent_wallet import BUDGET_KEYS, AgentWallet, WalletSettings, budget_enabled
+from .agent_webhook import OutboxDispatcher, WebhookRegistry
 
 MAX_REQUEST_BODY_BYTES = 2048
 MAX_REQUEST_BODY_SECONDS = 10
@@ -70,6 +72,7 @@ class _SubmissionBody(BaseModel):
 
     query: str = Field(min_length=2, max_length=120)
     days: int = Field(default=30, ge=7, le=365)
+    webhook_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 
     @field_validator("query")
     @classmethod
@@ -190,6 +193,9 @@ def create_agent_app(
     max_per_hour_per_key: int | None = None,
     max_per_day_per_key: int | None = None,
     max_global_per_day: int | None = None,
+    wallet: AgentWallet | None = None,
+    webhooks: WebhookRegistry | None = None,
+    webhook_dispatcher: OutboxDispatcher | None = None,
 ) -> FastAPI:
     """Create only machine routes. Injected stores own their quota configuration."""
     _seconds(max_seconds, maximum=MAX_SECONDS)
@@ -212,11 +218,13 @@ def create_agent_app(
             model_attempts_per_job=model_attempts_per_job,
         )
     auth = AgentKeyRegistry.from_env() if auth is None else auth
+    webhooks = WebhookRegistry() if webhooks is None else webhooks
 
     @asynccontextmanager
     async def lifespan(app):
         acquire = getattr(worker, "acquire_instance_lock", None)
         cleanup_worker = False
+        cleanup_dispatcher = False
         try:
             if acquire is not None:
                 cleanup_worker = True
@@ -224,14 +232,24 @@ def create_agent_app(
                 # Only the instance that acquired execution ownership may
                 # recover interrupted work. HTTP-only instances and stubs
                 # without a lock hook must leave running jobs alone.
-                await run_in_threadpool(store.recover_orphaned_running)
+                if wallet is None:
+                    await run_in_threadpool(store.recover_orphaned_running)
+                else:
+                    await run_in_threadpool(store.recover_orphaned_running, paid_execution=True)
             cleanup_worker = True
             if worker is not None:
                 await _worker_hook(worker.start)
+            if webhook_dispatcher is not None:
+                cleanup_dispatcher = True
+                await _worker_hook(webhook_dispatcher.start)
             yield
         finally:
-            if worker is not None and cleanup_worker:
-                await _worker_hook(worker.stop)
+            try:
+                if webhook_dispatcher is not None and cleanup_dispatcher:
+                    await _worker_hook(webhook_dispatcher.stop)
+            finally:
+                if worker is not None and cleanup_worker:
+                    await _worker_hook(worker.stop)
 
     app = FastAPI(
         docs_url=None,
@@ -245,6 +263,8 @@ def create_agent_app(
     app.state.auth = auth
     app.state.worker = worker
     app.state.max_seconds = max_seconds
+    app.state.wallet = wallet
+    app.state.webhook_dispatcher = webhook_dispatcher
 
     @app.middleware("http")
     async def secure_response(request, call_next):
@@ -281,6 +301,11 @@ def create_agent_app(
     async def submit(request: Request, owner_key_id: str = Depends(auth)):
         idempotency_key = _idempotency_key(request)
         parameters = await _parameters(request)
+        if (
+            parameters.webhook_id is not None
+            and webhooks.get(owner_key_id, parameters.webhook_id) is None
+        ):
+            raise HTTPException(422)
         try:
             result = await run_in_threadpool(
                 store.submit_job,
@@ -290,6 +315,7 @@ def create_agent_app(
                 model_signature=model_signature,
                 cache_version=cache_version,
                 idempotency_key=idempotency_key,
+                webhook_id=parameters.webhook_id,
             )
         except AgentIdempotencyConflict:
             raise HTTPException(409) from None
@@ -343,6 +369,9 @@ def create_agent_app(
                     "json": f"{JOBS_URL}/{job['id']}/report.json",
                 },
             )
+        delivery = store.webhook_delivery(job["id"], owner_key_id=owner_key_id)
+        if delivery is not None:
+            response["webhook"] = delivery
         return response
 
     def artifact(job_id, owner_key_id, fmt):
@@ -373,6 +402,14 @@ def create_agent_app(
     def ready():
         if not auth.configured:
             raise HTTPException(503)
+        if webhook_dispatcher is not None and not webhook_dispatcher.ready():
+            raise HTTPException(503)
+        if wallet is not None:
+            try:
+                if worker is None or not worker.ready() or not wallet.ready():
+                    raise HTTPException(503)
+            except Exception:
+                raise HTTPException(503) from None
         try:
             # Public store read, without counts, mutations, or a tenant's data.
             store.get_job(str(UUID(int=0)), owner_key_id="readiness")
@@ -406,12 +443,49 @@ def create_app_from_env(*, worker: AgentWorker | None = None) -> FastAPI:
     """
     from .agent_jobs import DEFAULT_SOURCE_COMMIT, AgentResearchWorker
 
+    enabled = budget_enabled()
+    webhooks = WebhookRegistry.from_env()
+    wallet = None
+    signature = os.environ.get("AGENT_RESEARCH_MODEL_SIGNATURE", DEFAULT_MODEL_SIGNATURE)
+    if enabled:
+        from hashlib import sha256
+
+        from .agent_execution import MODEL_SIGNATURE, MODELS
+
+        settings = WalletSettings.from_env()
+        if not os.environ.get("OPENCODE_GO_API_KEY", "").strip():
+            raise ValueError("Invalid Agent budget configuration")
+        for model in MODELS:
+            settings.cost("opencode-go", model, 1, 1)
+        wallet = AgentWallet(os.environ.get("AGENT_RESEARCH_DATA_DIR", ""), settings)
+        signature = (
+            MODEL_SIGNATURE
+            + "/"
+            + sha256(
+                json.dumps(
+                    {
+                        k: os.environ.get(k)
+                        for k in sorted(
+                            BUDGET_KEYS
+                            | {
+                                "AGENT_RESEARCH_MODEL_ATTEMPTS_PER_JOB",
+                                "AGENT_RESEARCH_MAX_SECONDS",
+                                "AGENT_RESEARCH_SOURCE_COMMIT",
+                            }
+                        )
+                    },
+                    sort_keys=True,
+                ).encode()
+            ).hexdigest()[:16]
+        )
     max_seconds = _env_int("AGENT_RESEARCH_MAX_SECONDS", 600)
     if max_seconds > MAX_SECONDS:
         raise ValueError("Invalid Agent service configuration")
     store = AgentResearchStore(
         os.environ.get("AGENT_RESEARCH_DATA_DIR", "data/agent-research"),
-        model_attempts_per_job=_env_int("AGENT_RESEARCH_MODEL_ATTEMPTS_PER_JOB", 10),
+        model_attempts_per_job=_env_int(
+            "AGENT_RESEARCH_MODEL_ATTEMPTS_PER_JOB", 64 if enabled else 10
+        ),
         **{
             name: _env_int(f"AGENT_RESEARCH_{name.upper()}", None)
             for name in (
@@ -423,6 +497,9 @@ def create_app_from_env(*, worker: AgentWorker | None = None) -> FastAPI:
             )
         },
     )
+    if enabled and not 5 <= store.model_attempts_per_job <= 64:
+        raise ValueError("Invalid Agent budget configuration")
+    dispatcher = OutboxDispatcher(store, webhooks)
     if worker is None and os.environ.get("AGENT_RESEARCH_START_WORKER", "1").lower() not in {
         "0",
         "false",
@@ -431,11 +508,15 @@ def create_app_from_env(*, worker: AgentWorker | None = None) -> FastAPI:
             store,
             max_seconds=max_seconds,
             source_commit=os.environ.get("AGENT_RESEARCH_SOURCE_COMMIT", DEFAULT_SOURCE_COMMIT),
+            webhook_dispatcher=dispatcher,
         )
     return create_agent_app(
         store=store,
         worker=worker,
-        model_signature=os.environ.get("AGENT_RESEARCH_MODEL_SIGNATURE", DEFAULT_MODEL_SIGNATURE),
+        model_signature=signature,
         cache_version=os.environ.get("AGENT_RESEARCH_CACHE_VERSION", "1"),
         max_seconds=max_seconds,
+        wallet=wallet,
+        webhooks=webhooks,
+        webhook_dispatcher=dispatcher,
     )
